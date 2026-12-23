@@ -397,19 +397,21 @@ Verified outputs from that exact script run (`target/ohos-verified/`):
     `EntryAbility.ets` also calls `setWindowBackgroundColor` (and system-bar color
     properties) to the same light/dark hex values so window backing never flashes
     black.
-  - Immersive full screen: `setWindowLayoutFullScreen(true)` alone leaves ArkUI
-    content inside the safe area (`XComponent` stayed `1320x2022` on the Pura X
-    View) and the retail status bar strip stays black. `EntryAbility.ets` now calls
-    `setWindowLayoutFullScreen(true)` and then `setSpecificSystemBarEnabled`
-    (`'status'`, `'navigationIndicator'`, `'navigation'` -> `false`), and
+  - Full-screen chrome with system status bar: `setWindowLayoutFullScreen(true)`
+    extends layout edge-to-edge, `setSpecificSystemBarEnabled('status', true)`
+    keeps the system status bar (clock/signal/battery) visible while
+    `'navigationIndicator'` and `'navigation'` stay hidden. The status bar and
+    window background colours are set through `setWindowSystemBarProperties`
+    (`statusBarColor` / `statusBarContentColor`) and `setWindowBackgroundColor`
+    so the top bar matches app chrome instead of flashing a black strip.
     `Index.ets`'s root `Stack` adds `.expandSafeArea([SafeAreaType.SYSTEM],
     [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])` plus `.padding({ top, bottom })`
-    driven by `AppStorage` `statusBarTopVp` / `navBarBottomVp` from `avoidAreaChange`
-    (all zero once bars hide). Verified on the phone: surface becomes
-    `1320x2232` with no black strips; swiping from the top edge still peeks the
-    status bar. Touch `y` subtracts `statusBarTopVp` so `Stack` touch coordinates
-    match the padded XComponent origin, and `setSurfaceOrigin` reports the
-    surface's window origin (vp) for `OH_CursorInfo` screen-pixel placement.
+    driven by `AppStorage` `statusBarTopVp` / `navBarBottomVp` from
+    `avoidAreaChange`, where `statusBarTopVp` is the max of `TYPE_SYSTEM` and
+    `TYPE_CUTOUT` top heights (so content clears camera punch-holes). Touch `y`
+    subtracts `statusBarTopVp` so `Stack` touch coordinates match the padded
+    XComponent origin, and `setSurfaceOrigin` reports the surface's window
+    origin (vp) for `OH_CursorInfo` screen-pixel placement.
   - Soft keyboard bridge (`ime_bridge.cpp`):
     - `rune_ohos_ime_poll` (UI thread, outside `g_mutex`) samples `RuntimeCore`
       into `RuneOhosImeSnapshot` (wants_keyboard, input/enter key types, reset,

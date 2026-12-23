@@ -52,13 +52,28 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private applyWindowBg(win: window.Window): void {
+    const isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    try {
+      win.setWindowBackgroundColor(isDark ? '#121314' : '#F0F1F4');
+      win.setWindowSystemBarProperties({
+        statusBarColor: isDark ? '#121314' : '#F0F1F4',
+        statusBarContentColor: isDark ? '#F2F3F5' : '#232428',
+      }).catch((err: Object) => {
+        hilog.warn(DOMAIN, TAG, `setWindowSystemBarProperties failed: ${JSON.stringify(err)}`);
+      });
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `setWindowBackgroundColor failed: ${JSON.stringify(err)}`);
+    }
+  }
+
   private applyWindowChrome(win: window.Window): void {
     const isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     win.setWindowLayoutFullScreen(true).then(() => {
-      // Immersive full screen: hide system bars (swipe from top edge peeks the status bar
-      // temporarily). AvoidAreaChange reports zero bar heights and content fills 100% screen.
-      win.setSpecificSystemBarEnabled('status', false).catch((err: Object) => {
-        hilog.warn(DOMAIN, TAG, `hide status bar failed: ${JSON.stringify(err)}`);
+      // Keep the system status bar (clock/signal/battery) visible above the camera cutout;
+      // hide navigation bars for content space. TYPE_SYSTEM top avoid-area then matches bar height.
+      win.setSpecificSystemBarEnabled('status', true).catch((err: Object) => {
+        hilog.warn(DOMAIN, TAG, `show status bar failed: ${JSON.stringify(err)}`);
       });
       win.setSpecificSystemBarEnabled('navigationIndicator', false).catch((err: Object) => {
         hilog.warn(DOMAIN, TAG, `hide nav indicator failed: ${JSON.stringify(err)}`);
@@ -70,11 +85,7 @@ export default class EntryAbility extends UIAbility {
     }).catch((err: Object) => {
       hilog.warn(DOMAIN, TAG, `setWindowLayoutFullScreen failed: ${JSON.stringify(err)}`);
     });
-    try {
-      win.setWindowBackgroundColor(isDark ? '#121314' : '#F0F1F4');
-    } catch (err) {
-      hilog.warn(DOMAIN, TAG, `setWindowBackgroundColor failed: ${JSON.stringify(err)}`);
-    }
+    this.applyWindowBg(win);
     NativeBridge.setDensity(this.readDensity());
     this.updateAvoidArea(win);
   }
@@ -90,11 +101,7 @@ export default class EntryAbility extends UIAbility {
     const isDark = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     NativeBridge.setDarkMode(isDark);
     if (this.windowClass !== undefined) {
-      try {
-        this.windowClass.setWindowBackgroundColor(isDark ? '#121314' : '#F0F1F4');
-      } catch (err) {
-        hilog.warn(DOMAIN, TAG, `setWindowBackgroundColor on config update failed: ${JSON.stringify(err)}`);
-      }
+      this.applyWindowBg(this.windowClass);
     }
   }
 
