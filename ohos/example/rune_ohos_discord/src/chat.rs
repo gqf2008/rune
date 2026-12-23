@@ -146,7 +146,7 @@ fn channel_header(s: &State, p: Palette, narrow: bool) -> El {
     let pinned_n = ch.msgs.iter().filter(|m| m.pinned).count();
 
     let mut hdr = row().w_full().h(50.0).px(if narrow { 8.0 } else { 14.0 }).center_y().gap(if narrow { 8.0 } else { 10.0 })
-        .fill(p.bg_chat).border(1.0, p.border);
+        .fill(p.bg_chat).border_sides([0.0, 0.0, 1.0, 0.0], p.border);
 
     if narrow {
         hdr = hdr.child(

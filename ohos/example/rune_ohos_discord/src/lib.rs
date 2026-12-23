@@ -1,7 +1,7 @@
 //! RuneCord — a Discord-style chat client built with Rune.
 //! Pure Rust declarative UI, adaptive phone drawer layout and desktop 3-column layout.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod chat;
 mod data;
@@ -13,6 +13,8 @@ mod theme;
 
 #[cfg(test)]
 mod tests;
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{App, AppSpec, Color, Cx, El, Icon, TextEdit, Tx, col, el, icon, text};
 use theme::Palette;
@@ -420,6 +422,7 @@ pub fn build_app() -> App<State> {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = s.palette();
+    publish_system_bar(s.dark);
     let (w, h) = cx.window_size();
     let kb = if cx.keyboard_resizes_viewport() { 0.0 } else { cx.keyboard_inset() };
     let narrow = w < 840.0;
@@ -461,6 +464,24 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     root
+}
+
+
+/// Packed status-bar style consumed by the OHOS host bridge (`libentry.so`):
+/// low 32 bits = `0xFFRRGGBB` bar background, bit 32 = dark status-bar icons.
+static BAR_STYLE: AtomicU64 = AtomicU64::new(0x0000_0000_FF31_3338);
+
+fn publish_system_bar(dark: bool) {
+    let argb: u32 = if dark { 0xFF31_3338 } else { 0xFFFF_FFFF };
+    let dark_icons: u64 = u64::from(!dark);
+    BAR_STYLE.store((dark_icons << 32) | u64::from(argb), Ordering::Relaxed);
+}
+
+#[cfg(target_env = "ohos")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn rune_ohos_app_status_bar_style() -> u64 {
+    BAR_STYLE.load(Ordering::Relaxed)
 }
 
 pub fn start() {

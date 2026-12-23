@@ -412,6 +412,16 @@ Verified outputs from that exact script run (`target/ohos-verified/`):
     subtracts `statusBarTopVp` so `Stack` touch coordinates match the padded
     XComponent origin, and `setSurfaceOrigin` reports the surface's window
     origin (vp) for `OH_CursorInfo` screen-pixel placement.
+    `Index.ets` root background is bound to `AppStorage` `appBarBgHex` (and
+    `EntryAbility` reserves a 20 vp bottom margin when the navigation indicator
+    is hidden so the bottom input bar clears the home-gesture area). Apps that
+    manage their own in-app light/dark theme can export an optional C ABI
+    `uint64_t rune_ohos_app_status_bar_style()` (`0xFFRRGGBB` in the low 32 bits,
+    bit 32 = dark status-bar icons; alpha 0 disables). `libentry.so` declares it
+    `__attribute__((weak))` and polls it after each `rune_ohos_frame` on the UI
+    thread, invoking ArkTS via `NativeBridge.setSystemBarColorCallback` only when
+    the value changes so `statusBarColor`, `statusBarContentColor` and window
+    background track in-app theme switches without touching OS dark mode.
   - Soft keyboard bridge (`ime_bridge.cpp`):
     - `rune_ohos_ime_poll` (UI thread, outside `g_mutex`) samples `RuntimeCore`
       into `RuneOhosImeSnapshot` (wants_keyboard, input/enter key types, reset,

@@ -23,6 +23,7 @@ struct Index {
   @StorageLink('appForeground') @Watch('onAppForegroundChange') appForeground: boolean = true;
   @StorageLink('statusBarTopVp') @Watch('onTopInsetChange') statusBarTopVp: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
+  @StorageLink('appBarBgHex') appBarBgHex: string = '#121314';
   private rootSlot: NodeContent = new NodeContent();
   private stackGlobalX: number = 0;
   private stackGlobalY: number = 0;
@@ -88,7 +89,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding({ top: this.statusBarTopVp, bottom: this.navBarBottomVp })
-    .backgroundColor($r('app.color.start_window_background'))
+    .backgroundColor(this.appBarBgHex)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       this.reportAreaOrigin(newArea);

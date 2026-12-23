@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -38,6 +39,8 @@ int64_t rune_ohos_next_frame_delay_ms();
 void rune_ohos_set_keyboard_inset(float points_vp);
 void rune_ohos_set_wake_callback(uintptr_t cb);
 void rune_ohos_set_dark_mode(int32_t dark);
+// Optional app-level status-bar style hook (weak so generic apps need not export it).
+__attribute__((weak)) uint64_t rune_ohos_app_status_bar_style();
 }
 
 namespace {
@@ -108,10 +111,49 @@ bool g_wakeAsyncInited = false;
 uv_timer_t g_frameTimer;
 bool g_frameTimerInited = false;
 std::atomic<bool> g_frameNeeded{true};
+napi_env g_chromeEnv = nullptr;
+napi_ref g_chromeCbRef = nullptr;
+uint64_t g_lastChromeStyle = 0;
+bool g_chromeStyleValid = false;
 std::atomic<double> g_originXvp{0.0};
 std::atomic<double> g_originYvp{0.0};
 void RequestVSyncIfNeeded();
 void ScheduleNextFrame();
+
+void NotifyAppChromeIfChanged(bool force) {
+    if (g_chromeEnv == nullptr || g_chromeCbRef == nullptr) {
+        return;
+    }
+    if (&rune_ohos_app_status_bar_style == nullptr) {
+        return;
+    }
+    uint64_t style = rune_ohos_app_status_bar_style();
+    uint32_t argb = static_cast<uint32_t>(style & 0xFFFFFFFFull);
+    if ((argb & 0xFF000000u) == 0) {
+        return;
+    }
+    if (!force && g_chromeStyleValid && g_lastChromeStyle == style) {
+        return;
+    }
+    napi_env env = g_chromeEnv;
+    napi_value cb = nullptr;
+    if (napi_get_reference_value(env, g_chromeCbRef, &cb) != napi_ok || cb == nullptr) {
+        return;
+    }
+    g_lastChromeStyle = style;
+    g_chromeStyleValid = true;
+    uint32_t darkIcons = static_cast<uint32_t>((style >> 32) & 1u);
+    char bgBuf[16];
+    char fgBuf[16];
+    std::snprintf(bgBuf, sizeof(bgBuf), "#%06X", static_cast<unsigned>(argb & 0x00FFFFFFu));
+    std::snprintf(fgBuf, sizeof(fgBuf), "%s", darkIcons ? "#232428" : "#F2F3F5");
+    napi_value args[2] = {nullptr, nullptr};
+    napi_create_string_utf8(env, bgBuf, NAPI_AUTO_LENGTH, &args[0]);
+    napi_create_string_utf8(env, fgBuf, NAPI_AUTO_LENGTH, &args[1]);
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_call_function(env, undefined, cb, 2, args, nullptr);
+}
 
 void PumpFrameOnUi(int64_t tsNs) {
     if (g_frameTimerInited) {
@@ -129,6 +171,7 @@ void PumpFrameOnUi(int64_t tsNs) {
         rune_ohos_frame(tsNs);
     }
     RuneImeBridge_Sync(scale, g_originXvp.load(), g_originYvp.load());
+    NotifyAppChromeIfChanged(false);
     ScheduleNextFrame();
 }
 
@@ -865,6 +908,27 @@ napi_value NapiUnbindSurface(napi_env env, napi_callback_info info) {
     return MakeUndefined(env);
 }
 
+napi_value NapiSetSystemBarColorCallback(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (g_chromeCbRef != nullptr) {
+        napi_delete_reference(env, g_chromeCbRef);
+        g_chromeCbRef = nullptr;
+    }
+    g_chromeEnv = env;
+    if (argc >= 1 && argv[0] != nullptr) {
+        napi_valuetype t = napi_undefined;
+        napi_typeof(env, argv[0], &t);
+        if (t == napi_function) {
+            napi_create_reference(env, argv[0], 1, &g_chromeCbRef);
+            g_chromeStyleValid = false;
+            NotifyAppChromeIfChanged(true);
+        }
+    }
+    return MakeUndefined(env);
+}
+
 void BindNativeXComponent(napi_env env, napi_value exports) {
     // `Init` runs twice: once for `import ... from 'libentry.so'` (plain JS exports,
     // no __NATIVE_XCOMPONENT_OBJ__) and once for the XComponent bridge context.
@@ -929,6 +993,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("setSurfaceOrigin", NapiSetSurfaceOrigin),
         Prop("setKeyboardInset", NapiSetKeyboardInset),
         Prop("setDarkMode", NapiSetDarkMode),
+        Prop("setSystemBarColorCallback", NapiSetSystemBarColorCallback),
         Prop("bindSurface", NapiBindSurface),
         Prop("unbindSurface", NapiUnbindSurface),
     };

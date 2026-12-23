@@ -9,6 +9,8 @@ export const KEY_APP_FOREGROUND: string = 'appForeground';
 
 export default class EntryAbility extends UIAbility {
   private windowClass: window.Window | undefined = undefined;
+  private lastAppBarBg: string | undefined = undefined;
+  private lastAppBarContent: string = '#F2F3F5';
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate(KEY_APP_FOREGROUND, true);
@@ -54,11 +56,14 @@ export default class EntryAbility extends UIAbility {
 
   private applyWindowBg(win: window.Window): void {
     const isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    const bg = this.lastAppBarBg !== undefined ? this.lastAppBarBg : (isDark ? '#121314' : '#F0F1F4');
+    const content = this.lastAppBarBg !== undefined ? this.lastAppBarContent : (isDark ? '#F2F3F5' : '#232428');
+    AppStorage.setOrCreate('appBarBgHex', bg);
     try {
-      win.setWindowBackgroundColor(isDark ? '#121314' : '#F0F1F4');
+      win.setWindowBackgroundColor(bg);
       win.setWindowSystemBarProperties({
-        statusBarColor: isDark ? '#121314' : '#F0F1F4',
-        statusBarContentColor: isDark ? '#F2F3F5' : '#232428',
+        statusBarColor: bg,
+        statusBarContentColor: content,
       }).catch((err: Object) => {
         hilog.warn(DOMAIN, TAG, `setWindowSystemBarProperties failed: ${JSON.stringify(err)}`);
       });
@@ -86,6 +91,25 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, TAG, `setWindowLayoutFullScreen failed: ${JSON.stringify(err)}`);
     });
     this.applyWindowBg(win);
+    NativeBridge.setSystemBarColorCallback((bg: string, content: string) => {
+      this.lastAppBarBg = bg;
+      this.lastAppBarContent = content;
+      AppStorage.setOrCreate('appBarBgHex', bg);
+      if (this.windowClass !== undefined) {
+        const w = this.windowClass;
+        try {
+          w.setWindowBackgroundColor(bg);
+          w.setWindowSystemBarProperties({
+            statusBarColor: bg,
+            statusBarContentColor: content,
+          }).catch((err: Object) => {
+            hilog.warn(DOMAIN, TAG, `live statusBarColor failed: ${JSON.stringify(err)}`);
+          });
+        } catch (err) {
+          hilog.warn(DOMAIN, TAG, `live window bg failed: ${JSON.stringify(err)}`);
+        }
+      }
+    });
     NativeBridge.setDensity(this.readDensity());
     this.updateAvoidArea(win);
   }
@@ -164,6 +188,7 @@ export default class EntryAbility extends UIAbility {
       } catch (navErr) {
         hilog.warn(DOMAIN, TAG, `nav avoid area unavailable: ${JSON.stringify(navErr)}`);
       }
+      navBottomVp = Math.max(navBottomVp, 20);
       AppStorage.setOrCreate('statusBarTopVp', resolvedTopVp);
       AppStorage.setOrCreate('navBarBottomVp', navBottomVp);
 

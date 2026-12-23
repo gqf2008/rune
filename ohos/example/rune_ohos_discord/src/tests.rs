@@ -107,3 +107,41 @@ fn desktop_width_shows_three_column_layout_without_mobile_menu() {
     assert!(rt.find("member-2").is_some(), "member sidebar visible on wide layout");
     assert!(rt.find("user-settings").is_some(), "user panel visible");
 }
+
+
+#[test]
+fn settings_modal_interior_taps_do_not_dismiss_and_outside_tap_does() {
+    let env = rune::Env { system_dark: true, scale: 1.0 };
+    let mut s = State::default();
+    s.pop = Pop::Settings;
+    let mut rt = rune::Runtime::new(s, super::view, (440.0, 744.0), env);
+    rt.frame(0.0);
+
+    // Tapping a non-button label inside a setting row toggles it and keeps modal open.
+    let (tx, ty) = rt.find("setting-深色主题").expect("dark theme setting row mounted");
+    rt.pointer_down(tx - 30.0, ty);
+    rt.pointer_up(tx - 30.0, ty);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.dark, "tapping row label toggles dark theme");
+    assert_eq!(rt.state.pop, Pop::Settings, "modal stays open after toggling setting");
+
+    // Tapping the modal header / blank interior does not dismiss it.
+    rt.pointer_down(180.0, 62.0);
+    rt.pointer_up(180.0, 62.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.pop, Pop::Settings, "interior tap must not dismiss modal");
+
+    // Tapping genuinely outside the card (below y=680) dismisses it.
+    rt.pointer_down(20.0, 725.0);
+    rt.pointer_up(20.0, 725.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.pop, Pop::None, "outside tap dismisses modal");
+}
+
+#[test]
+fn system_bar_style_tracks_dark_and_light_theme() {
+    publish_system_bar(true);
+    assert_eq!(BAR_STYLE.load(Ordering::Relaxed) & 0xFFFF_FFFF, 0xFF31_3338);
+    publish_system_bar(false);
+    assert_eq!(BAR_STYLE.load(Ordering::Relaxed), (1u64 << 32) | 0xFFFF_FFFF);
+}

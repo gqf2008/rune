@@ -229,4 +229,21 @@ export class NativeBridge {
       console.error(`[NativeBridge] setDarkMode failed: ${JSON.stringify(err)}`);
     }
   }
+
+  /**
+   * Register an ArkTS callback for app-driven status-bar color changes. The native
+   * bridge invokes it once with the current style and again whenever Rune's UI
+   * theme changes, passing `(bgHex, contentHex)` such as `("#313338", "#F2F3F5")`.
+   * Pass `null` to detach. Apps without the optional C export never trigger it.
+   */
+  static setSystemBarColorCallback(cb: ((bg: string, content: string) => void) | null): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.setSystemBarColorCallback(cb);
+    } catch (err) {
+      console.error(`[NativeBridge] setSystemBarColorCallback failed: ${JSON.stringify(err)}`);
+    }
+  }
 }

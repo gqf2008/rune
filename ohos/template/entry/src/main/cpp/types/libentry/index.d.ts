@@ -28,6 +28,8 @@ export interface RuneNapiModule {
   setSurfaceOrigin(xVp: number, yVp: number): void;
   /** Set bottom software-keyboard overlap in logical points for caret auto-reveal. */
   setKeyboardInset(pointsVp: number): void;
+  /** Subscribe to app-driven status-bar background/content hex changes. */
+  setSystemBarColorCallback(cb: ((bg: string, content: string) => void) | null): void;
   /** Report OS dark mode so Rune themes follow system appearance. */
   setDarkMode(dark: boolean): void;
   /** Fallback ArkTS touch forwarding (logical coordinates). */

@@ -12,26 +12,28 @@ pub fn nav_drawer(s: &State, p: Palette, w: f32, h: f32) -> El {
     let rail_w = 68.0;
     let side_w = (w - 110.0).min(248.0);
     let total_w = rail_w + side_w;
-    el().absolute(0.0, 0.0).w(w).h(h).fill(p.scrim).key("nav-drawer-scrim")
-        .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.drawer = Drawer::None)
+    el().absolute(0.0, 0.0).w(w).h(h).key("nav-drawer-scrim")
+        .child(scrim_layer(w, h, p.scrim))
         .child(
             row().w(total_w).h(h).fill(p.bg_sidebar)
                 .shadow(6.0, 24.0, mix_alpha(0, 0, 0, 0.4))
                 .child(server_rail(s, p, true))
                 .child(channel_sidebar(s, p, side_w, true))
-                .absolute(0.0, 0.0),
+                .absolute(0.0, 0.0)
+                .modal(true, |s: &mut State| s.drawer = Drawer::None),
         )
 }
 
 pub fn member_drawer(s: &State, p: Palette, w: f32, h: f32) -> El {
     let dw = 280.0_f32.min(w * 0.78);
-    el().absolute(0.0, 0.0).w(w).h(h).fill(p.scrim).key("member-drawer-scrim")
-        .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.drawer = Drawer::None)
+    el().absolute(0.0, 0.0).w(w).h(h).key("member-drawer-scrim")
+        .child(scrim_layer(w, h, p.scrim))
         .child(
             el().w(dw).h(h).fill(p.bg_sidebar)
                 .shadow(6.0, 24.0, mix_alpha(0, 0, 0, 0.4))
                 .child(member_sidebar(s, p, true))
-                .absolute(w - dw, 0.0),
+                .absolute(w - dw, 0.0)
+                .modal(true, |s: &mut State| s.drawer = Drawer::None),
         )
 }
 
@@ -40,13 +42,12 @@ fn scrim_layer(w: f32, h: f32, dim: Color) -> El {
 }
 
 pub fn popover_layer(s: &State, p: Palette, w: f32, h: f32, narrow: bool, kb: f32) -> El {
-    match s.pop {
-        Pop::None => el().w(0.0).h(0.0),
+    let dim = |alpha: u8| Color::srgba_u8(0, 0, 0, alpha);
+    let body = match s.pop {
+        Pop::None => return el().w(0.0).h(0.0),
         Pop::ServerMenu => {
             let x: f32 = if narrow { 72.0 } else { 76.0 };
-            scrim_layer(w, h, Color::srgba_u8(0, 0, 0, 0))
-                .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::None)
-                .child(server_menu(s, p).absolute(x.min(w - 288.0).max(8.0), 52.0))
+            server_menu(s, p).absolute(x.min(w - 288.0).max(8.0), 52.0)
         }
         Pop::ComposerEmoji => {
             let pw = (w - 24.0).min(348.0);
@@ -54,36 +55,44 @@ pub fn popover_layer(s: &State, p: Palette, w: f32, h: f32, narrow: bool, kb: f3
             let bottom = kb + if kb > 0.0 { 58.0 } else { 64.0 };
             let y = (h - bottom - ph - 6.0).max(60.0);
             let x = (w - pw - 12.0).max(12.0);
-            scrim_layer(w, h, Color::srgba_u8(0, 0, 0, 0))
-                .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::None)
-                .child(emoji_picker(s, p, None, pw).absolute(x, y))
+            emoji_picker(s, p, None, pw).absolute(x, y)
         }
-        Pop::MessageEmoji(_mid) => {
+        Pop::MessageEmoji(mid) => {
             let pw = (w - 24.0).min(348.0);
             let ph = 42.0 + 5.0 * 38.0 + 24.0;
-            let mid = match s.pop { Pop::MessageEmoji(m) => m, _ => 0 };
             let y = (h - kb - ph - 120.0).max(70.0);
-            scrim_layer(w, h, mix_alpha(0, 0, 0, 0.35))
-                .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::None)
-                .child(emoji_picker(s, p, Some(mid), pw).absolute(((w - pw) * 0.5).max(12.0), y))
+            emoji_picker(s, p, Some(mid), pw).absolute(((w - pw) * 0.5).max(12.0), y)
         }
         Pop::AttachMenu => {
             let bottom = kb + if kb > 0.0 { 58.0 } else { 64.0 };
             let y = (h - bottom - 212.0).max(80.0);
-            scrim_layer(w, h, Color::srgba_u8(0, 0, 0, 0))
-                .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::None)
-                .child(attach_menu(s, p).absolute(12.0, y))
+            attach_menu(s, p).absolute(12.0, y)
         }
-        Pop::Pinned => centered_modal(w, h, (w - 32.0).min(480.0), p, pinned_card(s, p, w), true),
-        Pop::Profile(mi) => centered_modal(w, h, (w - 32.0).min(340.0), p, profile_card(s, p, mi, w), true),
-        Pop::Settings => centered_modal(w, h, (w - 32.0).min(520.0), p, settings_card(s, p, w, h), true),
-    }
+        Pop::Pinned => {
+            let cw = (w - 32.0).min(480.0);
+            return modal_layer(w, h, cw, p.scrim, pinned_card(s, p, w), 40.0);
+        }
+        Pop::Profile(mi) => {
+            let cw = (w - 32.0).min(340.0);
+            return modal_layer(w, h, cw, p.scrim, profile_card(s, p, mi, w), 40.0);
+        }
+        Pop::Settings => {
+            let cw = (w - 32.0).min(520.0);
+            return modal_layer(w, h, cw, p.scrim, settings_card(s, p, w, h), 40.0);
+        }
+    };
+    el().absolute(0.0, 0.0).w(w).h(h)
+        .child(scrim_layer(w, h, dim(0)))
+        .child(body.modal(true, |s: &mut State| s.pop = Pop::None))
 }
 
-fn centered_modal(w: f32, h: f32, card_w: f32, p: Palette, card: El, dim: bool) -> El {
-    scrim_layer(w, h, if dim { p.scrim } else { Color::srgba_u8(0, 0, 0, 0) })
-        .on_background_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::None)
-        .child(card.absolute(((w - card_w) * 0.5).max(12.0), 40.0))
+fn modal_layer(w: f32, h: f32, card_w: f32, dim_color: Color, card: El, top: f32) -> El {
+    el().absolute(0.0, 0.0).w(w).h(h).key("modal-layer")
+        .child(scrim_layer(w, h, dim_color))
+        .child(
+            card.absolute(((w - card_w) * 0.5).max(12.0), top)
+                .modal(true, |s: &mut State| s.pop = Pop::None),
+        )
 }
 
 fn menu_row(label: &str, ic: &'static rune::Icon, p: Palette, tint: Color, key: &str) -> El {
@@ -285,21 +294,21 @@ fn profile_card(s: &State, p: Palette, mi: usize, w: f32) -> El {
         )
 }
 
-fn switch_el(p: Palette, on: bool, f: fn(&mut State)) -> El {
+fn switch_visual(p: Palette, on: bool) -> El {
     let knob = el().size(18.0, 18.0).radius(9.0).fill(Color::WHITE).motion(rune::tok::motion::SNAPPY).absolute(if on { 20.0 } else { 2.0 }, 2.0);
     el().size(40.0, 22.0).radius(11.0).fill(if on { p.green } else { p.text_dim })
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| f(s))
         .child(knob)
 }
 
 fn setting_toggle(label: &str, sub: &str, on: bool, p: Palette, f: fn(&mut State)) -> El {
-    row().w_full().py(12.0).center_y().gap(12.0)
+    row().key(format!("setting-{label}")).w_full().py(12.0).center_y().gap(12.0)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| f(s))
         .child(
             col().grow(1.0).min_w(0.0).gap(3.0)
                 .child(text(label.to_string()).font(TextStyle::new(14.0, 600.0)).color(p.text))
                 .child(text(sub.to_string()).font(TextStyle::new(12.0, 400.0)).color(p.text_dim).wrap()),
         )
-        .child(switch_el(p, on, f))
+        .child(switch_visual(p, on))
 }
 
 fn settings_card(s: &State, p: Palette, w: f32, h: f32) -> El {
