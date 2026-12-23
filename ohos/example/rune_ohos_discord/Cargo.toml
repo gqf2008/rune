@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "rune_ohos_discord"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rune_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune = { path = "../../../crates/rune", default-features = true }
+
+[dev-dependencies]
+rune = { path = "../../../crates/rune", features = ["test-support"] }
