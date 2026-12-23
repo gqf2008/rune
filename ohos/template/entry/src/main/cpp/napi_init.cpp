@@ -1,8 +1,11 @@
 // NAPI module entry (`libentry.so`, nm_modname = "entry") bridging ArkUI
 // XComponent + NativeVSync to the Rust cdylib's `rune_ohos_*` C ABI.
 #include "ime_bridge.h"
+#include "ohos_host_bridge.h"
 
 #include <ace/xcomponent/native_interface_xcomponent.h>
+#include <ace/xcomponent/native_xcomponent_key_event.h>
+#include <arkui/ui_input_event.h>
 #include <arkui/native_interface.h>
 #include <arkui/native_node.h>
 #include <arkui/native_node_napi.h>
@@ -39,6 +42,9 @@ int64_t rune_ohos_next_frame_delay_ms();
 void rune_ohos_set_keyboard_inset(float points_vp);
 void rune_ohos_set_wake_callback(uintptr_t cb);
 void rune_ohos_set_dark_mode(int32_t dark);
+int32_t rune_ohos_key_event(int32_t code, int32_t pressed);
+int32_t rune_ohos_mouse_event(int32_t action, int32_t button, float x, float y);
+int32_t rune_ohos_axis_event(float x, float y, double vertical, double horizontal);
 // Optional app-level status-bar style hook (weak so generic apps need not export it).
 __attribute__((weak)) uint64_t rune_ohos_app_status_bar_style();
 }
@@ -428,6 +434,92 @@ void DispatchTouchEventCB(OH_NativeXComponent* component, void* window) {
     g_nativeTouchActive.store(true);
     MapTouchEvent(component, window);
 }
+
+void OnKeyEventCB(OH_NativeXComponent* component, void* window) {
+    (void)window;
+    if (component == nullptr) {
+        return;
+    }
+    OH_NativeXComponent_KeyEvent* keyEvent = nullptr;
+    if (OH_NativeXComponent_GetKeyEvent(component, &keyEvent) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS ||
+        keyEvent == nullptr) {
+        return;
+    }
+    OH_NativeXComponent_KeyAction action = OH_NATIVEXCOMPONENT_KEY_ACTION_UNKNOWN;
+    OH_NativeXComponent_KeyCode code = KEY_UNKNOWN;
+    if (OH_NativeXComponent_GetKeyEventAction(keyEvent, &action) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS ||
+        OH_NativeXComponent_GetKeyEventCode(keyEvent, &code) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return;
+    }
+    if (action != OH_NATIVEXCOMPONENT_KEY_ACTION_DOWN && action != OH_NATIVEXCOMPONENT_KEY_ACTION_UP) {
+        return;
+    }
+    double scale = 1.0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        scale = ScaleLocked();
+    }
+    int32_t rc = rune_ohos_key_event(static_cast<int32_t>(code),
+                                     action == OH_NATIVEXCOMPONENT_KEY_ACTION_DOWN ? 1 : 0);
+    if (rc == 0) {
+        g_frameNeeded.store(true);
+        PumpFrameOnUi(0);
+        RuneImeBridge_Sync(scale, g_originXvp.load(), g_originYvp.load());
+    }
+}
+
+void OnMouseEventCB(OH_NativeXComponent* component, void* window) {
+    if (component == nullptr || window == nullptr) {
+        return;
+    }
+    OH_NativeXComponent_MouseEvent me{};
+    if (OH_NativeXComponent_GetMouseEvent(component, window, &me) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return;
+    }
+    double scale = 1.0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        scale = ScaleLocked();
+    }
+    int32_t rc = rune_ohos_mouse_event(static_cast<int32_t>(me.action), static_cast<int32_t>(me.button),
+                                       static_cast<float>(me.x / scale), static_cast<float>(me.y / scale));
+    if (rc == 0) {
+        g_frameNeeded.store(true);
+        if (me.action == OH_NATIVEXCOMPONENT_MOUSE_PRESS || me.action == OH_NATIVEXCOMPONENT_MOUSE_RELEASE) {
+            PumpFrameOnUi(0);
+        } else {
+            RequestVSyncIfNeeded();
+        }
+    }
+}
+
+void OnHoverEventCB(OH_NativeXComponent* component, bool isHover) {
+    (void)component;
+    (void)isHover;
+}
+
+void OnAxisEventCB(OH_NativeXComponent* component, ArkUI_UIInputEvent* event,
+                   ArkUI_UIInputEvent_Type type) {
+    (void)component;
+    if (event == nullptr || type != ARKUI_UIINPUTEVENT_TYPE_AXIS) {
+        return;
+    }
+    double scale = 1.0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        scale = ScaleLocked();
+    }
+    float x = OH_ArkUI_PointerEvent_GetX(event) / static_cast<float>(scale);
+    float y = OH_ArkUI_PointerEvent_GetY(event) / static_cast<float>(scale);
+    double v = OH_ArkUI_AxisEvent_GetVerticalAxisValue(event);
+    double h = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(event);
+    if (rune_ohos_axis_event(x, y, v, h) == 0) {
+        g_frameNeeded.store(true);
+        PumpFrameOnUi(0);
+    }
+}
+
+OH_NativeXComponent_MouseEvent_Callback g_mouseEventCallback = {OnMouseEventCB, OnHoverEventCB};
 
 OH_NativeXComponent_Callback MakeXComponentCallback() {
     OH_NativeXComponent_Callback cb{};
@@ -964,7 +1056,13 @@ void BindNativeXComponent(napi_env env, napi_value exports) {
                      "OH_NativeXComponent_RegisterCallback failed: %{public}d", rc);
         return;
     }
-    OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag, "Registered OH_NativeXComponent callbacks");
+    int32_t keyRc = OH_NativeXComponent_RegisterKeyEventCallback(component, OnKeyEventCB);
+    int32_t mouseRc = OH_NativeXComponent_RegisterMouseEventCallback(component, &g_mouseEventCallback);
+    int32_t axisRc = OH_NativeXComponent_RegisterUIInputEventCallback(
+        component, OnAxisEventCB, ARKUI_UIINPUTEVENT_TYPE_AXIS);
+    OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag,
+                 "Registered XComponent callbacks (key=%{public}d mouse=%{public}d axis=%{public}d)",
+                 keyRc, mouseRc, axisRc);
 }
 
 napi_property_descriptor Prop(const char* name, napi_callback method) {
@@ -996,6 +1094,12 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("setSystemBarColorCallback", NapiSetSystemBarColorCallback),
         Prop("bindSurface", NapiBindSurface),
         Prop("unbindSurface", NapiUnbindSurface),
+        Prop("setHostServices", OhosHostBridge_NapiSetHostServices),
+        Prop("completeFileDialog", OhosHostBridge_NapiCompleteFileDialog),
+        Prop("deliverOpenUrl", OhosHostBridge_NapiDeliverOpenUrl),
+        Prop("notifyClipboardChanged", OhosHostBridge_NapiNotifyClipboardChanged),
+        Prop("completeNotificationPermission", OhosHostBridge_NapiCompleteNotificationPermission),
+        Prop("deliverNotificationClick", OhosHostBridge_NapiDeliverNotificationClick),
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 
@@ -1024,6 +1128,7 @@ static napi_value Init(napi_env env, napi_value exports) {
             }
         }
         RuneImeBridge_InitUv(loop);
+        OhosHostBridge_InitUv(env, loop);
     }
     rune_ohos_set_wake_callback(reinterpret_cast<uintptr_t>(&OnRustWakeCallback));
 

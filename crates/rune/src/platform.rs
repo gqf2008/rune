@@ -8,9 +8,18 @@ pub use rune_host::platform::*;
 pub mod android;
 #[cfg(all(test, any(target_os = "ios", target_arch = "wasm32")))]
 pub(crate) mod android;
-#[cfg(all(not(target_arch = "wasm32"), any(target_vendor = "apple", unix, target_os = "windows")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_vendor = "apple", unix, target_os = "windows")
+))]
 pub mod embed;
-#[cfg(any(test, all(not(target_arch = "wasm32"), any(target_vendor = "apple", unix, target_os = "windows"))))]
+#[cfg(any(
+    test,
+    all(
+        not(target_arch = "wasm32"),
+        any(target_vendor = "apple", unix, target_os = "windows")
+    )
+))]
 pub(crate) mod embed_frame;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod gl_links;
@@ -23,27 +32,32 @@ pub mod ohos;
 #[cfg(all(test, not(target_env = "ohos")))]
 #[path = "platform/ohos.rs"]
 pub(crate) mod ohos;
+#[cfg(any(target_env = "ohos", test))]
+#[path = "platform/ohos_ext/mod.rs"]
+pub(crate) mod ohos_ext;
 #[cfg(target_env = "ohos")]
 pub mod ohos_ime;
 #[cfg(all(test, not(target_env = "ohos")))]
 #[path = "platform/ohos_ime.rs"]
 pub(crate) mod ohos_ime;
+#[path = "platform/web_math/wasm_worker.rs"]
+pub(crate) mod wasm_worker;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 #[doc(hidden)]
 #[path = "platform/web_math/history.rs"]
 pub mod web_history;
-#[path = "platform/web_math/service_worker.rs"]
-pub mod web_sw;
-#[path = "platform/web_math/wasm_worker.rs"]
-pub(crate) mod wasm_worker;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web_math;
+#[path = "platform/web_math/service_worker.rs"]
+pub mod web_sw;
 #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
 #[cfg(test)]
 #[doc(hidden)]
 #[path = "platform"]
 pub mod network {
+    #[allow(unused_imports)]
+    use crate::{NetworkKind, NetworkStatus};
     #[allow(unused_imports, ambiguous_glob_reexports)]
     pub use rune_host::platform::network::*;
     #[cfg(not(target_arch = "wasm32"))]
@@ -52,8 +66,6 @@ pub mod network {
         Arc,
         atomic::{AtomicU32, Ordering},
     };
-    #[allow(unused_imports)]
-    use crate::{NetworkKind, NetworkStatus};
     #[cfg(test)]
     #[path = "network/tests.rs"]
     mod tests;

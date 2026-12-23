@@ -2,6 +2,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from '../common/NativeBridge';
+import { HostServices } from '../common/HostServices';
 
 const DOMAIN: number = 0x5200;
 const TAG: string = 'RuneEntryAbility';
@@ -11,6 +12,7 @@ export default class EntryAbility extends UIAbility {
   private windowClass: window.Window | undefined = undefined;
   private lastAppBarBg: string | undefined = undefined;
   private lastAppBarContent: string = '#F2F3F5';
+  private hostServices: HostServices | undefined = undefined;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate(KEY_APP_FOREGROUND, true);
@@ -24,7 +26,36 @@ export default class EntryAbility extends UIAbility {
     NativeBridge.setDarkMode(this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     NativeBridge.setDensity(this.readDensity());
     NativeBridge.start();
+    const services = new HostServices(this.context);
+    this.hostServices = services;
+    NativeBridge.setHostServices(services);
+    this.forwardWantUri(want);
     hilog.info(DOMAIN, TAG, 'onCreate');
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.forwardWantUri(want);
+    hilog.info(DOMAIN, TAG, `onNewWant reason=${launchParam.launchReason}`);
+  }
+
+  private forwardWantUri(want: Want): void {
+    const params = want.parameters;
+    if (params !== undefined) {
+      const clickJson = params['runeNotifyClick'];
+      if (typeof clickJson === 'string' && clickJson.length > 0) {
+        NativeBridge.deliverNotificationClick(clickJson);
+      }
+      const notifyUrl = params['runeNotifyOpenUrl'];
+      if (typeof notifyUrl === 'string' && notifyUrl.length > 0) {
+        const nrc = NativeBridge.deliverOpenUrl(notifyUrl);
+        hilog.info(DOMAIN, TAG, `forwardNotifyUrl rc=${nrc}`);
+      }
+    }
+    const uri = want.uri;
+    if (uri !== undefined && uri.length > 0) {
+      const rc = NativeBridge.deliverOpenUrl(uri);
+      hilog.info(DOMAIN, TAG, `forwardWantUri rc=${rc} len=${uri.length}`);
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

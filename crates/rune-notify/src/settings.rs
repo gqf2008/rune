@@ -226,7 +226,9 @@ pub(crate) fn windows_shell_execute_result(code: usize) -> Result<(), OpenSettin
     if code > 32 {
         Ok(())
     } else {
-        Err(OpenSettingsError::Failed(format!("ShellExecuteW returned {code}")))
+        Err(OpenSettingsError::Failed(format!(
+            "ShellExecuteW returned {code}"
+        )))
     }
 }
 
@@ -336,7 +338,7 @@ pub(crate) fn dispatch_android_open_settings(
     test
 ))]
 pub(crate) fn unsupported_for_platform() -> OpenSettingsError {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         OpenSettingsError::Unsupported(
             "Linux does not provide a shared notification settings page".into(),
@@ -349,7 +351,7 @@ pub(crate) fn unsupported_for_platform() -> OpenSettingsError {
         )
     }
     #[cfg(not(any(
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {

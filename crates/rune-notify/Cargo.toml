@@ -3,7 +3,7 @@ name = "rune-notify"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "System notifications for Rune apps: UNUserNotificationCenter on macOS and iOS, toast notifications on Windows, org.freedesktop.Notifications on Linux, browser Notification API on web."
+description = "System notifications for Rune apps: UNUserNotificationCenter on macOS and iOS, toast notifications on Windows, org.freedesktop.Notifications on Linux, notificationManager on OpenHarmony, browser Notification API on web."
 
 [dependencies]
 rune-core = { workspace = true }
@@ -20,7 +20,7 @@ rune-win32 = { workspace = true }
 
 # The notification server over D-Bus on its own synchronous worker thread; uses the same
 # first-party `rune-dbus` crate as `rune`'s `dbus` feature.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 rune-dbus = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

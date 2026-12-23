@@ -23,14 +23,16 @@
 #[doc(hidden)] pub mod scheme;
 #[doc(hidden)] pub mod wayland;
 
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use rune_el::open_url::check_history_url;
+#[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use rune_el::open_url::check_same_tab;
 pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
 #[doc(hidden)] pub use rune_el::open_url::{
     Link, Opened, OpenedFn, check, check_href, check_image_url, format_failure_log,
 };
-#[cfg(target_arch = "wasm32")]
-#[doc(hidden)] pub use rune_el::open_url::check_history_url;
-#[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
-#[doc(hidden)] pub use rune_el::open_url::check_same_tab;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)] pub use rune_el::open_url::{check_link, has_scheme, opened, redact_url_for_log};
 
@@ -54,8 +56,18 @@ pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
 }
 
 /// Opens `link` on Unix desktop with an optional Wayland `XDG_ACTIVATION_TOKEN` and logs failures.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-#[doc(hidden)] pub fn open_system_with_token(link: &Link, token: Option<&str>) -> Result<(), OpenUrlError> {
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+#[doc(hidden)]
+pub fn open_system_with_token(link: &Link, token: Option<&str>) -> Result<(), OpenUrlError> {
+    #[cfg(target_env = "ohos")]
+    let opened = {
+        let _ = token;
+        open(&link.url)
+    };
+    #[cfg(not(target_env = "ohos"))]
     let opened = wayland::open_xdg(&link.url, token);
     if let Err(e) = &opened {
         eprintln!("{}", format_failure_log(&link.url, link.redact_logs, e));
@@ -98,23 +110,33 @@ pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
 /// Percent-encodes non-ASCII bytes everywhere but an http(s) link's host, which Foundation
 /// IDNA-encodes. Only the host is left for it to fix, so it leaves existing `%XX` escapes alone.
 #[cfg(any(target_vendor = "apple", test, feature = "test-hooks"))]
-#[doc(hidden)] pub fn encode_outside_host(url: &str) -> std::borrow::Cow<'_, str> {
-    if url.is_ascii() { return std::borrow::Cow::Borrowed(url); }
-    let host = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).map(|after| {
-        let start = url.len() - after.len();
-        let authority = &after[..after.find(['/', '?', '#']).unwrap_or(after.len())];
-        let host_start = authority.rfind('@').map_or(0, |i| i + 1);
-        let host_end = authority[host_start..].find(':').map_or(authority.len(), |i| host_start + i);
-        start + host_start..start + host_end
-    });
+#[doc(hidden)]
+pub fn encode_outside_host(url: &str) -> std::borrow::Cow<'_, str> {
+    if url.is_ascii() {
+        return std::borrow::Cow::Borrowed(url);
+    }
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .map(|after| {
+            let start = url.len() - after.len();
+            let authority = &after[..after.find(['/', '?', '#']).unwrap_or(after.len())];
+            let host_start = authority.rfind('@').map_or(0, |i| i + 1);
+            let host_end = authority[host_start..]
+                .find(':')
+                .map_or(authority.len(), |i| host_start + i);
+            start + host_start..start + host_end
+        });
     let host = host.unwrap_or(0..0);
     let mut out = String::with_capacity(url.len() + 16);
-    let encode = |out: &mut String, part: &str| for &b in part.as_bytes() {
-        if b < 0x80 {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write;
-            write!(out, "%{b:02X}").ok();
+    let encode = |out: &mut String, part: &str| {
+        for &b in part.as_bytes() {
+            if b < 0x80 {
+                out.push(b as char);
+            } else {
+                use std::fmt::Write;
+                write!(out, "%{b:02X}").ok();
+            }
         }
     };
     encode(&mut out, &url[..host.start]);
@@ -132,12 +154,34 @@ pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
     // SAFETY: both strings are NUL-terminated and outlive the call; the other pointers are null.
     let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     // Values above 32 are success.
-    if result as usize > 32 { Ok(()) } else { Err(OpenUrlError::Failed(format!("ShellExecute returned {}", result as usize))) }
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(OpenUrlError::Failed(format!(
+            "ShellExecute returned {}",
+            result as usize
+        )))
+    }
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-#[doc(hidden)] pub fn open(url: &str) -> Result<(), OpenUrlError> {
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos"
+    ))
+))]
+#[doc(hidden)]
+pub fn open(url: &str) -> Result<(), OpenUrlError> {
     wayland::open_xdg(url, None)
+}
+
+#[cfg(target_env = "ohos")]
+#[doc(hidden)]
+pub fn open(url: &str) -> Result<(), OpenUrlError> {
+    rune_host::platform::target_hooks::ohos::ohos_open_url(url).map_err(OpenUrlError::Failed)
 }
 
 #[cfg(target_os = "android")]
@@ -145,5 +189,18 @@ pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
     rune_host::platform::target_hooks::android_open_url(url).map_err(OpenUrlError::Failed)
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android", all(unix, not(any(target_os = "ios", target_os = "android"))))))]
-#[doc(hidden)] pub fn open(_: &str) -> Result<(), OpenUrlError> { Err(OpenUrlError::Failed("this platform can't open links".into())) }
+#[cfg(not(any(
+    target_arch = "wasm32",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    target_env = "ohos",
+    all(unix, not(any(target_os = "ios", target_os = "android")))
+)))]
+#[doc(hidden)]
+pub fn open(_: &str) -> Result<(), OpenUrlError> {
+    Err(OpenUrlError::Failed(
+        "this platform can't open links".into(),
+    ))
+}

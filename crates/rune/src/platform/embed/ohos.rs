@@ -11,6 +11,7 @@ use crate::frame::clock::FrameClock;
 use crate::frame::compositor::CompositorArgs;
 use crate::frame::host_step::Acquire;
 use crate::platform::embed_frame::{self, EmbedSurface, EmbedSurfaceHealth};
+use crate::platform::ohos_ext::{haptics, input, picker};
 use crate::platform::target_hooks::OhosRuntimeTarget;
 use crate::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use crate::render::Gpu;
@@ -99,6 +100,10 @@ pub(crate) struct OhosLayerHost {
     observability: crate::frame::stage::HostObservability,
     stage_seq: u64,
     system_dark: bool,
+    clipboard: crate::clipboard::Client,
+    _incoming: Option<crate::open_url::incoming::Listeners>,
+    incoming_settled: bool,
+    key_tracker: input::KeyTracker,
 }
 
 impl OhosLayerHost {
@@ -151,6 +156,7 @@ impl OhosLayerHost {
             runtime,
         } = spec;
         let mut rt = runtime;
+        let incoming_sinks = rt.take_mobile_incoming_sinks();
         let eff_dark = color_scheme.effective_dark(crate::ColorScheme::System, dark);
         if let Err(err) = rt.start_runtime(size, Env::new(eff_dark, eff_scale), wake.clone()) {
             return Err((
@@ -168,15 +174,33 @@ impl OhosLayerHost {
         core_rt.set_color_scheme(color_scheme);
         core_rt.set_wide_color_depth(wide_color_depth);
         core_rt.set_system_dark(eff_dark);
+        core_rt.host.file_dialogs = true;
         core.configure_runtime(core_rt, now);
+        crate::platform::target_hooks::ohos::register_ohos_open_url(
+            crate::platform::ohos_ext::links::open_external_url,
+        );
         rt.shared_connect(wake.clone());
         rt.announce_created();
         if rt.has_compositor() {
             crate::gpu::register_wgsl_compiler();
         }
         let mut frame_capture = crate::frame::capture::CaptureClient::default();
-        frame_capture.connect(wake);
-        Ok(Self { core, rt, frame_capture, observability: Default::default(), stage_seq: 0, system_dark: dark })
+        frame_capture.connect(wake.clone());
+        let mut clipboard = crate::clipboard::Client::default();
+        clipboard.connect(wake);
+        let incoming = incoming_sinks.map(crate::open_url::incoming::listen_mobile);
+        Ok(Self {
+            core,
+            rt,
+            frame_capture,
+            observability: Default::default(),
+            stage_seq: 0,
+            system_dark: dark,
+            clipboard,
+            _incoming: incoming,
+            incoming_settled: false,
+            key_tracker: input::KeyTracker::default(),
+        })
     }
 
     /// Reattaches a fresh `OHNativeWindow *` after [`Self::detach_surface`], keeping runtime state.
@@ -198,7 +222,10 @@ impl OhosLayerHost {
             return Err("OHOS GPU adapter does not support this native window surface".to_owned());
         }
         self.core.detach_surface();
-        let rt_core = self.rt.core_mut().ok_or_else(|| "OHOS runtime is not started".to_owned())?;
+        let rt_core = self
+            .rt
+            .core_mut()
+            .ok_or_else(|| "OHOS runtime is not started".to_owned())?;
         self.core.attach_surface(
             rt_core,
             surface,
@@ -268,6 +295,9 @@ impl OhosLayerHost {
     }
 
     pub(crate) fn set_shared_visible(&mut self, visible: bool) {
+        if !visible {
+            self.key_tracker.release_all();
+        }
         self.rt.set_shared_visible(visible);
     }
 
@@ -290,6 +320,7 @@ impl OhosLayerHost {
 
     pub(crate) fn frame_at(&mut self, at: Instant) -> EmbedFrame {
         if let Some(rt_core) = self.rt.core_mut() {
+            self.clipboard.receive_core(rt_core);
             self.frame_capture.receive_core(rt_core);
         }
         self.rt.drain_host_requests(self.system_dark);
@@ -297,10 +328,97 @@ impl OhosLayerHost {
             return EmbedFrame::default();
         }
         let out = embed_frame::run_embed_frame_at(self, Some(at));
+        self.flush_frame_services();
         if out.drew {
             self.rt.notify_frame_presented();
+            if !self.incoming_settled {
+                self.incoming_settled = true;
+                crate::open_url::incoming::settle();
+            }
         }
         EmbedFrame::from(out)
+    }
+
+    fn flush_frame_services(&mut self) {
+        let (haptic_list, dialogs) = if let Some(rt_core) = self.rt.core_mut() {
+            self.clipboard.flush_core(rt_core);
+            let haptic_list = rt_core.host.haptics.take();
+            let mut dialogs: Vec<(u64, String)> = Vec::new();
+            if let Some((id, opts)) = rt_core.take_photo_picker() {
+                dialogs.push((id, picker::photo_request_json(id, &opts)));
+            }
+            if let Some((id, kind, multiple, opts)) = rt_core.take_file_dialog() {
+                if kind == crate::file_dialog::FileDialogKind::Folder {
+                    rt_core.answer_file_dialog(
+                        id,
+                        Err(rune_el::file_dialog::FileDialogError(
+                            "folder path dialogs are not supported on OpenHarmony".into(),
+                        )),
+                    );
+                } else {
+                    dialogs.push((id, picker::file_request_json(id, kind, multiple, &opts)));
+                }
+            }
+            (haptic_list, dialogs)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !haptic_list.is_empty() {
+            haptics::play_batch(&haptic_list);
+        }
+        for (id, json) in dialogs {
+            if !picker::present_request(&json) {
+                if let Some(rt_core) = self.rt.core_mut() {
+                    rt_core.answer_file_dialog(id, picker::unavailable_dialog_outcome());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn physical_key(&mut self, code: i32, pressed: bool) -> bool {
+        let Some(mapped) = self.key_tracker.process(code, pressed) else {
+            return false;
+        };
+        let mut mapped = Some(mapped);
+        self.rt
+            .with_driver(&mut |core: &mut RuntimeCore, app: &mut dyn AppDriver| {
+                if let Some(m) = mapped.take() {
+                    core.physical_key_input_with_modifier(
+                        app,
+                        m.input,
+                        m.key,
+                        m.base,
+                        m.logical_modifier,
+                    );
+                }
+            });
+        true
+    }
+
+    pub(crate) fn mouse_event(&mut self, action: i32, button: i32, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let b = input::pointer_button(button);
+        self.rt.with_driver(
+            &mut |core: &mut RuntimeCore, app: &mut dyn AppDriver| match action {
+                input::MOUSE_PRESS => core.button_down(app, x, y, b),
+                input::MOUSE_RELEASE => core.button_up(app, x, y, b),
+                input::MOUSE_MOVE => core.pointer_move(app, x, y),
+                _ => {}
+            },
+        );
+    }
+
+    pub(crate) fn axis_event(&mut self, x: f32, y: f32, vertical: f64, horizontal: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let (dx, dy) = input::axis_wheel_delta(vertical, horizontal);
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        self.with_rt_core_mut(|rt| rt.wheel_xy(x, y, dx, dy));
     }
 
     pub(crate) fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, time: f64) {
@@ -372,7 +490,10 @@ impl EmbedSurface for OhosLayerHost {
     fn prepare(&mut self, drawable: rune_gpu::SurfaceTexture) -> PreparedEmbedFrame {
         let has_comp = self.rt.has_compositor();
         let core = &mut self.core;
-        let rt_core = self.rt.core_mut().expect("started OHOS runtime has RuntimeCore");
+        let rt_core = self
+            .rt
+            .core_mut()
+            .expect("started OHOS runtime has RuntimeCore");
         core.prepare_draw(rt_core, drawable, has_comp)
     }
 
@@ -401,7 +522,9 @@ impl EmbedSurface for OhosLayerHost {
             }
             false
         };
-        let Some(rt_core) = self.rt.core_mut() else { return animating };
+        let Some(rt_core) = self.rt.core_mut() else {
+            return animating;
+        };
         let captures = rt_core.take_frame_captures();
         if !captures.is_empty() {
             let can_copy = self.core.surface.as_ref().is_some_and(|a| a.config.usage.contains(rune_gpu::TextureUsages::COPY_SRC));
@@ -434,7 +557,10 @@ impl EmbedSurface for OhosLayerHost {
 
     fn clock_and_rt_mut(&mut self) -> (&mut FrameClock, &mut RuntimeCore) {
         let clock = &mut self.core.clock;
-        let rt = self.rt.core_mut().expect("started OHOS runtime has RuntimeCore");
+        let rt = self
+            .rt
+            .core_mut()
+            .expect("started OHOS runtime has RuntimeCore");
         (clock, rt)
     }
 

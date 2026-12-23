@@ -246,4 +246,77 @@ export class NativeBridge {
       console.error(`[NativeBridge] setSystemBarColorCallback failed: ${JSON.stringify(err)}`);
     }
   }
+
+  /** Register the ArkTS `HostServices` instance handling URLs, clipboard and file pickers. */
+  static setHostServices(services: object): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.setHostServices(services);
+    } catch (err) {
+      console.error(`[NativeBridge] setHostServices failed: ${JSON.stringify(err)}`);
+    }
+  }
+
+  /** Complete a pending file/photo dialog by its request id. */
+  static completeFileDialog(id: number, resultJson: string): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.completeFileDialog(id, resultJson);
+    } catch (err) {
+      console.error(`[NativeBridge] completeFileDialog failed: ${JSON.stringify(err)}`);
+    }
+  }
+
+  /** Deliver a deep-link `want.uri` to Rust `App::on_open_url`; returns 0 when accepted. */
+  static deliverOpenUrl(uri: string): number {
+    if (!NativeBridge.isReady() || uri.length === 0) {
+      return -1;
+    }
+    try {
+      return runeNapi.deliverOpenUrl(uri);
+    } catch (err) {
+      console.error(`[NativeBridge] deliverOpenUrl failed: ${JSON.stringify(err)}`);
+      return -2;
+    }
+  }
+
+  /** Notify Rust that external clipboard contents changed. */
+  static notifyClipboardChanged(): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.notifyClipboardChanged();
+    } catch (err) {
+      console.error(`[NativeBridge] notifyClipboardChanged failed: ${JSON.stringify(err)}`);
+    }
+  }
+  /** Deliver notification permission prompt result to `rune-notify`. */
+  static completeNotificationPermission(enabled: boolean): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.completeNotificationPermission(enabled);
+    } catch (err) {
+      console.error(`[NativeBridge] completeNotificationPermission failed: ${JSON.stringify(err)}`);
+    }
+  }
+
+  /** Deliver notification tap payload JSON to `rune-notify`. */
+  static deliverNotificationClick(json: string): void {
+    if (!NativeBridge.isReady() || json.length === 0) {
+      return;
+    }
+    try {
+      runeNapi.deliverNotificationClick(json);
+    } catch (err) {
+      console.error(`[NativeBridge] deliverNotificationClick failed: ${JSON.stringify(err)}`);
+    }
+  }
 }
+

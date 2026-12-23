@@ -102,7 +102,14 @@ mod imp {
         if let Ok(cmsg) = std::ffi::CString::new(clean) {
             // SAFETY: valid format string with one C-string argument; buffers outlive the call.
             unsafe {
-                OH_LOG_Print(0, 6, 0xFF01, c"RuneOhos".as_ptr(), c"%{public}s".as_ptr(), cmsg.as_ptr());
+                OH_LOG_Print(
+                    0,
+                    6,
+                    0xFF01,
+                    c"RuneOhos".as_ptr(),
+                    c"%{public}s".as_ptr(),
+                    cmsg.as_ptr(),
+                );
             }
         }
     }
@@ -136,14 +143,59 @@ mod imp {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+    #[cfg(feature = "text-edit")]
+    use crate::edit::ohos_ime::{self, Action as ImeAction, Event as ImeEvent};
     use crate::platform::embed::OhosLayerHost;
     use crate::platform::target_hooks::ErasedOhosSpec;
     use crate::runtime::Waker;
     use crate::time::Instant;
     use crate::windows::{AnyWindowSpec, Display};
-    use crate::edit::ohos_ime::{self, Action as ImeAction, Event as ImeEvent};
-    use crate::platform::ohos_ime::{OhosImeSnapshot, fill_snapshot};
+    #[cfg(not(feature = "text-edit"))]
+    use ohos_ime::{Action as ImeAction, Event as ImeEvent};
+    /// Fallback IME state machine when `text-edit` is disabled: keeps the C ABI link-complete and
+    /// delivers plain text / Backspace / Enter via `Key` events without `rune-edit`.
+    #[cfg(not(feature = "text-edit"))]
+    mod ohos_ime {
+        #[derive(Default)]
+        pub struct State;
+        impl State {
+            pub fn is_composing(&self) -> bool {
+                false
+            }
+        }
+        pub enum Event {
+            Commit(String),
+            Preedit {
+                text: String,
+                cursor: Option<(usize, usize)>,
+            },
+            FinishComposing,
+            Cancel,
+            DeleteSurroundingText {
+                before: i32,
+                after: i32,
+            },
+            EnterKey,
+        }
+        pub enum Action {
+            Ime(crate::Ime),
+            Key(crate::KeyEvent),
+        }
+        pub fn step(_state: &mut State, ev: Event) -> Vec<Action> {
+            match ev {
+                Event::Commit(t) if !t.is_empty() => {
+                    vec![Action::Key(crate::KeyEvent::from(crate::Key::Text(t)))]
+                }
+                Event::EnterKey => vec![Action::Key(crate::KeyEvent::from(crate::Key::Enter))],
+                Event::DeleteSurroundingText { .. } => {
+                    vec![Action::Key(crate::KeyEvent::from(crate::Key::Backspace))]
+                }
+                _ => Vec::new(),
+            }
+        }
+    }
     use crate::Ime;
+    use crate::platform::ohos_ime::{OhosImeSnapshot, fill_snapshot};
 
     use super::{FrameTimeAnchor, logical_viewport, next_frame_delay_ms, touch_phase_for_action};
 
@@ -219,6 +271,9 @@ mod imp {
 
     /// Registers the OHOS callbacks in `platform::target_hooks`. Idempotent.
     pub(crate) fn ensure_target_host_hooks() {
+        crate::platform::target_hooks::ohos::register_ohos_open_url(
+            crate::platform::ohos_ext::links::open_external_url,
+        );
         crate::platform::target_hooks::register(crate::platform::target_hooks::TargetHostHooks {
             ohos_run_windows: run_windows,
         });
@@ -240,7 +295,9 @@ mod imp {
         };
         let specs = factory(&[display]);
         let mut specs = specs.into_iter();
-        let first = specs.next().ok_or_else(|| "the app created no windows".to_owned())?;
+        let first = specs
+            .next()
+            .ok_or_else(|| "the app created no windows".to_owned())?;
         let extra = specs.count();
         let erased = first.into_ohos_spec()?;
         HOST.with(|slot| {
@@ -251,7 +308,9 @@ mod imp {
             eprintln!("rune: OpenHarmony host does not bind an inspect socket endpoint yet");
         }
         if extra > 0 {
-            eprintln!("rune: OpenHarmony host renders one window at a time; {extra} extra window spec(s) stored but inactive");
+            eprintln!(
+                "rune: OpenHarmony host renders one window at a time; {extra} extra window spec(s) stored but inactive"
+            );
         }
         Ok(())
     }
@@ -315,7 +374,9 @@ mod imp {
         ensure_target_host_hooks();
         let (viewport, sf) = logical_viewport(width_px, height_px, scale);
         HOST.with(|slot| {
-            let Ok(mut state) = slot.try_borrow_mut() else { return ERR_BUSY };
+            let Ok(mut state) = slot.try_borrow_mut() else {
+                return ERR_BUSY;
+            };
             state.viewport = viewport;
             state.scale = sf;
             let same_window = state.native_window == window;
@@ -325,9 +386,10 @@ mod imp {
                 }
                 return OK;
             }
-            let needs_attach = state.host.as_ref().is_none_or(|host| {
-                !host.has_surface() || !same_window || host.gpu_is_lost()
-            });
+            let needs_attach = state
+                .host
+                .as_ref()
+                .is_none_or(|host| !host.has_surface() || !same_window || host.gpu_is_lost());
             if needs_attach {
                 let res = state.host.as_mut().map(|host| {
                     // SAFETY: `window` is non-null and outlives the surface until `surface_destroyed`.
@@ -372,13 +434,16 @@ mod imp {
         }
         let (viewport, sf) = logical_viewport(width_px, height_px, scale);
         HOST.with(|slot| {
-            let Ok(mut state) = slot.try_borrow_mut() else { return };
+            let Ok(mut state) = slot.try_borrow_mut() else {
+                return;
+            };
             let handle_changed = state.native_window != window;
             state.viewport = viewport;
             state.scale = sf;
-            let needs_attach = state.host.as_ref().is_none_or(|host| {
-                !host.has_surface() || handle_changed || host.gpu_is_lost()
-            });
+            let needs_attach = state
+                .host
+                .as_ref()
+                .is_none_or(|host| !host.has_surface() || handle_changed || host.gpu_is_lost());
             if needs_attach {
                 let res = state.host.as_mut().map(|host| {
                     // SAFETY: `window` is non-null and outlives the surface until `surface_destroyed`.
@@ -392,7 +457,9 @@ mod imp {
                         state.native_window = window;
                     }
                     Some(Err(err)) => {
-                        log_error(&format!("failed to reattach OpenHarmony surface on change: {err}"));
+                        log_error(&format!(
+                            "failed to reattach OpenHarmony surface on change: {err}"
+                        ));
                         if let Some(host) = state.host.as_mut() {
                             host.detach_surface();
                         }
@@ -510,14 +577,11 @@ mod imp {
     /// # Safety
     /// Must be called on the ArkUI UI thread.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn rune_ohos_touch(
-        action: i32,
-        pointer_id: u64,
-        x: f32,
-        y: f32,
-    ) {
+    pub unsafe extern "C" fn rune_ohos_touch(action: i32, pointer_id: u64, x: f32, y: f32) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let Some(phase) = touch_phase_for_action(action) else { return };
+            let Some(phase) = touch_phase_for_action(action) else {
+                return;
+            };
             HOST.with(|slot| {
                 if let Ok(mut state) = slot.try_borrow_mut() {
                     let time = state.started_at.elapsed().as_secs_f64();
@@ -527,6 +591,19 @@ mod imp {
                 }
             });
         }));
+    }
+
+    pub(crate) fn with_host<R>(
+        f: impl FnOnce(&mut crate::platform::embed::OhosLayerHost) -> R,
+    ) -> Option<R> {
+        HOST.with(|slot| {
+            let mut state = slot.try_borrow_mut().ok()?;
+            state.host.as_mut().map(f)
+        })
+    }
+
+    pub(crate) fn wake_now() {
+        waker()();
     }
 
     unsafe fn copy_utf8(utf8: *const c_char, len: usize) -> Option<String> {
@@ -541,6 +618,7 @@ mod imp {
         Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
+    #[cfg(feature = "text-edit")]
     fn apply_ime_event(state: &mut OhosHostState, event: ImeEvent) {
         if state.host.is_none() {
             return;
@@ -593,6 +671,19 @@ mod imp {
         }
     }
 
+    #[cfg(not(feature = "text-edit"))]
+    fn apply_ime_event(state: &mut OhosHostState, event: ImeEvent) {
+        let effects = ohos_ime::step(&mut state.ime_state, event);
+        if let Some(host) = state.host.as_mut() {
+            for action in effects {
+                match action {
+                    ImeAction::Ime(ev) => host.ime(ev),
+                    ImeAction::Key(ev) => host.key(ev),
+                }
+            }
+        }
+    }
+
     fn copy_cstr(ptr: *const c_char) -> Option<std::path::PathBuf> {
         if ptr.is_null() {
             return None;
@@ -631,7 +722,9 @@ mod imp {
     pub unsafe extern "C" fn rune_ohos_ime_commit_text(utf8: *const c_char, len: usize) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: pointer contract; `copy_utf8` checks null and len.
-            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else { return };
+            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else {
+                return;
+            };
             HOST.with(|slot| {
                 if let Ok(mut state) = slot.try_borrow_mut() {
                     apply_ime_event(&mut state, ImeEvent::Commit(text));
@@ -648,7 +741,9 @@ mod imp {
     pub unsafe extern "C" fn rune_ohos_ime_composing_text(utf8: *const c_char, len: usize) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: as above.
-            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else { return };
+            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else {
+                return;
+            };
             HOST.with(|slot| {
                 if let Ok(mut state) = slot.try_borrow_mut() {
                     apply_ime_event(&mut state, ImeEvent::Preedit { text, cursor: None });
@@ -711,7 +806,9 @@ mod imp {
     ) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: pointer contract; `copy_utf8` checks null and len.
-            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else { return };
+            let Some(text) = (unsafe { copy_utf8(utf8, len) }) else {
+                return;
+            };
             let cursor = if cursor_start >= 0 && cursor_end >= 0 {
                 Some((cursor_start as usize, cursor_end as usize))
             } else {
@@ -764,8 +861,12 @@ mod imp {
     pub extern "C" fn rune_ohos_ime_select(start_byte: i32, end_byte: i32) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             HOST.with(|slot| {
-                let Ok(mut state) = slot.try_borrow_mut() else { return };
-                let Some(host) = state.host.as_mut() else { return };
+                let Ok(mut state) = slot.try_borrow_mut() else {
+                    return;
+                };
+                let Some(host) = state.host.as_mut() else {
+                    return;
+                };
                 let a = start_byte.max(0) as usize;
                 let b = end_byte.max(0) as usize;
                 host.ime(Ime::Select(a.min(b)..a.max(b)));
@@ -778,9 +879,18 @@ mod imp {
     pub extern "C" fn rune_ohos_ime_select_all() {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             HOST.with(|slot| {
-                let Ok(mut state) = slot.try_borrow_mut() else { return };
-                let Some(host) = state.host.as_mut() else { return };
-                let len = host.with_rt_core_mut(|rt| rt.focused_input().map(|i| i.edit.text.len())).flatten();
+                let Ok(mut state) = slot.try_borrow_mut() else {
+                    return;
+                };
+                let Some(host) = state.host.as_mut() else {
+                    return;
+                };
+                #[cfg(feature = "text-edit")]
+                let len = host
+                    .with_rt_core_mut(|rt| rt.focused_input().map(|i| i.edit.text.len()))
+                    .flatten();
+                #[cfg(not(feature = "text-edit"))]
+                let len: Option<usize> = None;
                 if let Some(len) = len {
                     host.ime(Ime::Select(0..len));
                 }
@@ -803,7 +913,9 @@ mod imp {
         out.wants_keyboard = 0;
         let _ = catch_unwind(AssertUnwindSafe(|| {
             HOST.with(|slot| {
-                let Ok(mut state) = slot.try_borrow_mut() else { return };
+                let Ok(mut state) = slot.try_borrow_mut() else {
+                    return;
+                };
                 let scale = state.scale;
                 let mut focus_idx = None;
                 let mut composing = false;
@@ -867,24 +979,34 @@ mod imp {
     pub extern "C" fn rune_ohos_set_keyboard_inset(points_vp: f32) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             HOST.with(|slot| {
-                let Ok(mut state) = slot.try_borrow_mut() else { return };
-                let Some(host) = state.host.as_mut() else { return };
-                host.with_rt_core_mut(|rt| { rt.set_keyboard_inset(points_vp.max(0.0)); });
+                let Ok(mut state) = slot.try_borrow_mut() else {
+                    return;
+                };
+                let Some(host) = state.host.as_mut() else {
+                    return;
+                };
+                host.with_rt_core_mut(|rt| {
+                    rt.set_keyboard_inset(points_vp.max(0.0));
+                });
             });
         }));
     }
 }
 
 #[cfg(target_env = "ohos")]
+pub(crate) use imp::{wake_now as wake_ohos_host_now, with_host as with_ohos_host};
+
+#[cfg(target_env = "ohos")]
 pub(crate) use imp::ensure_target_host_hooks;
 #[cfg(target_env = "ohos")]
 pub use imp::{
     run_windows, rune_ohos_frame, rune_ohos_ime_cancel, rune_ohos_ime_commit_text,
-    rune_ohos_ime_composing_text, rune_ohos_ime_delete, rune_ohos_ime_finish,
-    rune_ohos_ime_enter, rune_ohos_ime_move_cursor, rune_ohos_ime_poll,
-    rune_ohos_ime_preedit, rune_ohos_ime_select, rune_ohos_ime_select_all, rune_ohos_next_frame_delay_ms,
-    rune_ohos_set_app_dirs, rune_ohos_set_dark_mode, rune_ohos_set_keyboard_inset, rune_ohos_set_wake_callback, rune_ohos_surface_changed, rune_ohos_surface_created,
-    rune_ohos_surface_destroyed, rune_ohos_touch, start_registered_entry,
+    rune_ohos_ime_composing_text, rune_ohos_ime_delete, rune_ohos_ime_enter, rune_ohos_ime_finish,
+    rune_ohos_ime_move_cursor, rune_ohos_ime_poll, rune_ohos_ime_preedit, rune_ohos_ime_select,
+    rune_ohos_ime_select_all, rune_ohos_next_frame_delay_ms, rune_ohos_set_app_dirs,
+    rune_ohos_set_dark_mode, rune_ohos_set_keyboard_inset, rune_ohos_set_wake_callback,
+    rune_ohos_surface_changed, rune_ohos_surface_created, rune_ohos_surface_destroyed,
+    rune_ohos_touch, start_registered_entry,
 };
 
 #[cfg(test)]

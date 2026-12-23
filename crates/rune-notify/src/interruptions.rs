@@ -44,27 +44,27 @@ pub(crate) const fn from_windows_notification_state(hr: i32, state: i32) -> Opti
 }
 
 /// D-Bus interface exposing the optional `Inhibited` property on Linux desktops.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) const FDO_NOTIFICATIONS_IFACE: &str = "org.freedesktop.Notifications";
 /// Boolean D-Bus property indicating whether the notification daemon is currently inhibited.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) const FDO_INHIBITED_PROP: &str = "Inhibited";
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const CACHED_UNKNOWN: u8 = 0;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const CACHED_BLOCKED: u8 = 1;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const CACHED_ALLOWED: u8 = 2;
 
 /// Maps `org.freedesktop.Notifications.Inhibited` (`true` = suppressed) to interruptions allowed.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) const fn from_linux_inhibited(inhibited: bool) -> Option<bool> {
     Some(!inhibited)
 }
 
 /// Encodes an optional cached interruption state into an `AtomicU8` slot.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) const fn encode_cached_state(state: Option<bool>) -> u8 {
     match state {
         None => CACHED_UNKNOWN,
@@ -74,7 +74,7 @@ pub(crate) const fn encode_cached_state(state: Option<bool>) -> u8 {
 }
 
 /// Decodes a cached interruption state produced by [`encode_cached_state`].
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) const fn decode_cached_state(raw: u8) -> Option<bool> {
     match raw {
         CACHED_BLOCKED => Some(false),
@@ -85,7 +85,7 @@ pub(crate) const fn decode_cached_state(raw: u8) -> Option<bool> {
 
 /// Parsed effect of an `org.freedesktop.DBus.Properties.PropertiesChanged` signal on the Linux
 /// notification daemon's `Inhibited` property.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinuxPropertyUpdate {
     /// `changed_properties` included a boolean `Inhibited` value.
@@ -97,7 +97,7 @@ pub(crate) enum LinuxPropertyUpdate {
 }
 
 /// Classifies a `PropertiesChanged` signal payload for `org.freedesktop.Notifications.Inhibited`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(crate) fn classify_linux_inhibited_change(
     iface: &str,
     changed_inhibited: Option<bool>,
@@ -226,7 +226,7 @@ fn interruptions_allowed_system() -> Option<bool> {
     {
         crate::windows::interruptions_allowed()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         crate::linux::interruptions_allowed()
     }
@@ -240,7 +240,7 @@ fn interruptions_allowed_system() -> Option<bool> {
     }
     #[cfg(not(any(
         target_os = "windows",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "ios",
         target_os = "macos",
         target_os = "android",

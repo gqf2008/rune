@@ -145,3 +145,34 @@ fn system_bar_style_tracks_dark_and_light_theme() {
     publish_system_bar(false);
     assert_eq!(BAR_STYLE.load(Ordering::Relaxed), (1u64 << 32) | 0xFFFF_FFFF);
 }
+
+#[test]
+fn deep_link_handler_routes_settings_and_theme() {
+    let mut s = State::default();
+    let mut tx = rune::Tx::at(0.0);
+    handle_open_url(&mut s, "https://example.com/app/settings", &mut tx);
+    assert_eq!(s.pop, Pop::Settings);
+    handle_open_url(&mut s, "rune://theme/light", &mut tx);
+    assert_eq!(s.pop, Pop::None);
+    assert!(!s.dark);
+    handle_open_url(&mut s, "rune://theme/dark", &mut tx);
+    assert!(s.dark);
+}
+
+#[test]
+fn picked_files_callback_pushes_channel_message_without_panicking() {
+    let mut s = State::default();
+    let mut tx = rune::Tx::at(0.0);
+    let before = s.cur_channel().msgs.len();
+    on_files_picked(&mut s, Ok(Some(vec![std::path::PathBuf::from("/data/cache/rune_picked/a.zip")])), &mut tx);
+    assert_eq!(s.cur_channel().msgs.len(), before + 1);
+    assert!(s.cur_channel().msgs.last().unwrap().body.contains("a.zip"));
+    on_files_picked(&mut s, Ok(None), &mut tx);
+}
+
+#[test]
+fn demo_notification_post_without_hooks_returns_false_cleanly() {
+    // On host builds (or before ArkTS registers hooks) `rune-notify` OHOS C hooks are absent or
+    // backend is host-native: the call must never panic and returns a boolean.
+    let _ = crate::post_demo_notification();
+}

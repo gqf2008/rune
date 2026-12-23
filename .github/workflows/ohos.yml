@@ -22,6 +22,8 @@ on:
       - "crates/rune-render-core/**"
       - "crates/rune-runtime/**"
       - "crates/rune-runtime-paint/**"
+      - "crates/rune-transfer/**"
+      - "crates/rune-notify/**"
       - "crates/rune-vk-ffi/**"
       - "scripts/ohos-*"
       - "ohos/**"
@@ -44,6 +46,8 @@ on:
       - "crates/rune-render-core/**"
       - "crates/rune-runtime/**"
       - "crates/rune-runtime-paint/**"
+      - "crates/rune-transfer/**"
+      - "crates/rune-notify/**"
       - "crates/rune-vk-ffi/**"
       - "scripts/ohos-*"
       - "ohos/**"
@@ -79,7 +83,7 @@ jobs:
         run: |
           node scripts/ohos-run.mjs --help
           node scripts/ohos-run.mjs --dry-run --app hello
-      - name: Check rune-vk-ffi, rune-gpu and rune for OpenHarmony
+      - name: Check rune-vk-ffi, rune-gpu, rune, rune-transfer and rune-notify for OpenHarmony
         run: >-
-          cargo check -p rune-vk-ffi -p rune-gpu -p rune
+          cargo check -p rune-vk-ffi -p rune-gpu -p rune -p rune-transfer -p rune-notify
           --target aarch64-unknown-linux-ohos --locked

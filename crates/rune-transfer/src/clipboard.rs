@@ -11,21 +11,33 @@
 //!
 //! On Android and on Wayland compositors without data-control (such as GNOME), the host (`rune`)
 //! registers narrow JNI / `wl_data_device` callbacks so seat and bridge ownership remain host-side.
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "ios",
+    target_os = "android"
+))]
+use rune_core::zeroize::Zeroizing;
+use rune_core::{machine::Seq, time::Instant};
 use std::hash::{BuildHasher, RandomState};
-#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+#[cfg(any(
+    test,
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+))]
 use std::sync::atomic::AtomicBool;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use std::sync::atomic::AtomicU64;
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use std::sync::atomic::Ordering;
 #[cfg(any(test, not(target_arch = "wasm32")))]
-use std::sync::atomic::AtomicU64;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 #[cfg(any(test, not(target_arch = "wasm32")))]
-use std::sync::mpsc;
-#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::time::Duration;
-use rune_core::{machine::Seq, time::Instant};
-#[cfg(any(test, target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))]
-use rune_core::zeroize::Zeroizing;
 
 mod backend;
 mod process;
@@ -42,10 +54,21 @@ pub(crate) mod html;
 mod ios;
 #[cfg(test)]
 mod ios_tests;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod memory;
 #[doc(hidden)]
 pub mod mime;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod native;
 mod offer;
+#[cfg(any(target_env = "ohos", test))]
+#[doc(hidden)]
+pub mod ohos;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod retire;
 mod secret;
 #[cfg(test)]
 mod secret_tests;
@@ -53,71 +76,79 @@ mod secret_tests;
 pub mod uri_list;
 #[doc(hidden)]
 pub mod watch;
-mod write;
-#[cfg(any(target_os = "windows", test))]
-pub(crate) mod windows;
-#[cfg(test)]
-mod windows_tests;
-#[cfg(any(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"), test))]
-mod x11;
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub mod native;
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub mod retire;
-#[cfg(not(target_arch = "wasm32"))]
-mod worker;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 #[doc(hidden)]
 pub mod wayland;
 #[doc(hidden)]
 pub mod web_file;
-#[cfg(target_os = "macos")]
-#[doc(hidden)]
-pub use macos::{file_path as macos_file_path, tiff_to_png};
-#[cfg(target_os = "windows")]
-#[doc(hidden)]
-pub use windows::decode_utf16_nul;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod windows;
+#[cfg(test)]
+mod windows_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
+mod write;
+#[cfg(any(
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android")),
+        feature = "x11"
+    ),
+    test
+))]
+mod x11;
+use backend::Backend;
 pub use content::{ClipboardContent, ClipboardImage, CopyError, CopyImageError, MAX_IMAGE_BYTES};
 #[allow(unused_imports)]
 #[doc(hidden)]
 pub use content::{ReadForms, valid_image_size};
 pub use html::sanitize_html;
-pub use memory::{MemoryClipboard, memory};
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use macos::{file_path as macos_file_path, tiff_to_png};
 #[cfg(test)]
 use memory::Board;
-pub use offer::{ClipboardOffer, MAX_FORMAT_BYTES, is_valid_mime};
+pub use memory::{MemoryClipboard, memory};
+#[cfg(target_os = "ios")]
 #[doc(hidden)]
-pub use offer::is_plain_text_mime;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-#[doc(hidden)]
-pub use offer::{MIME_PASSWORD_HINT, match_mime, normalize_offered_types};
+pub use native::{IosSyncPaste, try_read_ios_paste_sync};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
     clipboard_read_primary_format, clipboard_write_formats, keep_alive, set_keep_alive,
 };
-#[cfg(target_os = "ios")]
+use offer::LostNotice;
 #[doc(hidden)]
-pub use native::{IosSyncPaste, try_read_ios_paste_sync};
+pub use offer::is_plain_text_mime;
+pub use offer::{ClipboardOffer, MAX_FORMAT_BYTES, is_valid_mime};
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+#[doc(hidden)]
+pub use offer::{MIME_PASSWORD_HINT, match_mime, normalize_offered_types};
+#[cfg(target_os = "windows")]
+pub use process::clear_secret_now;
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+pub use process::native_worker_started;
+pub use process::revision;
+#[cfg(not(target_arch = "wasm32"))]
+pub use process::shutdown;
+pub use request::{CopyReply, Forms, Notify, Purpose, Reply, Request, Route};
+use secret::{Alarm, Hold, HoldEffect, HoldEvent, Slot, step_hold};
 pub use secret::{SecretCopy, SecretState};
 pub use watch::{ClipboardSubscription, on_changed};
 pub use web_file::{MAX_WEB_FILES, WebFile};
-pub use write::ClipboardWrite;
-use offer::LostNotice;
-use secret::{Alarm, Hold, HoldEffect, HoldEvent, Slot, step_hold};
-use backend::Backend;
-pub use request::{CopyReply, Forms, Notify, Purpose, Reply, Request, Route};
-pub use process::revision;
 #[cfg(target_os = "windows")]
-pub use process::clear_secret_now;
-#[cfg(not(target_arch = "wasm32"))]
-pub use process::shutdown;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-pub use process::native_worker_started;
+#[doc(hidden)]
+pub use windows::decode_utf16_nul;
+pub use write::ClipboardWrite;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { rune_core::sync::lock_unpoisoned(m) }
 
@@ -137,7 +168,12 @@ pub fn register_html_pill_extractor(extractor: HtmlPillExtractor) {
 /// How often the worker checks that a held secret is still on the clipboard. Where there is no
 /// change count (Linux) it compares the text's fingerprint, so it checks less often.
 #[cfg(not(target_arch = "wasm32"))]
-const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")) {
+const WATCH: Duration = if cfg!(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+)) {
     Duration::from_millis(250)
 } else {
     Duration::from_secs(1)
@@ -278,8 +314,11 @@ impl Core {
             #[cfg(not(target_arch = "wasm32"))]
             Request::Shutdown => self.fire_active_lost(),
             #[cfg(not(target_arch = "wasm32"))]
-            Request::Wake => {},
-            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+            Request::Wake => {}
+            #[cfg(all(
+                unix,
+                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+            ))]
             Request::SupersedeWrite => {
                 self.mutation_gen = self.mutation_gen.wrapping_add(1);
                 self.fire_active_lost();
@@ -378,7 +417,11 @@ impl Core {
             return;
         }
         let managed_lost = (!cb.handles_own_lost_notice())
-            .then(|| copy.offer.as_mut().and_then(ClipboardOffer::take_lost_notice))
+            .then(|| {
+                copy.offer
+                    .as_mut()
+                    .and_then(ClipboardOffer::take_lost_notice)
+            })
             .flatten();
         self.fire_active_lost();
         if let Some(r) = copy_reply { r.send(Ok(())); }
@@ -441,9 +484,19 @@ impl Core {
     }
 
     fn unchanged<B: Backend>(&self, cb: &mut B) -> bool {
-        let Hold::Holding { revision, print, .. } = &self.hold else { return false };
-        if cb.revision_only_unchanged() { return revision.is_some() && *revision == cb.revision(); }
-        *revision == cb.revision() && cb.text().is_some_and(|t| self.keys.hash_one(t.as_str()) == *print)
+        let Hold::Holding {
+            revision, print, ..
+        } = &self.hold
+        else {
+            return false;
+        };
+        if cb.revision_only_unchanged() {
+            return revision.is_some() && *revision == cb.revision();
+        }
+        *revision == cb.revision()
+            && cb
+                .text()
+                .is_some_and(|t| self.keys.hash_one(t.as_str()) == *print)
     }
 
     fn clear<B: Backend>(&mut self, cb: &mut B, which: Option<&Arc<Slot>>) {
@@ -483,7 +536,9 @@ impl Core {
                 return self.apply(cb, HoldEvent::Due { attempt: alarm.attempt, ours });
             }
         }
-        let Hold::Holding { revision, .. } = &self.hold else { return };
+        let Hold::Holding { revision, .. } = &self.hold else {
+            return;
+        };
         let changed = match *revision {
             Some(revision) => cb.revision() != Some(revision),
             None => !self.unchanged(cb),

@@ -14,9 +14,10 @@ mod theme;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{App, AppSpec, Color, Cx, El, Icon, TextEdit, Tx, col, el, icon, text};
+use rune::{App, AppSpec, Color, Cx, El, FileDialogOptions, Icon, PhotoPickerOptions, TextEdit, Tx, col, el, icon, text};
 use theme::Palette;
 
 pub use data::{Attachment, ChanKind, ME, Member, Message, Reaction, Status};
@@ -233,6 +234,51 @@ impl State {
         }
     }
 
+    pub fn start_file_upload(&mut self, tx: &mut Tx) {
+        self.pop = Pop::None;
+        let opts = FileDialogOptions { title: "选择要发送的文件".to_string(), ..Default::default() };
+        tx.open_files(opts, |s: &mut State, res, tx| on_files_picked(s, res, tx));
+    }
+
+    pub fn start_photo_pick(&mut self, tx: &mut Tx) {
+        self.pop = Pop::None;
+        let opts = PhotoPickerOptions::new();
+        tx.pick_photos(opts, |s: &mut State, res, tx| on_photos_picked(s, res, tx));
+    }
+
+    pub fn export_chat_log(&mut self, tx: &mut Tx) {
+        self.pop = Pop::None;
+        let ch_name = self.cur_channel().name.clone();
+        let mut transcript = format!("RuneCord #{ch_name} 聊天记录\n\n");
+        for m in &self.cur_channel().msgs {
+            let author = self.members.get(m.author).map(|mm| mm.name).unwrap_or("成员");
+            transcript.push_str(&format!("[{}] {}: {}\n", m.time, author, m.body));
+        }
+        let opts = FileDialogOptions {
+            title: "导出聊天记录".to_string(),
+            file_name: Some(format!("runecord-{}.txt", self.channel)),
+            ..Default::default()
+        };
+        tx.save_file(opts, move |s: &mut State, res, tx| match res {
+            Ok(Some(path)) => {
+                // One-shot explicit user export to the URI-backed destination selected by user.
+                match std::fs::write(&path, transcript.as_bytes()) {
+                    Ok(()) => {
+                        let verified = std::fs::read(&path).map(|b| b.len()).unwrap_or(0);
+                        s.show_toast(&format!("✅ 导出成功并校验读取 {verified} 字节"), tx);
+                        tx.haptic(rune::Haptic::Notify(rune::HapticOutcome::Success));
+                    }
+                    Err(e) => {
+                        s.show_toast(&format!("⚠️ 保存文件写入失败：{e}"), tx);
+                        tx.haptic(rune::Haptic::Notify(rune::HapticOutcome::Error));
+                    }
+                }
+            }
+            Ok(None) => s.show_toast("已取消保存", tx),
+            Err(e) => s.show_toast(&format!("保存失败：{e}"), tx),
+        });
+    }
+
     pub fn show_toast(&mut self, msg: &str, tx: &mut Tx) {
         let until = tx.clock + 2.0;
         self.toast = Some((msg.to_string(), until));
@@ -392,6 +438,97 @@ pub fn status_label(st: Status) -> &'static str {
     }
 }
 
+fn push_local_message(s: &mut State, body: String) {
+    let ci = s.active_channel_idx();
+    let id = s.next_id;
+    s.next_id += 1;
+    s.servers[s.server].channels[ci].msgs.push(Message {
+        id, author: ME, time: "刚刚".to_string(), body, reply_to: None,
+        attachment: None, reactions: Vec::new(), highlight: false, pinned: false,
+    });
+    s.pop = Pop::None;
+}
+
+fn format_bytes(b: u64) -> String {
+    if b >= 1024 * 1024 {
+        format!("{:.1} MB", b as f64 / (1024.0 * 1024.0))
+    } else if b >= 1024 {
+        format!("{:.1} KB", b as f64 / 1024.0)
+    } else {
+        format!("{b} B")
+    }
+}
+
+pub fn on_files_picked(s: &mut State, res: Result<Option<Vec<PathBuf>>, rune::FileDialogError>, tx: &mut Tx) {
+    match res {
+        Ok(Some(paths)) if !paths.is_empty() => {
+            let mut lines = Vec::new();
+            for p in &paths {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                let size = std::fs::metadata(p).ok().map(|m| format_bytes(m.len())).unwrap_or_else(|| "本地缓存".into());
+                lines.push(format!("• {name} ({size})"));
+            }
+            let count = paths.len();
+            push_local_message(s, format!("📎 通过系统文件选择器添加了 {count} 个附件：\n{}", lines.join("\n")));
+            tx.haptic(rune::Haptic::Notify(rune::HapticOutcome::Success));
+        }
+        Ok(_) => s.show_toast("已取消文件选择", tx),
+        Err(e) => s.show_toast(&format!("文件选择失败：{e}"), tx),
+    }
+}
+
+pub fn on_photos_picked(s: &mut State, res: rune::PhotoPickerResult, tx: &mut Tx) {
+    match res {
+        Ok(Some(handles)) if !handles.is_empty() => {
+            let mut lines = Vec::new();
+            for h in &handles {
+                let pstr = h.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let path = PathBuf::from(&pstr);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into());
+                let size = std::fs::metadata(&path).ok().map(|m| format_bytes(m.len())).unwrap_or_else(|| "本地缓存".into());
+                lines.push(format!("• {name} ({size})"));
+            }
+            let count = handles.len();
+            push_local_message(s, format!("🖼️ 从系统相册选择了 {count} 张图片：\n{}", lines.join("\n")));
+            tx.haptic(rune::Haptic::Notify(rune::HapticOutcome::Success));
+        }
+        Ok(_) => s.show_toast("已取消相册选择", tx),
+        Err(e) => s.show_toast(&format!("相册选择失败：{e}"), tx),
+    }
+}
+
+/// Incoming deep link from `EntryAbility` (`want.uri` -> Rust `App::on_open_url`).
+/// Posts a local system notification carrying a deep-link URL that switches theme on tap.
+pub(crate) fn post_demo_notification() -> bool {
+    rune_notify::post(
+        &rune_notify::Notification::new("rune-ohos-demo", "Rune on HarmonyOS")
+            .body("通知桥已就绪，点击本条通知可切换浅色主题")
+            .group("rune-demo")
+            .sound(true)
+            .info("url", "rune://theme/light"),
+    )
+}
+
+pub fn handle_open_url(s: &mut State, url: &str, tx: &mut Tx) {
+    let short: String = url.chars().take(34).collect();
+    let ellipsis = if url.chars().count() > 34 { "…" } else { "" };
+    s.drawer = Drawer::None;
+    if url.contains("settings") {
+        s.pop = Pop::Settings;
+        s.show_toast(&format!("🔗 深链打开设置：{short}{ellipsis}"), tx);
+    } else if url.contains("light") {
+        s.pop = Pop::None;
+        s.dark = false;
+        s.show_toast("🔗 深链切换浅色主题", tx);
+    } else if url.contains("dark") {
+        s.pop = Pop::None;
+        s.dark = true;
+        s.show_toast("🔗 深链切换深色主题", tx);
+    } else {
+        s.show_toast(&format!("🔗 收到链接：{short}{ellipsis}"), tx);
+    }
+}
+
 pub fn icon_tint(ic: &'static Icon, size: f32, color: Color) -> El {
     icon(ic, size).color(color)
 }
@@ -418,6 +555,7 @@ pub fn build_app() -> App<State> {
         poll: Some(poll),
         ..AppSpec::new("RuneCord", (440.0, 744.0), State::default, view)
     })
+    .on_open_url(handle_open_url)
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {

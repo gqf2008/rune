@@ -32,7 +32,7 @@ template/
 
 ## 1. Rust crate requirements
 
-The Rust crate must produce a **`cdylib`** and export **all 22 of these C symbols**
+The Rust crate must produce a **`cdylib`** and export **all 22 core C symbols**
 (called by this host's `napi_init.cpp` and `ime_bridge.cpp`; all 22 except
 `rune_ohos_start` are implemented by Rune's OpenHarmony backend, and `rune_ohos_start`
 is emitted by `rune::rune_ohos_main!`):
@@ -60,11 +60,44 @@ int64_t rune_ohos_next_frame_delay_ms();
 void rune_ohos_set_keyboard_inset(float points_vp);
 void rune_ohos_set_dark_mode(int32_t dark);
 void rune_ohos_set_wake_callback(uintptr_t cb); // extern "C" fn() pointer address
+// Hardware keyboard, mouse and axis input (NapiXComponent callbacks):
+int32_t rune_ohos_key_event(int32_t code, int32_t pressed);
+int32_t rune_ohos_mouse_event(int32_t action, int32_t button, float x, float y);
+int32_t rune_ohos_axis_event(float x, float y, double vertical, double horizontal);
+// Host service bridges (ohos_host_bridge.cpp; strong-linked):
+void rune_ohos_set_open_url_callback(uintptr_t cb);
+void rune_ohos_set_file_dialog_callback(uintptr_t cb);
+int32_t rune_ohos_open_url_incoming(const uint8_t* utf8, size_t len);
+int32_t rune_ohos_file_dialog_complete(uint64_t id, const uint8_t* utf8, size_t len);
 ```
 
-Missing any of these symbols fails static linking of `libentry.so` against your
+That makes **29 strong** symbols (`rune_ohos_*` provided by `rune` on OHOS, plus
+`rune_ohos_start` from `rune_ohos_main!`). In addition, `libentry.so` looks up two
+C callback tables through **weak** symbols (checked for null before use, so a
+host cdylib without them still links):
+
+- `rune_ohos_clipboard_register_hooks(const OhosClipboardCbs*)` from `rune-transfer`
+  (linked whenever the app uses `rune` clipboard APIs). C++ passes callbacks that
+  call `HostServices.clipboardWrite(text, html, secret)` / `clipboardRead()` /
+  `clipboardClear()` on the ArkUI UI thread, and bumps the revision counter when
+  ArkTS calls `NativeBridge.notifyClipboardChanged()`.
+- `rune_notify_ohos_register_hooks(const OhosNotifyCbs*)` from `rune-notify`
+  (present when the app depends on `rune-notify`). C++ calls
+  `HostServices.notificationEnabled()` / `postNotification(json)` /
+  `cancelNotifications(idsJson)` / `cancelNotificationGroup(group)` /
+  `listDeliveredNotifications()` / `requestNotificationEnable()`, and delivers
+  async results back through `NativeBridge.completeNotificationPermission(...)`
+  and `NativeBridge.deliverNotificationClick(...)`.
+
+ArkTS `HostServices` also implements `openUrl(url)` (called via `context.openLink`)
+and `presentFileDialog(json)` (async `DocumentViewPicker` / `PhotoViewPicker`, which
+must finish by calling `NativeBridge.completeFileDialog(id, json)`). Incoming
+`EntryAbility` `want.uri` and notification `runeNotifyOpenUrl` parameters reach
+`App::on_open_url` through `NativeBridge.deliverOpenUrl`.
+
+Missing any strong symbol fails static linking of `libentry.so` against your
 `cdylib` (or `dlopen` on device). Verify after building with `llvm-readelf -Ws` that
-all 22 `rune_ohos_*` symbols are exported.
+all 29 `rune_ohos_*` symbols are exported (the additional 7 are listed below).
 
 In the host crate's `Cargo.toml` (replace `<app>` with your package name):
 

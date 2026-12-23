@@ -24,10 +24,15 @@ use rune_core::zeroize::Zeroizing;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)] pub mod web;
 
+pub use requests::{ClipboardReadKind, ClipboardReadRequest};
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)] pub use rune_transfer::clipboard::Notify;
 #[cfg(target_os = "windows")]
-#[doc(hidden)] pub use rune_transfer::clipboard::decode_utf16_nul;
+#[doc(hidden)]
+pub use rune_transfer::clipboard::decode_utf16_nul;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use rune_transfer::clipboard::valid_image_size;
 pub use rune_transfer::clipboard::{
     ClipboardContent, ClipboardImage, ClipboardOffer, ClipboardSubscription, ClipboardWrite,
     CopyError, CopyImageError, MAX_FORMAT_BYTES, MAX_IMAGE_BYTES, MAX_WEB_FILES, MemoryClipboard,
@@ -36,8 +41,6 @@ pub use rune_transfer::clipboard::{
 #[doc(hidden)] pub use rune_transfer::clipboard::{
     CopyReply, Forms, Purpose, Reply, Request, Route, is_plain_text_mime,
 };
-#[cfg(any(test, feature = "test-hooks"))]
-#[doc(hidden)] pub use rune_transfer::clipboard::valid_image_size;
 #[cfg(all(
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
@@ -46,8 +49,8 @@ pub use rune_transfer::clipboard::{
     MIME_PASSWORD_HINT, match_mime, normalize_offered_types,
 };
 #[allow(unused_imports)]
-#[doc(hidden)] pub use rune_transfer::clipboard::{mime, uri_list};
-pub use requests::{ClipboardReadKind, ClipboardReadRequest};
+#[doc(hidden)]
+pub use rune_transfer::clipboard::{mime, uri_list};
 pub use watch::on_changed;
 
 #[cfg(target_arch = "wasm32")]
@@ -198,15 +201,32 @@ pub fn revision() -> Option<u64> {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-#[doc(hidden)] pub fn ensure_wayland_ready(include_primary: bool) {
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[doc(hidden)]
+pub fn ensure_wayland_ready(include_primary: bool) {
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ))
+    ))]
     if let Some(display_ptr) = crate::platform::wayland::teardown::ready_display() {
         if include_primary && crate::runtime::hooks::selection_registered() {
             crate::platform::wayland::primary_selection::wire::ensure_for_display_ptr(display_ptr);
         }
         crate::platform::wayland::drop::ensure_clipboard_for_display_ptr(display_ptr);
     }
-    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+    #[cfg(not(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ))
+    )))]
     let _ = include_primary;
 }
 
@@ -462,7 +482,7 @@ impl Client {
     #[doc(hidden)] pub fn flush_native_impl(&self, rt: &mut crate::runtime::RuntimeCore) {
         ensure_host_hooks();
         ensure_wayland_ready(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         self.flush_primary(rt);
         let pending = rt.take_clipboard_requests();
         if pending.clear_secret {
@@ -526,7 +546,7 @@ impl Client {
                         wake: self.wake_clone(),
                     });
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 ClipboardReadKind::PrimarySelection => {
                     let inner = self.inner();
                     rune_transfer::clipboard::native::send_request(Request::ReadPrimary {
@@ -535,7 +555,7 @@ impl Client {
                         wake: self.wake_clone(),
                     });
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
                 ClipboardReadKind::PrimarySelection => {
                     if self
                         .inner()
@@ -612,7 +632,7 @@ impl Client {
             }
         }
         // The primary selection's text is wanted: the next frame builds it (`serve_primary`).
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             received |= rt.primary_selection_wanted();
         }

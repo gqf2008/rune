@@ -47,6 +47,10 @@ const BUILTIN_SUMMARIES: &[(&str, &str)] = &[
         "Build, sign, install, and launch Android APKs (Windows, macOS, Linux)",
     ),
     (
+        "ohos",
+        "Build, package, sign, install, and launch OpenHarmony apps",
+    ),
+    (
         "bundle",
         "Build signed, installable desktop app packages (macOS, Windows, Linux)",
     ),
@@ -72,6 +76,7 @@ pub fn is_builtin_topic(topic: &str) -> bool {
             | "replay"
             | "inspect"
             | "android"
+            | "ohos"
             | "bundle"
             | "split"
             | "help"
@@ -237,6 +242,7 @@ Notes:
 ",
         Some("inspect") => crate::inspect::INSPECT_HELP,
         Some("android") => crate::android::ANDROID_HELP,
+        Some("ohos") => crate::ohos::OHOS_HELP,
         Some("bundle") => crate::bundle::BUNDLE_HELP,
         Some("split") => crate::split::SPLIT_HELP,
         Some("pins") => "Keep a downstream app's Rune pin, [patch.crates-io] entries, and Cargo.lock in step.
@@ -301,6 +307,7 @@ Commands:
   replay       Validate a declared fixture replay plan and pinpoint semantic divergence
   inspect      Query, control, capture, or bridge MCP over a live --inspect-socket
   android      Build, sign, install, and launch Android APKs (Windows, macOS, Linux)
+  ohos         Build, package, sign, install, and launch OpenHarmony apps
   bundle       Build signed, installable desktop app packages (macOS, Windows, Linux)
   split        Split a WebAssembly module into main, shared, and content-hashed feature chunks
   help [cmd]   Show help for a command

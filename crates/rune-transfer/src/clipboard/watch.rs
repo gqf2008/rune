@@ -15,7 +15,10 @@ use super::lock;
 
 #[cfg(target_os = "ios")]
 mod ios;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -88,7 +91,10 @@ impl RevisionTracker {
     ///
     /// Returns `false` when `revision` matches the last observed `Some(rev)`, deduplicating burst
     /// notifications for the same clipboard write.
-    #[cfg_attr(all(not(test), any(target_os = "macos", target_arch = "wasm32")), allow(dead_code))]
+    #[cfg_attr(
+        all(not(test), any(target_os = "macos", target_arch = "wasm32")),
+        allow(dead_code)
+    )]
     pub(crate) fn observe_push(&mut self, revision: Option<u64>) -> bool {
         match revision {
             Some(rev) => {
@@ -136,7 +142,13 @@ impl RevisionTracker {
 /// monotonic for the lifetime of the process and resubscribing never collides with a stale
 /// revision cached before unsubscribing.
 #[cfg_attr(
-    not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))),
+    not(any(
+        test,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    )),
     allow(dead_code)
 )]
 #[derive(Default)]
@@ -146,7 +158,13 @@ pub(crate) struct LinuxRevision {
 }
 
 #[cfg_attr(
-    not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))),
+    not(any(
+        test,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    )),
     allow(dead_code)
 )]
 impl LinuxRevision {
@@ -177,11 +195,17 @@ impl LinuxRevision {
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 static LINUX_REVISION: LinuxRevision = LinuxRevision::new();
 
 /// Current Linux/BSD clipboard revision (`Some(n)` only while a watcher is active).
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 pub(super) fn linux_revision() -> Option<u64> {
     LINUX_REVISION.get()
 }
@@ -190,13 +214,19 @@ pub(super) fn linux_revision() -> Option<u64> {
 ///
 /// Cloning shares a single release flag so calling [`deactivate_now`](Self::deactivate_now) on
 /// handle drop *and* dropping the worker thread's clone decrements `active_count` exactly once.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 #[derive(Clone)]
 pub(super) struct LinuxRevisionGuard {
     released: Arc<AtomicBool>,
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 impl LinuxRevisionGuard {
     pub(super) fn acquire() -> (Self, u64) {
         let rev = LINUX_REVISION.activate();
@@ -214,7 +244,10 @@ impl LinuxRevisionGuard {
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 impl Drop for LinuxRevisionGuard {
     fn drop(&mut self) {
         self.deactivate_now();
@@ -228,7 +261,13 @@ impl Drop for LinuxRevisionGuard {
 /// offer per copy, even when bytes match. Clearing a seat that held an offer (`true -> false`)
 /// also reports a change; redundant empty events (`false -> false`) are deduplicated.
 #[cfg_attr(
-    not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))),
+    not(any(
+        test,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    )),
     allow(dead_code)
 )]
 #[derive(Debug, Default)]
@@ -237,7 +276,13 @@ pub(crate) struct SelectionTracker {
 }
 
 #[cfg_attr(
-    not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))),
+    not(any(
+        test,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    )),
     allow(dead_code)
 )]
 impl SelectionTracker {
@@ -251,7 +296,10 @@ impl SelectionTracker {
     }
 
     #[cfg_attr(
-        not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))),
+        not(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )),
         allow(dead_code)
     )]
     pub(crate) fn clear(&mut self) {
@@ -264,7 +312,17 @@ impl SelectionTracker {
 /// Ignores other selections (such as `PRIMARY`). Non-zero owners always report a change (matching
 /// repeated `SetSelectionOwner` calls by the same client window); owner-cleared events
 /// (`owner == 0`) report a change only when an owner was previously tracked.
-#[cfg_attr(not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        test,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android")),
+            feature = "x11"
+        )
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn step_xfixes_selection(
     had_owner: &mut bool,
     selection: u32,
@@ -380,7 +438,10 @@ impl<B> WatchHub<B> {
     }
 
     /// Delivers a push change notification, deduplicating against the last seen revision.
-    #[cfg_attr(all(not(test), any(target_os = "macos", target_arch = "wasm32")), allow(dead_code))]
+    #[cfg_attr(
+        all(not(test), any(target_os = "macos", target_arch = "wasm32")),
+        allow(dead_code)
+    )]
     pub(crate) fn emit_push(&self, revision: Option<u64>) {
         if self.subscriber_count() == 0 {
             return;
@@ -428,7 +489,10 @@ enum PlatformWatch {
     MacOS(macos::MacClipboardWatch),
     #[cfg(target_os = "ios")]
     Ios(ios::IosClipboardWatch),
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     Linux(linux::LinuxClipboardWatch),
     #[cfg(target_os = "android")]
     Android,
@@ -444,6 +508,7 @@ fn system_hub() -> &'static Arc<WatchHub<PlatformWatch>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn start_platform(hub: &Arc<WatchHub<PlatformWatch>>) -> Option<(PlatformWatch, Option<u64>)> {
+    let _ = hub;
     #[cfg(target_os = "windows")]
     {
         let emit_hub = Arc::clone(hub);
@@ -465,7 +530,15 @@ fn start_platform(hub: &Arc<WatchHub<PlatformWatch>>) -> Option<(PlatformWatch, 
         let (watch, initial) = ios::IosClipboardWatch::start(emit)?;
         return Some((PlatformWatch::Ios(watch), initial));
     }
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ))
+    ))]
     {
         let emit_hub = Arc::clone(hub);
         let emit: EmitFn = Arc::new(move |rev| emit_hub.emit_push(rev));
@@ -526,7 +599,10 @@ pub fn notify_external_revision(revision: u64) {
 
 /// True while the Linux watcher is active in focused-only `wl_data_device` fallback mode (Wayland
 /// compositors without `ext_data_control_v1` / `zwlr_data_control_v1`, such as GNOME).
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 #[doc(hidden)]
 pub fn is_wayland_focused_active() -> bool {
     linux::is_focused_active()
@@ -534,7 +610,10 @@ pub fn is_wayland_focused_active() -> bool {
 
 /// Called by `platform::wayland::drop`'s `wl_data_device.selection` handler. Single atomic load
 /// fast path when focused-only watching is inactive.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 #[doc(hidden)]
 pub fn notify_wayland_focused_selection(seat_id: u32, has_offer: bool) {
     linux::notify_focused_selection(seat_id, has_offer);

@@ -107,7 +107,13 @@ pub const fn ohos_ime_enter_key_type(hint: Option<EnterKeyHint>, return_inserts_
         Some(EnterKeyHint::Previous) => ENTER_PREVIOUS,
         Some(EnterKeyHint::Search) => ENTER_SEARCH,
         Some(EnterKeyHint::Send) => ENTER_SEND,
-        None => if return_inserts_newline { ENTER_NEWLINE } else { ENTER_UNSPECIFIED },
+        None => {
+            if return_inserts_newline {
+                ENTER_NEWLINE
+            } else {
+                ENTER_UNSPECIFIED
+            }
+        }
     }
 }
 
@@ -135,7 +141,22 @@ pub fn utf16_offset_to_byte(s: &str, mut u16_off: usize) -> usize {
 /// Samples `RuntimeCore` into `out`. Runs on the ArkUI UI thread; touches no OS handles.
 #[doc(hidden)]
 pub fn fill_snapshot(rt: &mut RuntimeCore, scale: f32, out: &mut OhosImeSnapshot) {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    #[cfg(not(feature = "text-edit"))]
+    {
+        let _ = rt;
+        *out = OhosImeSnapshot::default();
+    }
+    #[cfg(feature = "text-edit")]
+    fill_snapshot_text_edit(rt, scale, out);
+}
+
+#[cfg(feature = "text-edit")]
+fn fill_snapshot_text_edit(rt: &mut RuntimeCore, scale: f32, out: &mut OhosImeSnapshot) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let input = rt.focused_editable_input();
     let secure = input.is_some_and(|(_, _, secure)| secure);
     let area_vp = if secure { None } else { rt.window_ime_area() };
@@ -189,6 +210,7 @@ pub fn fill_snapshot(rt: &mut RuntimeCore, scale: f32, out: &mut OhosImeSnapshot
     }
 }
 
+#[cfg(any(feature = "text-edit", test))]
 fn fill_text(text: &str, sel_a: usize, sel_b: usize, out: &mut OhosImeSnapshot) {
     let sel_a = sel_a.min(text.len());
     let sel_b = sel_b.max(sel_a).min(text.len());

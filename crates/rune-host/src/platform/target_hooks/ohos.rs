@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::app::{App, OnWindow, Shared, runtime_for_configured};
 use crate::compose::Compositor;
 use crate::frame::compositor::{self, CompositorArgs};
+use crate::platform::target_hooks::MobileIncomingSinks;
 use crate::runtime::{AppDriver, Env, Runtime, RuntimeCore, Waker};
 use crate::window::{WakeEvent, WindowHandle};
 use crate::windows::WindowSpec;
@@ -44,6 +45,12 @@ pub trait OhosRuntimeTarget {
     /// state changed so the host draws.
     fn drain_host_requests(&mut self, _system_dark: bool) -> bool { false }
     fn set_shared_visible(&mut self, _visible: bool) {}
+    /// Builds type-erased incoming link/file sinks from the pending `App` before `start_runtime` consumes it.
+    fn take_mobile_incoming_sinks(
+        &mut self,
+    ) -> Option<crate::platform::target_hooks::MobileIncomingSinks> {
+        None
+    }
 }
 
 /// Type-erased primary `WindowSpec` ready for `platform::ohos` to attach to an `OHNativeWindow *`.
@@ -86,6 +93,7 @@ impl ErasedOhosSpec {
             on_ready,
             announced: false,
             ready_notified: false,
+            incoming_taken: false,
         });
         Self {
             key,
@@ -113,6 +121,7 @@ struct TypedOhosRuntime<S: 'static> {
     on_ready: Option<OnWindow>,
     announced: bool,
     ready_notified: bool,
+    incoming_taken: bool,
 }
 
 impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
@@ -178,7 +187,9 @@ impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
     }
 
     fn render_compositor(&mut self, args: CompositorArgs<'_>) -> bool {
-        let Some(rt) = self.rt.as_deref_mut() else { return false };
+        let Some(rt) = self.rt.as_deref_mut() else {
+            return false;
+        };
         compositor::render(self.compositor.as_deref_mut(), rt, args)
     }
 
@@ -291,4 +302,32 @@ impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
             shared.set_visible(visible);
         }
     }
+
+    fn take_mobile_incoming_sinks(
+        &mut self,
+    ) -> Option<crate::platform::target_hooks::MobileIncomingSinks> {
+        if self.incoming_taken {
+            return None;
+        }
+        self.incoming_taken = true;
+        self.pending.as_ref().map(MobileIncomingSinks::from_app)
+    }
+}
+
+static OHOS_OPEN_URL: std::sync::OnceLock<fn(&str) -> Result<(), String>> =
+    std::sync::OnceLock::new();
+
+/// Registers the OpenHarmony system URL opener (first registration wins).
+#[doc(hidden)]
+pub fn register_ohos_open_url(f: fn(&str) -> Result<(), String>) {
+    OHOS_OPEN_URL.get_or_init(|| f);
+}
+
+/// Opens `url` with an external app on OpenHarmony via the registered host bridge.
+#[doc(hidden)]
+pub fn ohos_open_url(url: &str) -> Result<(), String> {
+    OHOS_OPEN_URL.get().map_or_else(
+        || Err("OpenHarmony URL bridge is not registered".into()),
+        |f| f(url),
+    )
 }

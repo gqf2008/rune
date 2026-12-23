@@ -33,8 +33,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[doc(hidden)]
+pub use crate::app::service::{ColdLaunchGuard, ColdLaunchInbox, Sink};
 use crate::app::{App, AppHandle};
-#[doc(hidden)] pub use crate::app::service::{ColdLaunchGuard, ColdLaunchInbox, Sink};
 
 /// The platform's incoming-open handler.
 #[doc(hidden)] pub trait Glue {
@@ -74,15 +75,37 @@ impl<T: Send + 'static> Inbox<T> {
     }
 
     /// A delivery arrived: to the first listener, kept before one exists, else dropped.
-    #[cfg_attr(not(any(test, feature = "test-hooks", target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
-    #[doc(hidden)] pub fn receive(&self, item: T) {
+    #[cfg_attr(
+        not(any(
+            test,
+            feature = "test-hooks",
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
+        allow(dead_code)
+    )]
+    #[doc(hidden)]
+    pub fn receive(&self, item: T) {
         let _ = self.try_receive(item);
     }
 
     /// Like [`receive`](Self::receive), returning `true` if the item was delivered to an active
     /// listener or kept before [`settle`](Self::settle), and `false` if it was dropped.
-    #[cfg_attr(not(any(test, feature = "test-hooks", target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios", target_os = "android")), allow(dead_code))]
-    #[doc(hidden)] pub fn try_receive(&self, item: T) -> bool {
+    #[cfg_attr(
+        not(any(
+            test,
+            feature = "test-hooks",
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "ios",
+            target_os = "android"
+        )),
+        allow(dead_code)
+    )]
+    #[doc(hidden)]
+    pub fn try_receive(&self, item: T) -> bool {
         self.inner.try_receive_with(item, None, |_, _| true)
     }
 }
@@ -98,24 +121,43 @@ impl Inbox<String> {
     /// if the app has the hook. Installs the handler if `prepare` didn't.
     #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     #[inline]
-    #[doc(hidden)] pub fn listen<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening<String>> {
+    #[doc(hidden)]
+    pub fn listen<S: 'static>(
+        &'static self,
+        app: &App<S>,
+        glue: &dyn Glue,
+    ) -> Option<Listening<String>> {
         let hook = app.on_open_url?;
         let handle: AppHandle<S> = app.handle();
-        self.listen_sink(glue, Arc::new(move |url: String| {
-            handle.update(move |s, tx| {
-                #[cfg(feature = "hot")]
-                crate::app::tooling_hooks::patched_or_original!("on_open_url", hook, s, url.as_str(), tx);
-                #[cfg(not(feature = "hot"))]
-                hook(s, &url, tx);
-            });
-        }))
+        self.listen_sink(
+            glue,
+            Arc::new(move |url: String| {
+                handle.update(move |s, tx| {
+                    #[cfg(feature = "hot")]
+                    crate::app::tooling_hooks::patched_or_original!(
+                        "on_open_url",
+                        hook,
+                        s,
+                        url.as_str(),
+                        tx
+                    );
+                    #[cfg(not(feature = "hot"))]
+                    hook(s, &url, tx);
+                });
+            }),
+        )
     }
 
     /// Sends CoreSpotlight item identifiers to `app`'s `on_spotlight_open` hook while the returned
     /// guard lives, after any identifiers kept before the window started, if the app has the hook.
     #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     #[inline]
-    #[doc(hidden)] pub fn listen_spotlight<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening<String>> {
+    #[doc(hidden)]
+    pub fn listen_spotlight<S: 'static>(
+        &'static self,
+        app: &App<S>,
+        glue: &dyn Glue,
+    ) -> Option<Listening<String>> {
         app.on_spotlight_open.as_ref()?;
         let core = app.shared.core.clone();
         self.listen_sink(glue, Arc::new(move |id: String| {
@@ -129,17 +171,31 @@ impl Inbox<Vec<PathBuf>> {
     /// batches kept so far, if the app has the hook. Installs the handler if `prepare` didn't.
     #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     #[inline]
-    #[doc(hidden)] pub fn listen_files<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening<Vec<PathBuf>>> {
+    #[doc(hidden)]
+    pub fn listen_files<S: 'static>(
+        &'static self,
+        app: &App<S>,
+        glue: &dyn Glue,
+    ) -> Option<Listening<Vec<PathBuf>>> {
         let hook = app.on_open_files?;
         let handle: AppHandle<S> = app.handle();
-        self.listen_sink(glue, Arc::new(move |paths: Vec<PathBuf>| {
-            handle.update(move |s, tx| {
-                #[cfg(feature = "hot")]
-                crate::app::tooling_hooks::patched_or_original!("on_open_files", hook, s, paths.as_slice(), tx);
-                #[cfg(not(feature = "hot"))]
-                hook(s, &paths, tx);
-            });
-        }))
+        self.listen_sink(
+            glue,
+            Arc::new(move |paths: Vec<PathBuf>| {
+                handle.update(move |s, tx| {
+                    #[cfg(feature = "hot")]
+                    crate::app::tooling_hooks::patched_or_original!(
+                        "on_open_files",
+                        hook,
+                        s,
+                        paths.as_slice(),
+                        tx
+                    );
+                    #[cfg(not(feature = "hot"))]
+                    hook(s, &paths, tx);
+                });
+            }),
+        )
     }
 }
 
@@ -148,7 +204,12 @@ impl Inbox<super::instance::LaunchArgs> {
     /// guard lives, after any payloads kept before the window started, if the app has the hook.
     #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     #[inline]
-    #[doc(hidden)] pub fn listen_args<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening<super::instance::LaunchArgs>> {
+    #[doc(hidden)]
+    pub fn listen_args<S: 'static>(
+        &'static self,
+        app: &App<S>,
+        glue: &dyn Glue,
+    ) -> Option<Listening<super::instance::LaunchArgs>> {
         app.on_open_args.as_ref()?;
         let core = app.shared.core.clone();
         self.listen_sink(glue, Arc::new(move |launch: super::instance::LaunchArgs| {
@@ -198,8 +259,16 @@ impl Glue for NativeFiles {
 #[doc(hidden)] pub struct NativeArgs;
 
 impl Glue for NativeArgs {
-    fn handled_elsewhere(&self) -> bool { false }
-    fn install(&self) -> bool { cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")) }
+    fn handled_elsewhere(&self) -> bool {
+        false
+    }
+    fn install(&self) -> bool {
+        cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos"
+        ))
+    }
     fn remove(&self) {}
 }
 
@@ -251,8 +320,12 @@ impl Glue for NativeSpotlight {
 
 /// Upper bound on a sanitized incoming mobile URL forwarded to `App::on_open_url` (16 KiB
 /// accommodates OAuth callbacks with long tokens while rejecting unbounded payloads).
-#[cfg_attr(not(any(target_os = "ios", target_os = "android", test, feature = "test-hooks")), allow(dead_code))]
-#[doc(hidden)] pub const MAX_INCOMING_URL_LEN: usize = 16_384;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test, feature = "test-hooks")),
+    allow(dead_code)
+)]
+#[doc(hidden)]
+pub const MAX_INCOMING_URL_LEN: usize = 16_384;
 
 /// Validates and trims an incoming URL arriving from iOS or Android.
 ///
@@ -260,8 +333,12 @@ impl Glue for NativeSpotlight {
 /// `file://` URLs are accepted when non-empty, within [`MAX_INCOMING_URL_LEN`] UTF-8 bytes, free
 /// of control characters and embedded whitespace, not scheme-relative (`//...`), and starting with
 /// a valid RFC 3986 scheme followed by a non-empty body.
-#[cfg_attr(not(any(target_os = "ios", target_os = "android", test, feature = "test-hooks")), allow(dead_code))]
-#[doc(hidden)] pub fn sanitize_incoming_url(raw: &str) -> Option<String> {
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test, feature = "test-hooks")),
+    allow(dead_code)
+)]
+#[doc(hidden)]
+pub fn sanitize_incoming_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_INCOMING_URL_LEN || trimmed.starts_with("//") {
         return None;
@@ -379,8 +456,15 @@ impl crate::window::shell_hooks::IncomingListenersHost for Listeners {}
 }
 
 /// For a starting mobile host: subscribes type-erased incoming sinks while the guard lives.
-#[cfg(any(target_os = "ios", target_os = "android", test, feature = "test-hooks"))]
-#[doc(hidden)] pub fn listen_mobile(sinks: crate::platform::target_hooks::MobileIncomingSinks) -> Listeners {
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    test,
+    feature = "test-hooks"
+))]
+#[doc(hidden)]
+pub fn listen_mobile(sinks: crate::platform::target_hooks::MobileIncomingSinks) -> Listeners {
     #[cfg(not(target_arch = "wasm32"))]
     {
         listen_sinks(Sinks {
@@ -428,24 +512,65 @@ use mac as platform;
 /// so there is no handler to install, and nothing else can have taken it. Files come as launch
 /// arguments on Windows, so the open-files handler stays inactive there; Linux takes them from
 /// `org.freedesktop.Application.Open`.
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "ios", target_os = "android"))]
-#[doc(hidden)] pub mod platform {
-    #[doc(hidden)] pub fn handled_elsewhere() -> bool { false }
-    #[doc(hidden)] pub fn install() -> bool { true }
-    #[doc(hidden)] pub fn remove() {}
-    #[doc(hidden)] pub fn files_handled_elsewhere() -> bool { false }
-    #[doc(hidden)] pub fn files_install() -> bool { cfg!(target_os = "linux") }
-    #[doc(hidden)] pub fn files_remove() {}
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "android"
+))]
+#[doc(hidden)]
+pub mod platform {
+    #[doc(hidden)]
+    pub fn handled_elsewhere() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn install() -> bool {
+        true
+    }
+    #[doc(hidden)]
+    pub fn remove() {}
+    #[doc(hidden)]
+    pub fn files_handled_elsewhere() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn files_install() -> bool {
+        cfg!(target_os = "linux")
+    }
+    #[doc(hidden)]
+    pub fn files_remove() {}
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios", target_os = "android")))]
-#[doc(hidden)] pub mod platform {
-    #[doc(hidden)] pub fn handled_elsewhere() -> bool { false }
-    #[doc(hidden)] pub fn install() -> bool { false }
-    #[doc(hidden)] pub fn remove() {}
-    #[doc(hidden)] pub fn files_handled_elsewhere() -> bool { false }
-    #[doc(hidden)] pub fn files_install() -> bool { false }
-    #[doc(hidden)] pub fn files_remove() {}
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "android"
+)))]
+#[doc(hidden)]
+pub mod platform {
+    #[doc(hidden)]
+    pub fn handled_elsewhere() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn install() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn remove() {}
+    #[doc(hidden)]
+    pub fn files_handled_elsewhere() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn files_install() -> bool {
+        false
+    }
+    #[doc(hidden)]
+    pub fn files_remove() {}
 }
 
 #[cfg(target_os = "macos")]

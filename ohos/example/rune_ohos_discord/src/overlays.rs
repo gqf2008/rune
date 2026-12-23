@@ -65,7 +65,7 @@ pub fn popover_layer(s: &State, p: Palette, w: f32, h: f32, narrow: bool, kb: f3
         }
         Pop::AttachMenu => {
             let bottom = kb + if kb > 0.0 { 58.0 } else { 64.0 };
-            let y = (h - bottom - 212.0).max(80.0);
+            let y = (h - bottom - 340.0).max(70.0);
             attach_menu(s, p).absolute(12.0, y)
         }
         Pop::Pinned => {
@@ -152,8 +152,10 @@ fn attach_menu(s: &State, p: Palette) -> El {
         .child(
             col().w_full().padding(10.0).gap(4.0)
                 .child(text(format!("添加到 #{ch_name}")).font(TextStyle::new(11.5, 600.0)).color(p.text_dim).padding(4.0))
-                .child(attach_item("📎", "上传文件", "选择压缩包 / 附件发送", p.blurp, p).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_attach(0, tx)))
-                .child(attach_item("🖼️", "生成分享图片", "插入一张精美渐变卡片", hx("#EC4899"), p).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_attach(1, tx)))
+                .child(attach_item("📎", "上传文件", "系统文件选择器选择附件", p.blurp, p).key("attach-upload").on_press(|s: &mut State, tx: &mut rune::Tx| s.start_file_upload(tx)))
+                .child(attach_item("🖼️", "从相册选图", "调用系统相册选择照片", hx("#EC4899"), p).key("attach-photos").on_press(|s: &mut State, tx: &mut rune::Tx| s.start_photo_pick(tx)))
+                .child(attach_item("💾", "导出聊天记录", "保存为文本文件到本地", p.green, p).key("attach-export").on_press(|s: &mut State, tx: &mut rune::Tx| s.export_chat_log(tx)))
+                .child(attach_item("🎨", "生成分享图片", "插入一张精美渐变卡片", hx("#8B5CF6"), p).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_attach(1, tx)))
                 .child(attach_item("😆", "发个 emoji", "快速插入 🔥 到输入框", hx("#F0B232"), p).on_press(|s: &mut State, _tx: &mut rune::Tx| {
                     s.insert_emoji("🔥");
                     s.pop = Pop::None;
@@ -355,6 +357,38 @@ fn settings_card(s: &State, p: Palette, w: f32, h: f32) -> El {
                 .child(setting_toggle("麦克风静音", "切换底部麦克风开关状态", s.mic_muted, p, |s| s.mic_muted = !s.mic_muted))
                 .child(divider(p))
                 .child(setting_toggle("消息免打扰", "屏蔽服务器红点通知提醒", s.notifs_muted, p, |s| s.notifs_muted = !s.notifs_muted)),
+        )
+        .child(section_title("系统与关于", p))
+        .child(
+            col().w_full().child(
+                row().key("settings-open-github").w_full().py(12.0).px(4.0).center_y().justify_between()
+                    .hover_fill(p.bg_hover)
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        tx.haptic(rune::Haptic::Selection);
+                        match tx.open_url("https://github.com/anomalyco/rune/issues/11855") {
+                            Ok(()) => s.show_toast("🌐 正在通过系统打开 GitHub 页面", tx),
+                            Err(e) => s.show_toast(&format!("无法打开链接：{e}"), tx),
+                        }
+                    })
+                    .child(text("🔗 在浏览器打开 Rune 进展页").font(TextStyle::new(13.5, 600.0)).color(p.text))
+                    .child(text("github.com ›").font(TextStyle::new(11.5, 500.0)).color(p.text_dim))
+            )
+            .child(divider(p))
+            .child(
+                row().key("settings-test-notify").w_full().py(12.0).px(4.0).center_y().justify_between()
+                    .hover_fill(p.bg_hover)
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        let ok = crate::post_demo_notification();
+                        tx.haptic(if ok { rune::Haptic::Notify(rune::HapticOutcome::Success) } else { rune::Haptic::Notify(rune::HapticOutcome::Warning) });
+                        if ok {
+                            s.show_toast("🔔 已发送系统通知（下拉通知栏点击可切浅色主题）", tx);
+                        } else {
+                            s.show_toast("🔔 通知权限未开启，已弹出系统授权请求", tx);
+                        }
+                    })
+                    .child(text("🔔 发送系统测试通知").font(TextStyle::new(13.5, 600.0)).color(p.text))
+                    .child(text("notificationManager ›").font(TextStyle::new(11.5, 500.0)).color(p.text_dim))
+            ),
         )
         .child(
             col().w_full().items_center().pt(8.0).pb(10.0).gap(4.0)

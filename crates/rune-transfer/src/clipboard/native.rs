@@ -4,15 +4,18 @@
 use super::*;
 
 mod direct;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 mod linux;
 
+#[doc(hidden)]
+pub use direct::try_write_wayland_focused;
 pub use direct::{
     clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
     clipboard_read_primary_format, clipboard_write_formats,
 };
-#[doc(hidden)]
-pub use direct::try_write_wayland_focused;
 
 /// Host hooks for the Linux primary-selection worker (owned by `rune`).
 #[cfg(target_os = "linux")]
@@ -158,7 +161,10 @@ pub fn try_read_ios_paste_sync(
 }
 
 /// Notifies the shared clipboard worker that a focused Wayland write ran on winit's connection.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 #[doc(hidden)]
 pub fn note_external_write() {
     if let Some(slot) = WORKER.get() {
@@ -166,20 +172,45 @@ pub fn note_external_write() {
     }
 }
 
-#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+#[cfg(any(
+    test,
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+))]
 pub(super) use super::worker::SelectionOwnership;
 #[cfg(test)]
 pub(super) use super::worker::Worker;
 pub(super) use super::worker::WorkerSlot;
 
 static WORKER: OnceLock<WorkerSlot> = OnceLock::new();
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", all(unix, not(target_os = "android"))))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    all(unix, not(target_os = "android"))
+))]
 #[doc(hidden)]
 pub fn worker_started() -> bool { WORKER.get().is_some_and(WorkerSlot::is_running) }
 
 fn build_global_slot() -> WorkerSlot {
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-    { WorkerSlot::with_open(linux::LinuxBoard::open, true) }
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ))
+    ))]
+    {
+        WorkerSlot::with_open(linux::LinuxBoard::open, true)
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        WorkerSlot::with_open(super::ohos::open, true)
+    }
     #[cfg(target_os = "macos")]
     { WorkerSlot::with_open(MacBoard::open, true) }
     #[cfg(target_os = "windows")]
@@ -394,7 +425,12 @@ impl Backend for WinBoard {
 #[cfg(target_os = "windows")]
 pub(super) enum OneForm<'a> {
     Files(&'a [std::path::PathBuf]),
-    Image { png: &'a [u8], width: u32, height: u32, rgba: std::borrow::Cow<'a, [u8]> },
+    Image {
+        png: &'a [u8],
+        width: u32,
+        height: u32,
+        rgba: std::borrow::Cow<'a, [u8]>,
+    },
     Html(&'a str, &'a str),
     Text(&'a str),
 }
@@ -422,17 +458,24 @@ fn extract_image_rgba<'a>(
 ) -> Result<(u32, u32, std::borrow::Cow<'a, [u8]>), String> {
     if let Some((w, h, bytes)) = pre
         && (*w, *h) == image.size()
-        && usize::try_from(*w)
-            .ok()
-            .and_then(|w| usize::try_from(*h).ok().and_then(|h| w.checked_mul(h)?.checked_mul(4)))
-            == Some(bytes.len())
+        && usize::try_from(*w).ok().and_then(|w| {
+            usize::try_from(*h)
+                .ok()
+                .and_then(|h| w.checked_mul(h)?.checked_mul(4))
+        }) == Some(bytes.len())
     {
         return Ok((*w, *h, std::borrow::Cow::Borrowed(bytes)));
     }
     #[cfg(feature = "png")]
     {
-        let rgba = image.to_rgba().ok_or_else(|| "failed to decode clipboard image".to_string())?;
-        Ok((rgba.width(), rgba.height(), std::borrow::Cow::Owned(rgba.into_raw())))
+        let rgba = image
+            .to_rgba()
+            .ok_or_else(|| "failed to decode clipboard image".to_string())?;
+        Ok((
+            rgba.width(),
+            rgba.height(),
+            std::borrow::Cow::Owned(rgba.into_raw()),
+        ))
     }
     #[cfg(not(feature = "png"))]
     {
@@ -463,9 +506,25 @@ pub(super) fn revision() -> Option<u64> {
     // SAFETY: `GetClipboardSequenceNumber` takes no pointers and is safe to call from any thread.
     { return Some(unsafe { rune_win32::Win32::System::DataExchange::GetClipboardSequenceNumber() } as u64); }
     #[cfg(target_os = "android")]
-    { return super::android::revision(); }
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-    { return super::watch::linux_revision(); }
+    {
+        return super::android::revision();
+    }
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ))
+    ))]
+    {
+        return super::watch::linux_revision();
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        return super::ohos::revision();
+    }
     #[allow(unreachable_code)]
     None
 }

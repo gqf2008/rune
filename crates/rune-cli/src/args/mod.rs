@@ -11,10 +11,10 @@ use std::path::PathBuf;
 
 use crate::CliError;
 
+pub use crate::external::ExternalArgs;
 use capture::parse_capture;
 use commands::{parse_check, parse_dev, parse_doctor, parse_new, parse_pins, parse_replay, parse_split};
 pub(crate) use flags::{parse_bool_flag, split_flag, value_or_next};
-pub use crate::external::ExternalArgs;
 pub use help::{
     help_text, is_builtin_topic, render_help, render_help_with_dirs, render_list,
     render_list_with_dirs,
@@ -121,6 +121,7 @@ pub struct DoctorArgs {
 
 pub use crate::android::{AndroidBuildArgs, AndroidCommand, AndroidRunArgs};
 pub use crate::bundle::BundleArgs;
+pub use crate::ohos::OhosArgs;
 pub use crate::preview::PreviewArgs;
 pub use crate::split::{SplitArgs, SplitMode};
 
@@ -191,6 +192,7 @@ pub enum Command {
     Replay(ReplayArgs),
     Inspect(InspectCommand),
     Android(AndroidCommand),
+    Ohos(OhosArgs),
     Bundle(BundleArgs),
     Split(SplitArgs),
     Help(Option<String>),
@@ -279,7 +281,9 @@ fn parse_os_impl_with_extras(
     if let Some(exe) = argv.first() {
         let stem = std::path::Path::new(exe).file_stem();
         if stem == Some(OsStr::new("cargo-rune"))
-            && slice.first().is_some_and(|a| a.as_os_str() == OsStr::new("rune"))
+            && slice
+                .first()
+                .is_some_and(|a| a.as_os_str() == OsStr::new("rune"))
         {
             slice = &slice[1..];
         }
@@ -328,6 +332,7 @@ fn parse_os_impl_with_extras(
         "replay" => parse_replay(&os_args_to_utf8("replay", &slice[1..])?),
         "inspect" => crate::inspect::parse_inspect(&os_args_to_utf8("inspect", &slice[1..])?),
         "android" => crate::android::parse_android(&os_args_to_utf8("android", &slice[1..])?),
+        "ohos" => crate::ohos::parse_ohos(&os_args_to_utf8("ohos", &slice[1..])?),
         "bundle" => {
             return crate::bundle::parse_bundle_with_extras(&os_args_to_utf8(
                 "bundle",

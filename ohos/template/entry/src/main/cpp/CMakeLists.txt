@@ -34,7 +34,7 @@ set_target_properties(${RUNE_APP_LIB} PROPERTIES
     IMPORTED_NO_SONAME TRUE
 )
 
-add_library(entry SHARED napi_init.cpp ime_bridge.cpp)
+add_library(entry SHARED napi_init.cpp ime_bridge.cpp ohos_host_bridge.cpp)
 
 find_library(napi-lib ace_napi.z REQUIRED)
 find_library(ace-ndk-lib ace_ndk.z REQUIRED)

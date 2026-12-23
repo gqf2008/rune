@@ -63,13 +63,15 @@ mod image;
 mod ios;
 #[cfg(any(target_os = "ios", test))]
 mod ios_format;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 mod linux_format;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;
+#[cfg(any(target_env = "ohos", test))]
+mod ohos;
 mod protocol;
 mod push;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -90,6 +92,8 @@ pub use model::{Click, DeliveredNotification, Identity, Notification, Urgency};
 // Shared with the platform backends and tests, each of which uses a subset.
 #[allow(unused_imports)]
 pub(crate) use model::{ACTION, Action, INPUT, TOKEN};
+#[cfg(any(target_os = "ios", target_os = "macos", test))]
+pub(crate) use permission::permission_from_un_authorization_status;
 pub use permission::{
     Permission, PermissionOptions, on_permission_change, permission, request_permission,
     request_permission_with_options,
@@ -102,11 +106,19 @@ pub use settings::{
     MEMORY_ENV, OpenSettingsError, is_headless, open_settings_supported, set_headless,
     take_open_settings_requests,
 };
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
-pub(crate) use permission::permission_from_un_authorization_status;
 
 use dispatch::{Handler, handler};
-#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))), allow(unused_imports))]
+#[cfg_attr(
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )),
+    allow(unused_imports)
+)]
 use dispatch::{caught, deliver};
 #[cfg(any(target_os = "ios", test))]
 use dispatch::{deliver_or_buffer, pending};
@@ -140,12 +152,16 @@ pub fn register(identity: &Identity) -> Result<(), String> {
     {
         windows::register(identity)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         linux::register(identity);
         Ok(())
     }
-    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    )))]
     {
         let _ = identity;
         Ok(())
@@ -176,7 +192,12 @@ fn permission_handler() -> &'static Mutex<Option<PermissionHandler>> {
     HANDLER.get_or_init(|| Mutex::new(None))
 }
 
-#[cfg(any(target_os = "linux", all(target_arch = "wasm32", target_os = "unknown"), test))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
+    all(target_arch = "wasm32", target_os = "unknown"),
+    test
+))]
 fn deliver_permission(permission: Permission) {
     let handler = permission_handler().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(f) = handler else { return };
@@ -200,9 +221,13 @@ pub fn available() -> bool {
     {
         apple::bundled()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         linux::available()
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        ohos::available()
     }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
@@ -212,7 +237,15 @@ pub fn available() -> bool {
     {
         windows::registered()
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         false
     }
@@ -230,7 +263,17 @@ pub fn available() -> bool {
 /// runs from `UNUserNotificationCenter`'s completion queue, and any `expires_after` timer triggers
 /// [`remove`] on libdispatch's `QOS_CLASS_UTILITY` global queue. Internal generation and category
 /// tables are mutex-protected.
-#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))), allow(unused_variables))]
+#[cfg_attr(
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )),
+    allow(unused_variables)
+)]
 pub fn post(n: &Notification) -> bool {
     if !available() {
         return false;
@@ -244,9 +287,13 @@ pub fn post(n: &Notification) -> bool {
         apple::post(n.clone());
         true
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         linux::post(n)
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        ohos::post(n)
     }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
@@ -256,7 +303,15 @@ pub fn post(n: &Notification) -> bool {
     {
         windows::post(n)
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         false
     }
@@ -278,12 +333,14 @@ pub fn remove(ids: &[&str]) {
     android::remove(ids);
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     apple::remove(ids);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     linux::remove(ids);
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     web::remove(ids);
     #[cfg(target_os = "windows")]
     windows::remove(ids);
+    #[cfg(target_env = "ohos")]
+    ohos::remove(ids);
 }
 
 /// Lists the app's notifications currently delivered in the system's notification center and
@@ -313,13 +370,23 @@ pub fn delivered(cb: impl FnOnce(Vec<DeliveredNotification>) + Send + 'static) {
     android::delivered(cb);
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     apple::delivered(cb);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     linux::delivered(cb);
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     web::delivered(cb);
     #[cfg(target_os = "windows")]
     windows::delivered(cb);
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(target_env = "ohos")]
+    ohos::delivered(cb);
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     cb(Vec::new());
 }
 
@@ -345,13 +412,23 @@ pub fn remove_group(group: &str) {
     android::remove_group(group);
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     apple::remove_group(group);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     linux::remove_group(group);
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     web::remove_group(group);
     #[cfg(target_os = "windows")]
     windows::remove_group(group);
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(target_env = "ohos")]
+    ohos::remove_group(group);
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     drop(group);
 }
 
@@ -415,7 +492,7 @@ pub fn prepare() {
     if available() {
         ios::install_delegate();
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     linux::prepare();
 }
 
@@ -444,6 +521,8 @@ pub fn on_click(f: impl Fn(Click) + Send + Sync + 'static) {
     let queued_android;
     #[cfg(any(target_os = "ios", test))]
     let queued;
+    #[cfg(target_env = "ohos")]
+    let queued_ohos;
     let prev = {
         let mut h = handler().lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_os = "android")]
@@ -453,6 +532,10 @@ pub fn on_click(f: impl Fn(Click) + Send + Sync + 'static) {
         #[cfg(any(target_os = "ios", test))]
         {
             queued = pending().lock().unwrap_or_else(|e| e.into_inner()).drain();
+        }
+        #[cfg(target_env = "ohos")]
+        {
+            queued_ohos = ohos::drain_pending_clicks();
         }
         h.replace(f)
     };
@@ -472,6 +555,10 @@ pub fn on_click(f: impl Fn(Click) + Send + Sync + 'static) {
     }
     #[cfg(any(target_os = "ios", test))]
     for click in queued {
+        deliver(click);
+    }
+    #[cfg(target_env = "ohos")]
+    for click in queued_ohos {
         deliver(click);
     }
 }
@@ -591,7 +678,13 @@ pub fn app_focused() -> bool {
     {
         windows::app_focused()
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "windows",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         false
     }

@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rune = { path = "../../../crates/rune", default-features = true }
+rune-notify = { path = "../../../crates/rune-notify" }
 
 [dev-dependencies]
 rune = { path = "../../../crates/rune", features = ["test-support"] }

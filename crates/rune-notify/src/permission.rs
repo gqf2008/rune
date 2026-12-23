@@ -113,13 +113,23 @@ pub fn permission(cb: impl FnOnce(Permission) + Send + 'static) {
     } else {
         cb(Permission::Unavailable);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     crate::linux::permission(cb);
+    #[cfg(target_env = "ohos")]
+    crate::ohos::permission(cb);
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     crate::web::permission(cb);
     #[cfg(target_os = "windows")]
     crate::windows::permission(cb);
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows", all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_env = "ohos",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     cb(Permission::Unavailable);
 }
 
@@ -184,10 +194,16 @@ pub fn request_permission_with_options(
         let _ = options;
         crate::web::request_permission(cb);
     }
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = options;
+        crate::ohos::request_permission(cb);
+    }
     #[cfg(not(any(
         target_os = "android",
         target_os = "ios",
         target_os = "macos",
+        target_env = "ohos",
         all(target_arch = "wasm32", target_os = "unknown"),
     )))]
     {
@@ -209,6 +225,6 @@ pub fn on_permission_change(f: impl Fn(Permission) + Send + Sync + 'static) {
     let f: PermissionHandler = Arc::new(f);
     let prev = permission_handler().lock().unwrap_or_else(|e| e.into_inner()).replace(f);
     drop(prev);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     crate::linux::prepare();
 }

@@ -81,6 +81,107 @@ Android-compatible APK runtime of older HarmonyOS releases.
   at exactly +1 per clean tap (verified `0 -> 1 -> 3` across three taps).
 - Rust cross-checks pass for `aarch64-unknown-linux-ohos` for `rune-vk-ffi`,
   `rune-gpu`, `rune-host`, `rune-core`, `rune-edit`, `rune-text-fonts` and `rune`.
+- **Hardware keyboard, mouse and scroll wheel** (`ohos_ext::input`, `napi_init.cpp`):
+  the native XComponent registers NDK callbacks via
+  `OH_NativeXComponent_RegisterKeyEventCallback`, `..._RegisterMouseEventCallback`
+  and `..._RegisterUIInputEventCallback(..., ARKUI_UIINPUTEVENT_TYPE_AXIS)`.
+  C++ forwards key code/action, mouse action/button/x/y and axis deltas to
+  `rune_ohos_key_event`, `rune_ohos_mouse_event` and `rune_ohos_axis_event` in
+  `OhosLayerHost`. `KeyTracker` maps OHOS keycodes (digits, letters, F1–F12, arrows,
+  navigation, numpad and left/right modifiers) to physical keys, tracks Shift/Ctrl/
+  Alt/Meta state (with `cmd` mirroring Ctrl for Linux-style desktop shortcuts and
+  CapsLock case handling) and emits modifier updates, releasing held keys when the
+  surface is hidden. Mouse buttons map left/right/middle/back/forward; axis scroll
+  is scaled to wheel ticks. Mapping logic is unit-tested on host and cross-compiled
+  into `librune_app.so`; physical keyboard/mouse on a phone still need on-device
+  checks (mouse requires a USB/Bluetooth mouse accessory).
+- **System clipboard** (`rune-transfer` `clipboard/ohos.rs` + `ohos_host_bridge.cpp`):
+  `rune-transfer` builds its global clipboard slot on OHOS from an `OhosClipboardCbs`
+  C callback table registered through `rune_ohos_clipboard_register_hooks`
+  (weak-linked in `libentry.so`, so custom cdylibs without `rune-transfer` still
+  link). Plain text and HTML writes, text reads, `clear` and `revision` map onto
+  ArkTS `pasteboard.getSystemPasteboard()` synchronous calls on the ArkUI UI
+  thread; non-UI callers marshal through a `uv_async_t` queue with bounded
+  (`2.5 s`) condition-variable waits and shared task lifetimes so a late UI reply
+  never touches freed memory. External changes bump a revision counter via
+  `pasteboard.on('update')` -> `NativeBridge.notifyClipboardChanged`. `OhosLayerHost`
+  owns a `clipboard::Client` and pumps receive/flush around each frame. Desktop
+  Wayland/X11 primary-selection, clipboard watch and X11 backend branches are
+  excluded on OHOS (`target_env = "ohos"`). Note: ArkTS `getDataSync()` carries a
+  compile-time `ohos.permission.READ_PASTEBOARD` warning; the template deliberately
+  does **not** declare that restricted-ACL permission in `module.json5`, so retail
+  paste-permission prompts/gates are subject to the OS's own policy (write, clear
+  and change notifications do not need it).
+- **Haptics** (`ohos_ext::haptics.rs`): `OhosLayerHost` drains the frame's queued
+  `Haptic` events (`HostState::haptics`) and plays them with
+  `OH_Vibrator_PlayVibration` (`libohvibrator.z.so`, `VIBRATOR_USAGE_TOUCH`), mapping
+  semantic kinds to 12–48 ms durations, with `ohos.permission.VIBRATE` declared in
+  the template `module.json5` and return codes logged to hilog (`RuneHaptics`).
+- **Deep links and outgoing URLs** (`ohos_ext::links.rs`, `rune-shell::open_url`,
+  `EntryAbility.ets`): `EntryAbility.onCreate` and `onNewWant` forward `want.uri`
+  via `NativeBridge.deliverOpenUrl` -> `rune_ohos_open_url_incoming`, sanitized by
+  `sanitize_incoming_url` and delivered to `App::on_open_url` through the mobile
+  incoming sink (buffered until listeners attach and the first frame settles, with
+  `incoming::settle()`). Outgoing `Tx::open_url` and clicked links on OHOS route
+  through `target_hooks::ohos::ohos_open_url` -> `rune_ohos_set_open_url_callback`
+  -> C++ main-thread/`uv_async` dispatch -> `HostServices.openUrl` ->
+  `context.openLink(url)` (works from any Rust thread).
+- **File open/save and photo pickers** (`ohos_ext::picker.rs`, `HostServices.ets`):
+  `OhosLayerHost` enables `host.file_dialogs` and drains `take_file_dialog` and
+  `take_photo_picker` after each frame, serializing a JSON request to C++ via
+  `rune_ohos_set_file_dialog_callback` (posted onto the UI loop). `HostServices`
+  drives non-deprecated `picker.DocumentViewPicker` (`select`/`save`) and
+  `photoAccessHelper.PhotoViewPicker` from `@kit.MediaLibraryKit`, then calls
+  `NativeBridge.completeFileDialog` -> `rune_ohos_file_dialog_complete` which maps
+  onto `DialogAnswer` (cancel -> `None`, error/malformed JSON ->
+  `FileDialogError`). Opened documents and photos are copied through file
+  descriptors into `cacheDir/rune_picked/` and returned as sandbox paths; save
+  targets stay open (`fs.File`, bounded to 32 with oldest-FD eviction) and are
+  exposed as `/proc/self/fd/<fd>` so Rust `FileHandle`/`std::fs` writes land directly
+  at the user-selected file. Folder dialogs return `Err(FileDialogError)` (matching
+  Android). MIME filter entries are skipped when building ArkTS `exts` filters.
+- **Local notifications via `rune-notify`**: `rune-notify` gains an OHOS backend
+  (`src/ohos.rs`) selected by `target_env = "ohos"`, and its Linux `rune-dbus`
+  dependency, `linux`/`linux_format` modules, D-Bus permission/interruptions/
+  settings branches are excluded on OHOS (previously `target_os = "linux"` matched
+  OHOS and pulled `rune-dbus` into cross builds). Local notifications use a
+  registered `OhosNotifyCbs` C table (`rune_notify_ohos_register_hooks`, weak in
+  `libentry.so`) over `notificationManager` (`publish` with basic text,
+  `cancel`, `cancelGroup`, `getActiveNotifications`, `isNotificationEnabledSync`,
+  `requestEnableNotification(context)` for permission prompts). String notification
+  ids map deterministically to positive int32 `id`s via FNV-1a; metadata cache is
+  bounded to 256 entries. Each notification carries a `wantAgent` `START_ABILITY`
+  whose `parameters` include a JSON `Click` payload (delivered back to
+  `rune_notify::on_click`, buffered up to 16 clicks before a handler registers)
+  and optional `openUrl` from `Notification.info("url", ...)` routed into
+  `App::on_open_url` on tap. `rune` core itself does not depend on `rune-notify`.
+- **`rune ohos` CLI**: `rune-cli` (`src/ohos/`) adds the `ohos` subcommand wrapping
+  `node scripts/ohos-run.mjs`, forwarding `--app` (or leading positional crate
+  shorthand), `--abi`, all script boolean/value flags and `--script`/`--node`
+  overrides (script auto-located via `RUNE_OHOS_SCRIPT` or walking up from cwd /
+  crate manifest; `node` via `RUNE_NODE` fallback). Non-zero script exit codes are
+  preserved verbatim. See `rune ohos --help` and the CLI section below.
+- **Linux `target_os = "linux"` audit & minimal-feature cross builds**: fixed OHOS
+  leaks into Linux Wayland clipboard flush/receive (`rune-shell`), Linux clipboard
+  backend/revision/watch (`rune-transfer`), Linux `open`/`open_system_with_token`
+  (`rune-shell`), D-Bus notifications (`rune-notify`) and desktop incoming-sink cfgs
+  (`rune-host`). `--no-default-features --features full-runtime` (without
+  `text-edit`) also cross-compiles on OHOS via a small non-`rune-edit` IME fallback
+  state machine while still exporting every strong `rune_ohos_*` symbol; both
+  `full-runtime` and `full-runtime,text-edit` pass `cargo check` for
+  `aarch64-unknown-linux-ohos`, as does the CI `--locked` check command extended
+  with `-p rune-transfer -p rune-notify`.
+
+  *Verification status of the items above:* all are covered by host unit tests
+  (key/modifier mapping, picker JSON & outcome parsing, link callbacks, clipboard
+  C-ABI fake hooks, notification JSON/FNV-id/callback round-trips, `rune ohos`
+  CLI arg forwarding and exit codes) and cross-compile/link into a signed HAP with
+  DevEco (`librune_app.so` exports all new `T` symbols and `libohvibrator.z.so` /
+  `libhilog_ndk.z.so` dependencies; packaged stripped `.so`s and `libentry.so`
+  weak/strong references inspected). **On-device functional runs of these specific
+  new bridges are still pending** because the test phone disconnected from USB
+  after packaging; they are not claimed as device-verified yet.
+
 
 ## Target caveat
 
@@ -200,6 +301,26 @@ node scripts/ohos-run.mjs --app rune-app --release \
 node scripts/ohos-run.mjs --app rune-app --project /path/to/DevEcoProject \
   --run --bundle com.example.runeapp --ability EntryAbility
 ```
+
+### `rune ohos` cargo/CLI wrapper
+
+`cargo run -p rune-cli --bin rune -- ohos ...` (or the installed `rune` binary) is a
+thin wrapper over `node scripts/ohos-run.mjs` that forwards the same options and
+exit codes:
+
+```bash
+rune ohos --help
+
+# Workspace package (cdylib target named after package or --lib-name):
+rune ohos my_app --build-only --sdk /path/to/sdk
+
+# Standalone example workspace with `[lib] name = "rune_app"` (such as RuneCord):
+rune ohos --app rune_ohos_discord   --manifest-path ohos/example/rune_ohos_discord/Cargo.toml   --sdk /path/to/sdk --build-only --dry-run
+```
+
+For a standalone package outside the root Cargo workspace, pass `--manifest-path`
+and the crate/package name in `--app` (`scripts/ohos-run.mjs` uses `cargo metadata`
+at real build time to locate the cdylib target name and target directory).
 
 ### Supported ABIs
 
@@ -509,7 +630,7 @@ Verified outputs from that exact script run (`target/ohos-verified/`):
 `dev` and manual `workflow_dispatch`, path-filtered to Cargo manifests/lockfile,
 `rust-toolchain.toml`, `.cargo/config.toml`, `crates/rune`, `crates/rune-core`,
 `crates/rune-gpu`, `crates/rune-paint`, `crates/rune-vk-ffi`, `crates/rune-host`, `crates/rune-edit`, `crates/rune-text-fonts`, `scripts/ohos-*`,
-`ohos/**` and the workflow file itself.
+`ohos/**`, `crates/rune-transfer/**`, `crates/rune-notify/**` and the workflow file itself.
 
 Jobs use `permissions: contents: read`, concurrency cancellation on PRs, and:
 
@@ -519,7 +640,7 @@ Jobs use `permissions: contents: read`, concurrency cancellation on PRs, and:
 3. CLI smoke tests: `node scripts/ohos-run.mjs --help` and
    `node scripts/ohos-run.mjs --dry-run --app hello` (neither needs an SDK).
 4. Required cross-check:
-   `cargo check -p rune-vk-ffi -p rune-gpu -p rune --target aarch64-unknown-linux-ohos --locked`.
+   `cargo check -p rune-vk-ffi -p rune-gpu -p rune -p rune-transfer -p rune-notify --target aarch64-unknown-linux-ohos --locked`.
 
 Cross-linking device `.so` libraries and packaging HAPs need an OpenHarmony NDK/SDK
 download, so CI keeps the per-PR check lightweight with `cargo check` (which needs
@@ -527,12 +648,43 @@ no linker) plus the script dry-run smoke test.
 
 ## Not implemented yet
 
-- Hardware keyboard / mouse forwarding in C++/ArkTS (`InputMethod_TextEditorProxy`
-  soft keyboard covers IME input; physical keyboard NDK key events not bridged yet).
-- Clipboard, haptics, file pickers, deep links and push/notification bridges.
-- File open/save pickers and a `rune ohos` CLI subcommand
-  wrapping `scripts/ohos-run.mjs`.
-- Accessibility provider, zero-copy video via `OH_NativeBuffer` /
-  `VK_OHOS_external_memory`, and `rune-cpu-boot` native-window presentation.
-- Full audit of remaining desktop-Linux `#[cfg(target_os = "linux")]` branches for
-  `target_env = "ohos"` (checked compilation covers the default-feature set only).
+- **Accessibility provider**: OpenHarmony's native C sysroot ships no accessibility
+  provider headers (no `*accessib*` headers under `native/sysroot/usr/include`), so
+  an XComponent cannot register an NDK accessibility node provider directly.
+  Rune's `rune-a11y` bridges AccessKit, whose supported targets today are
+  macOS, Windows, Linux and Android (no OpenHarmony adapter). HarmonyOS's native
+  accessibility model is `AccessibilityExtensionAbility` (an extension process
+  observing other apps) plus ArkTS component accessibility properties; bridging
+  Rune's virtual node tree into ArkUI accessibility node info requires an ArkTS
+  node tree bridge that has not been built yet.
+- **Zero-copy video via `OH_NativeBuffer` / `VK_OHOS_external_memory`**:
+  `rune-media-surface` and `rune-media-av` currently have zero `target_env = "ohos"`
+  code and no HarmonyOS `AVCodec`/`OH_VideoDecoder` backend producing
+  `OH_NativeBuffer` frames. Importing external memory alone would have no buffer
+  source to import; this needs an OHOS hardware decoder + `NativeBuffer` source
+  implementation first, then `VK_OHOS_external_memory` import and display-path
+  sync verification.
+- **Cloud push (Huawei Push Kit)**: `rune` core's
+  `Tx::register_remote_notifications` / `App::on_remote_notification` /
+  `on_remote_notification_token` are currently wired to Apple APNs (iOS/macOS)
+  only. HarmonyOS Push Kit requires an AppGallery Connect project linked to the
+  app's signing identity (`client_id` / AGC service config), Push Kit service
+  enablement and a server-side push credential to deliver remote messages; those
+  account/server assets cannot be generated locally and are deliberately not
+  faked. **Local notifications are implemented** through `rune-notify` (see above),
+  and notification/deep-link taps use the same `want` delivery pipeline; wiring
+  Push Kit's device token into `App::on_remote_notification_token` remains future
+  work once an AGC project exists.
+- **`rune-cpu-boot` native-window presentation host loop**: `CpuPainter` itself
+  cross-compiles for OHOS, and `OHNativeWindow` software buffer entry points
+  (`OH_NativeWindow_NativeWindowHandleOpt` `SET_BUFFER_GEOMETRY`, `...RequestBuffer`,
+  `...FlushBuffer`, `BufferHandle.virAddr`/`stride`) exist in the NDK. However
+  Android's CPU fallback is a standalone ~830-line window host loop driving
+  `Runtime` outside `LayerHost`, whereas `OhosLayerHost` drives `LayerHost` over a
+  Vulkan surface. Adding an OHOS software window host (buffer stride/pixel-format
+  mapping and frame loop, for GPU-less devices or fallback after surface creation
+  failure) still needs implementation and on-device validation.
+- **Physical mouse and keyboard on-device pass**: code and unit tests are in place
+  and linked into the signed HAP, but still need an on-device run with USB/Bluetooth
+  keyboard and mouse (and touch-screen `keyEvent` injection does not reach XComponent
+  key callbacks unless ArkUI focuses/delivers them to the XComponent).
