@@ -385,16 +385,14 @@ pub(crate) fn filter_desired_instance_extensions(
         vk::EXT_SWAPCHAIN_COLORSPACE_NAME,
         vk::KHR_GET_PHYSICAL_DEVICE_PROPERTIES2_NAME,
     ];
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         desired.push(vk::KHR_WAYLAND_SURFACE_NAME);
         desired.push(vk::KHR_XCB_SURFACE_NAME);
         desired.push(vk::KHR_XLIB_SURFACE_NAME);
     }
-    #[cfg(target_os = "android")]
-    {
-        desired.push(vk::KHR_ANDROID_SURFACE_NAME);
-    }
+    #[cfg(target_os = "android")] desired.push(vk::KHR_ANDROID_SURFACE_NAME);
+    #[cfg(target_env = "ohos")] desired.push(vk::OHOS_SURFACE_NAME);
     if flags.intersects(InstanceFlags::DEBUG | InstanceFlags::VALIDATION) {
         desired.push(vk::EXT_DEBUG_UTILS_NAME);
     }

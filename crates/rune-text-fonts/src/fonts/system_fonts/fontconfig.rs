@@ -240,6 +240,7 @@ pub fn installed_families() -> Vec<super::installed::RawFamily> {
 /// Returns every deduplicated, sorted loadable font file path (`.ttf`, `.otf`, `.ttc`, `.otc`)
 /// from fontconfig's in-process catalog, or `None` when system fonts are disabled,
 /// `libfontconfig` is unavailable, or the catalog contains no loadable font files.
+#[cfg_attr(target_env = "ohos", allow(dead_code))]
 pub(super) fn all_files() -> Option<Vec<PathBuf>> {
     if !super::system_fonts_enabled() {
         return None;
@@ -257,6 +258,7 @@ pub(super) fn all_files() -> Option<Vec<PathBuf>> {
     })
 }
 
+#[cfg_attr(target_env = "ohos", allow(dead_code))]
 fn collect_sorted_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<Vec<PathBuf>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();

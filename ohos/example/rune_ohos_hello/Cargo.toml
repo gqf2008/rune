@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "rune_ohos_hello"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rune = { path = "../../../crates/rune", default-features = true }

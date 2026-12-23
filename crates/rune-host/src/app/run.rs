@@ -300,7 +300,11 @@ impl<S: 'static> App<S> {
         if let Err(err) = self.try_run() {
             eprintln!("rune: iOS host failed to start: {err}");
         }
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
+        #[cfg(target_env = "ohos")]
+        if let Err(err) = self.try_run() {
+            eprintln!("rune: OpenHarmony host failed to start: {err}");
+        }
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(target_env = "ohos")))]
         finish_start(self.run_start(RunScope::Process).map(|_| ()));
     }
 
@@ -327,7 +331,12 @@ impl<S: 'static> App<S> {
         ios_try_run(self)
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
+    #[cfg(target_env = "ohos")]
+    pub fn try_run(self) -> Result<(), String> {
+        ohos_try_run(self)
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(target_env = "ohos")))]
     pub fn try_run(self) -> Result<(), String> {
         self.try_run_report().map(|_| ())
     }
@@ -337,7 +346,7 @@ impl<S: 'static> App<S> {
     /// published one (`None` for windowed runs, `--help`, `--html`, or `--list-*`). Keeps
     /// [`headless_run`](fn@super::headless_run) scoped to the call and restores the previous slot on
     /// return or unwind.
-    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
     pub fn try_run_report(self) -> Result<Option<&'static HeadlessRun>, String> {
         self.try_run().map(|()| None)
     }
@@ -347,12 +356,12 @@ impl<S: 'static> App<S> {
     /// published one (`None` for windowed runs, `--help`, `--html`, or `--list-*`). Keeps
     /// [`headless_run`](fn@super::headless_run) scoped to the call and restores the previous slot on
     /// return or unwind.
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(target_env = "ohos")))]
     pub fn try_run_report(self) -> Result<Option<&'static HeadlessRun>, String> {
         finish_try_start_report(self.run_start(RunScope::Scoped))
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(target_env = "ohos")))]
     fn run_start(mut self, scope: RunScope) -> Result<Option<&'static HeadlessRun>, StartError> {
         let (args, extra) = match self.argv.take() {
             Some(argv) => tooling_hooks::try_parse_from(argv)?,
@@ -484,4 +493,14 @@ fn android_try_run<S: 'static>(mut app: App<S>) -> Result<(), String> {
 #[cfg(target_os = "ios")]
 fn ios_try_run<S: 'static>(app: App<S>) -> Result<(), String> {
     crate::platform::target_hooks::ios_run(crate::platform::target_hooks::ErasedIosApp::from_app(app))
+}
+
+#[cfg(target_env = "ohos")]
+fn ohos_try_run<S: 'static>(mut app: App<S>) -> Result<(), String> {
+    let inspect = app.inspect_socket.take();
+    let key = app.primary_window_key().to_owned();
+    crate::platform::target_hooks::ohos_run_windows(
+        Box::new(move |_| vec![crate::WindowSpec::from_app(key, app).into()]),
+        inspect,
+    )
 }

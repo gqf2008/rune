@@ -784,6 +784,11 @@ pub(crate) use android::create_android_surface;
 #[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))))]
 mod desktop;
 
+#[cfg(target_env = "ohos")]
+mod ohos;
+#[cfg(target_env = "ohos")]
+pub(crate) use ohos::OhosLayerHost;
+
 #[cfg(all(test, target_os = "macos"))]
 #[path = "embed_tests.rs"]
 mod tests;

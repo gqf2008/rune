@@ -294,7 +294,7 @@ fn app_dirs_resolves_for_the_current_platform() {
         assert_eq!(rooted.cache(), PathBuf::from(ABS_ROOT).join("cache").join("com.example.notes"));
     }
 
-    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android"))))]
+    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")), not(target_env = "ohos")))]
     {
         assert_eq!(AppDirs::from_env("com.example.notes", env_map(&[])), None);
         let dirs = AppDirs::from_env("com.example.notes", env_map(&[("HOME", "/h")]))
@@ -327,4 +327,148 @@ fn app_dirs_resolves_for_the_current_platform() {
         assert_eq!(custom.logs(), Path::new("/xdg/state/com.example.notes/logs"));
         assert_eq!(custom.downloads(), Some(Path::new("/xdg/dl")));
     }
+}
+
+#[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), target_env = "ohos"))]
+#[test]
+fn ohos_app_dirs_resolve_from_registered_sandbox_without_xdg() {
+    let _lock = OHOS_DIRS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ohos_app_dirs(None, None, None);
+
+    assert!(AppDirs::from_env("com.example.notes", env_map(&[("HOME", "/root")])).is_none());
+
+    let cfg_base = PathBuf::from(ABS_FILES).join("prefs");
+    let files_base = PathBuf::from(ABS_FILES);
+    let cache_base = PathBuf::from(ABS_CACHE);
+    set_ohos_app_dirs(Some(cfg_base.clone()), Some(files_base.clone()), Some(cache_base.clone()));
+    let dirs = AppDirs::from_env("com.example.notes", env_map(&[("HOME", "/root")]))
+        .expect("registered OHOS sandbox dirs");
+    assert_eq!(dirs.config(), cfg_base.join("com.example.notes"));
+    assert_eq!(dirs.data(), files_base.join("com.example.notes"));
+    assert_eq!(dirs.cache(), cache_base.join("com.example.notes"));
+    assert_eq!(dirs.state(), files_base.join("com.example.notes"));
+    assert_eq!(dirs.logs(), files_base.join("com.example.notes").join("logs"));
+
+    let prefs_env = AppDirs::from_env(
+        "com.example.notes",
+        env_map(&[("RUNE_PREFS_DIR", ABS_OTHER_CACHE), ("HOME", "/root")]),
+    )
+    .expect("RUNE_PREFS_DIR resolves config on OHOS");
+    assert_eq!(prefs_env.config(), PathBuf::from(ABS_OTHER_CACHE).join("com.example.notes"));
+
+    set_ohos_app_dirs(None, None, None);
+}
+
+const ABS_CFG_BASE: &str = if cfg!(windows) {
+    "C:\\sandbox\\prefs"
+} else {
+    "/sandbox/prefs"
+};
+const ABS_DATA_BASE: &str = if cfg!(windows) {
+    "C:\\sandbox\\files"
+} else {
+    "/sandbox/files"
+};
+
+#[test]
+fn set_ohos_app_dirs_validates_and_stores_slots_atomically() {
+    let _lock = OHOS_DIRS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ohos_app_dirs(None, None, None);
+
+    set_ohos_app_dirs(
+        Some(PathBuf::from("relative/config")),
+        Some(PathBuf::from(format!("{ABS_DATA_BASE}\0bad"))),
+        Some(PathBuf::from(ABS_CACHE)),
+    );
+    {
+        let snap = ohos_dirs_snapshot();
+        assert_eq!(snap.config, None);
+        assert_eq!(snap.data, None);
+        assert_eq!(snap.cache, Some(PathBuf::from(ABS_CACHE)));
+    }
+
+    set_ohos_app_dirs(
+        Some(PathBuf::from(ABS_CFG_BASE)),
+        Some(PathBuf::from(ABS_DATA_BASE)),
+        Some(PathBuf::from(ABS_CACHE)),
+    );
+    {
+        let snap = ohos_dirs_snapshot();
+        assert_eq!(snap.config, Some(PathBuf::from(ABS_CFG_BASE)));
+        assert_eq!(snap.data, Some(PathBuf::from(ABS_DATA_BASE)));
+        assert_eq!(snap.cache, Some(PathBuf::from(ABS_CACHE)));
+    }
+
+    set_ohos_app_dirs(None, None, None);
+    let snap = ohos_dirs_snapshot();
+    assert!(snap.config.is_none() && snap.data.is_none() && snap.cache.is_none());
+}
+
+#[test]
+fn ohos_bases_never_uses_xdg_and_honors_prefs_dir_and_fallbacks() {
+    let cfg_base = PathBuf::from(ABS_CFG_BASE);
+    let data_base = PathBuf::from(ABS_DATA_BASE);
+    let cache_base = PathBuf::from(ABS_CACHE);
+
+    assert_eq!(
+        ohos_bases(&OhosDirPaths::default(), None, Some(PathBuf::from("/h"))),
+        None,
+        "unconfigured OHOS returns None even when HOME exists",
+    );
+
+    let paths = OhosDirPaths {
+        config: Some(cfg_base.clone()),
+        data: Some(data_base.clone()),
+        cache: Some(cache_base.clone()),
+    };
+    let bases = ohos_bases(&paths, None, Some(PathBuf::from("/h"))).expect("full bases");
+    let dirs = bases.app("com.example/notes");
+    assert_eq!(dirs.id(), "com.example_notes");
+    assert_eq!(dirs.config(), cfg_base.join("com.example_notes"));
+    assert_eq!(dirs.data(), data_base.join("com.example_notes"));
+    assert_eq!(dirs.cache(), cache_base.join("com.example_notes"));
+    assert_eq!(dirs.state(), data_base.join("com.example_notes"));
+    assert_eq!(dirs.logs(), data_base.join("com.example_notes").join("logs"));
+    assert_eq!(dirs.home(), Some(Path::new("/h")));
+    assert_eq!(dirs.downloads(), None);
+    assert!(!dirs.is_rooted());
+
+    // Only data supplied: config and cache derive from data rather than HOME or XDG.
+    let data_only = OhosDirPaths {
+        data: Some(data_base.clone()),
+        ..OhosDirPaths::default()
+    };
+    let d = ohos_bases(&data_only, None, None).unwrap().app("com.example");
+    assert_eq!(d.config(), data_base.join("com.example"));
+    assert_eq!(d.data(), data_base.join("com.example"));
+    assert_eq!(d.cache(), data_base.join("com.example"));
+
+    // Only config supplied: data and cache fall back to config.
+    let cfg_only = OhosDirPaths {
+        config: Some(cfg_base.clone()),
+        ..OhosDirPaths::default()
+    };
+    let d = ohos_bases(&cfg_only, None, None).unwrap().app("com.example");
+    assert_eq!(d.config(), cfg_base.join("com.example"));
+    assert_eq!(d.data(), cfg_base.join("com.example"));
+    assert_eq!(d.cache(), cfg_base.join("com.example"));
+
+    // RUNE_PREFS_DIR overrides config while data/cache stay on the registered sandbox folders.
+    let prefs_dir = PathBuf::from(ABS_OTHER_CACHE);
+    let with_prefs_env = ohos_bases(&paths, Some(prefs_dir.clone()), None)
+        .unwrap()
+        .app("com.example");
+    assert_eq!(with_prefs_env.config(), prefs_dir.join("com.example"));
+    assert_eq!(with_prefs_env.data(), data_base.join("com.example"));
+
+    // Relative RUNE_PREFS_DIR is ignored. RUNE_PREFS_DIR alone also suffices without registration.
+    let rel_ignored = ohos_bases(&paths, Some(PathBuf::from("rel/prefs")), None)
+        .unwrap()
+        .app("com.example");
+    assert_eq!(rel_ignored.config(), cfg_base.join("com.example"));
+    let only_env = ohos_bases(&OhosDirPaths::default(), Some(prefs_dir.clone()), None)
+        .unwrap()
+        .app("com.example");
+    assert_eq!(only_env.config(), prefs_dir.join("com.example"));
+    assert_eq!(only_env.data(), prefs_dir.join("com.example"));
 }

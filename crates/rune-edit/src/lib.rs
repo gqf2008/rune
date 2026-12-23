@@ -36,6 +36,7 @@ mod keys;
 mod marks;
 mod model;
 mod multi_caret;
+pub mod ohos_ime;
 mod pills;
 mod replace;
 mod rules;

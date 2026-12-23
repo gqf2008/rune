@@ -1,0 +1,85 @@
+name: ohos
+
+# Cross-check core Rune crates for OpenHarmony (aarch64-unknown-linux-ohos) and smoke-test
+# scripts/ohos-run.mjs in --dry-run mode. Cross-linking cdylibs and packaging/signing HAPs
+# requires the proprietary DevEco / OpenHarmony SDK and NDK, which CI does not download.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "crates/rune/**"
+      - "crates/rune-core/**"
+      - "crates/rune-edit/**"
+      - "crates/rune-host/**"
+      - "crates/rune-text-fonts/**"
+      - "crates/rune-gpu/**"
+      - "crates/rune-paint/**"
+      - "crates/rune-render-core/**"
+      - "crates/rune-runtime/**"
+      - "crates/rune-runtime-paint/**"
+      - "crates/rune-vk-ffi/**"
+      - "scripts/ohos-*"
+      - "ohos/**"
+      - ".github/workflows/ohos.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "crates/rune/**"
+      - "crates/rune-core/**"
+      - "crates/rune-edit/**"
+      - "crates/rune-host/**"
+      - "crates/rune-text-fonts/**"
+      - "crates/rune-gpu/**"
+      - "crates/rune-paint/**"
+      - "crates/rune-render-core/**"
+      - "crates/rune-runtime/**"
+      - "crates/rune-runtime-paint/**"
+      - "crates/rune-vk-ffi/**"
+      - "scripts/ohos-*"
+      - "ohos/**"
+      - ".github/workflows/ohos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain (rust-toolchain.toml + OHOS target)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-unknown-linux-ohos
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ohos-aarch64-unknown-linux-ohos
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          cache-on-failure: true
+      - name: Test ohos-run.mjs CLI and dry-run plan
+        run: |
+          node scripts/ohos-run.mjs --help
+          node scripts/ohos-run.mjs --dry-run --app hello
+      - name: Check rune-vk-ffi, rune-gpu and rune for OpenHarmony
+        run: >-
+          cargo check -p rune-vk-ffi -p rune-gpu -p rune
+          --target aarch64-unknown-linux-ohos --locked

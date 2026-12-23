@@ -37,13 +37,16 @@ pub mod direct_write;
 mod dirs;
 pub mod dispatch;
 mod family_names;
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 pub mod fontconfig;
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 pub mod fontconfig_ffi;
 pub mod installed;
 mod keyboard;
 mod loaded_files;
+#[cfg(any(target_env = "ohos", all(test, not(target_arch = "wasm32"))))]
+#[cfg_attr(all(test, not(target_env = "ohos")), allow(dead_code))]
+mod ohos;
 pub mod mmap;
 pub mod script_fallbacks;
 pub mod switch;
@@ -58,8 +61,10 @@ use android as platform;
 use core_text as platform;
 #[cfg(windows)]
 use direct_write as platform;
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 use fontconfig as platform;
+#[cfg(target_env = "ohos")]
+use ohos as platform;
 /// Web: no system fonts to ask.
 #[cfg(target_arch = "wasm32")]
 mod platform {
@@ -121,7 +126,7 @@ pub fn prewarm_system_fonts() {
 pub fn rest_platform() {
     blobs::rest();
     super::optical_scale::rest();
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     fontconfig::rest();
     #[cfg(windows)]
     direct_write::rest();
@@ -158,7 +163,7 @@ pub const SYMBOL_FAMILIES: &[&str] = &["Segoe UI Emoji"];
 // without one of them, a Latin combining mark Inter lacks (U+0335, U+0322) draws as tofu.
 // Current Noto releases name Symbols 2 with a space ("Noto Sans Symbols 2"), while older packages
 // used "Noto Sans Symbols2"; list both so either matches fontique's family lookup.
-#[cfg_attr(any(target_vendor = "apple", windows, target_os = "android"), allow(dead_code))]
+#[cfg_attr(any(target_vendor = "apple", windows, target_os = "android", target_env = "ohos"), allow(dead_code))]
 pub const LINUX_SYMBOL_FAMILIES: &[&str] = &[
     "DejaVu Sans",
     "Noto Sans",
@@ -177,8 +182,10 @@ pub const SYMBOL_FAMILIES: &[&str] = &[
     "Noto Sans Symbols",
     "Noto Color Emoji",
 ];
-#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android", target_env = "ohos")))]
 pub const SYMBOL_FAMILIES: &[&str] = LINUX_SYMBOL_FAMILIES;
+#[cfg(target_env = "ohos")]
+pub const SYMBOL_FAMILIES: &[&str] = &["HarmonyOS Sans", "Noto Sans Mono", "DejaVu Sans Mono"];
 #[cfg(all(any(test, feature = "test-hooks"), not(target_arch = "wasm32")))]
 pub const LINUX_SYMBOL_FONT_FILES: &[&str] = &[
     "dejavusans",
@@ -199,8 +206,10 @@ const SYSTEM_MONO_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas", "Courier Ne
 #[cfg(target_os = "android")]
 const SYSTEM_MONO_FAMILIES: &[&str] = &["Droid Sans Mono", "Roboto Mono", "Noto Sans Mono", "Cutive Mono"];
 // After fontconfig's own answer (`fontconfig_monospace`).
-#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android", target_env = "ohos")))]
 const SYSTEM_MONO_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono"];
+#[cfg(target_env = "ohos")]
+const SYSTEM_MONO_FAMILIES: &[&str] = &["Noto Sans Mono", "DejaVu Sans Mono"];
 
 /// File-name fragments (lowercase) of the CJK fonts desktops ship, most preferred first: what the
 /// tests check for what's installed (the platform's fallback finds the files the app loads).

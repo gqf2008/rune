@@ -168,6 +168,6 @@ impl<T: Send + 'static> WarmSlot<T> {
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<crate::fonts::collection::FontCollection>();
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     assert_send::<super::fontconfig_ffi::FontconfigSystem>();
 };

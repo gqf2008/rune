@@ -560,7 +560,7 @@ impl RuntimeCore {
 
     /// Routes committed soft-keyboard text into the focused secure field as `Key::Text`,
     /// keeping `TextEdit::ime` closed to composition on passwords (matching `web_secure`).
-    #[cfg(any(target_os = "android", any(test, feature = "test-helpers")))]
+    #[cfg(any(target_os = "android", target_env = "ohos", any(test, feature = "test-helpers")))]
     #[doc(hidden)] pub fn commit_secure_text(&mut self, text: String) -> bool {
         if text.is_empty()
             || !self

@@ -1,21 +1,21 @@
-//! Process-wide single-key thread-local storage facade for Android.
+//! Process-wide single-key thread-local storage facade for Android and OpenHarmony.
 //!
-//! Android targets (`*-linux-android*`) compile `std::thread_local!` with emulated TLS, allocating
-//! one Bionic `pthread_key_t` per static against a hard process-wide limit of 128 keys. On Android,
+//! Android and OpenHarmony targets compile `std::thread_local!` with emulated TLS, allocating
+//! one `pthread_key_t` per static against a hard process-wide limit of 128 keys. On both,
 //! [`thread_local!`] multiplexes every migrated static onto a single `pthread_key_t` owned by
 //! [`bank`]. On every other target, it expands straight to `::std::thread_local!` with zero
 //! overhead and re-exports `std::thread::{AccessError, LocalKey}` unchanged.
 
-#[cfg(any(target_os = "android", all(test, unix)))]
+#[cfg(any(target_os = "android", target_env = "ohos", all(test, unix)))]
 pub(crate) mod bank;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 pub use std::thread::{AccessError, LocalKey};
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 pub use bank::{AccessError, LocalKey};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __rune_thread_local {
@@ -24,7 +24,7 @@ macro_rules! __rune_thread_local {
     };
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __rune_thread_local {

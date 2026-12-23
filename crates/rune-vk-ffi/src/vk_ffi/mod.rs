@@ -21,6 +21,7 @@ pub type DeviceSize = u64;
 pub type SampleMask = u32;
 pub type Flags = u32;
 pub type AHardwareBuffer = c_void;
+pub type OHNativeWindow = c_void;
 pub type VkResult<T> = core::result::Result<T, Result>;
 
 pub const TRUE: Bool32 = 1;
@@ -55,6 +56,7 @@ pub const KHR_WAYLAND_SURFACE_NAME: &CStr = c"VK_KHR_wayland_surface";
 pub const KHR_XCB_SURFACE_NAME: &CStr = c"VK_KHR_xcb_surface";
 pub const KHR_XLIB_SURFACE_NAME: &CStr = c"VK_KHR_xlib_surface";
 pub const KHR_ANDROID_SURFACE_NAME: &CStr = c"VK_KHR_android_surface";
+pub const OHOS_SURFACE_NAME: &CStr = c"VK_OHOS_surface";
 pub const KHR_GET_PHYSICAL_DEVICE_PROPERTIES2_NAME: &CStr =
     c"VK_KHR_get_physical_device_properties2";
 pub const EXT_SWAPCHAIN_COLORSPACE_NAME: &CStr = c"VK_EXT_swapchain_colorspace";

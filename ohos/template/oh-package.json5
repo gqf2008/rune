@@ -1,0 +1,9 @@
+{
+  "name": "rune-ohos-template",
+  "version": "1.0.0",
+  "description": "Rune OpenHarmony host application",
+  "author": "",
+  "license": "MIT",
+  "modelVersion": "6.0.0",
+  "dependencies": {}
+}

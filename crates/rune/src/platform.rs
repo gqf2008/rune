@@ -18,6 +18,16 @@ pub(crate) mod gl_links;
 pub mod ios;
 #[cfg(all(test, any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) mod ios;
+#[cfg(target_env = "ohos")]
+pub mod ohos;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "platform/ohos.rs"]
+pub(crate) mod ohos;
+#[cfg(target_env = "ohos")]
+pub mod ohos_ime;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "platform/ohos_ime.rs"]
+pub(crate) mod ohos_ime;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 #[doc(hidden)]

@@ -86,15 +86,27 @@ impl LaunchConfig {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn run<S: 'static>(app: App<S>, args: Args) -> Result<(), String> {
-    let config = LaunchConfig::for_app(&app);
-    let start_prewarm_init = app.prewarm_init_starter();
-    let key = app.primary_window_key().to_owned();
-    run_configured(
-        Box::new(move |_| vec![WindowSpec::from_app(key, app).into()]),
-        args,
-        config,
-        start_prewarm_init,
-    )
+    #[cfg(target_env = "ohos")]
+    {
+        let inspect = args.inspect_socket.map(|p| p.to_string_lossy().into_owned());
+        let key = app.primary_window_key().to_owned();
+        crate::platform::target_hooks::ohos_run_windows(
+            Box::new(move |_| vec![WindowSpec::from_app(key, app).into()]),
+            inspect,
+        )
+    }
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let config = LaunchConfig::for_app(&app);
+        let start_prewarm_init = app.prewarm_init_starter();
+        let key = app.primary_window_key().to_owned();
+        run_configured(
+            Box::new(move |_| vec![WindowSpec::from_app(key, app).into()]),
+            args,
+            config,
+            start_prewarm_init,
+        )
+    }
 }
 
 #[doc(hidden)] pub fn run_windows(factory: Factory, args: Args, options: crate::RunOptions, cpu_first: crate::CpuFirst) -> Result<(), String> {
@@ -109,13 +121,20 @@ pub fn run<S: 'static>(app: App<S>, args: Args) -> Result<(), String> {
         let _ = (factory, args, options, cpu_first);
         Err("native window factories are unsupported on iOS; use App::run or rune::platform::ios".into())
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_env = "ohos")]
+    {
+        let inspect = args.inspect_socket.map(|p| p.to_string_lossy().into_owned());
+        let _ = (options, cpu_first);
+        crate::platform::target_hooks::ohos_run_windows(factory, inspect)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     run_configured(factory, args, LaunchConfig::for_windows(options, cpu_first), None)
 }
 
 /// Without a display (no `WAYLAND_DISPLAY` or `DISPLAY`, a refused X11 connection) the event
 /// loop can't be built.
 #[cfg(any(test, feature = "test-hooks", not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
+#[cfg_attr(target_env = "ohos", allow(dead_code))]
 #[cold]
 #[inline(never)]
 #[doc(hidden)] pub fn event_loop_error(error: winit::error::EventLoopError) -> String {
@@ -171,6 +190,7 @@ fn run_configured(_: Factory, _: Args, _: LaunchConfig, _: Option<Box<dyn FnOnce
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[allow(unsafe_code)]
+#[cfg_attr(target_env = "ohos", allow(dead_code))]
 fn run_configured(
     factory: Factory,
     args: Args,

@@ -8,6 +8,21 @@ use rune_kit::{Button, Kit, Markdown, MarkdownStyle};
 use crate::G;
 use super::SHAPES;
 
+fn mermaid_col(w: f32) -> El {
+    let c = col().w(w);
+    if cfg!(target_env = "ohos") { c.max_w_full() } else { c }
+}
+
+fn build_mermaid(md: Markdown, k: &Kit) -> El {
+    let md = if cfg!(target_env = "ohos") {
+        md.diagram_frame(|card, _| col().w_full().scroll_x().child(card))
+    } else {
+        md
+    };
+    md.build(k)
+}
+
+
 /// Subgraphs, every node shape, a left-to-right chart that fits, a pie chart, and an unsupported
 /// diagram.
 const DIAGRAMS: &str = r#"```mermaid
@@ -48,7 +63,7 @@ kanban
 "#;
 
 pub(crate) fn markdown_diagrams(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
-    col().w(520.0).child(Markdown::new(DIAGRAMS).build(k))
+    mermaid_col(520.0).child(build_mermaid(Markdown::new(DIAGRAMS), k))
 }
 
 /// What the lenient parser reads: an unclosed `[/…` label is a plain rectangle, a line that doesn't
@@ -106,12 +121,12 @@ sequenceDiagram
 
 pub(crate) fn markdown_lenient(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(LENIENT).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(LENIENT).style(style), k))
 }
 
 pub(crate) fn markdown_mermaid_shapes(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(SHAPES).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(SHAPES).style(style), k))
 }
 
 /// Sequence participant types, `create` and `destroy`, numbering from 10; and a state diagram with
@@ -209,7 +224,7 @@ pie showData title Where the time went
 
 pub(crate) fn markdown_mermaid_charts(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(CHARTS).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(CHARTS).style(style), k))
 }
 
 /// A mindmap, a timeline and a user journey.
@@ -262,7 +277,7 @@ journey
 
 pub(crate) fn markdown_mermaid_maps(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(MAPS).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(MAPS).style(style), k))
 }
 
 /// A git graph, a short timeline and a quadrant chart.
@@ -311,7 +326,7 @@ quadrantChart
 
 pub(crate) fn markdown_mermaid_git(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(GIT).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(GIT).style(style), k))
 }
 
 /// An XY chart, a sankey diagram and a block diagram.
@@ -354,7 +369,7 @@ block-beta
 
 pub(crate) fn markdown_mermaid_data(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(DATA).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(DATA).style(style), k))
 }
 
 /// A requirement diagram and a C4 container diagram.
@@ -400,12 +415,12 @@ C4Container
 
 pub(crate) fn markdown_mermaid_systems(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(SYSTEMS).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(SYSTEMS).style(style), k))
 }
 
 pub(crate) fn markdown_mermaid_flows(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(FLOWS).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(FLOWS).style(style), k))
 }
 
 /// A state diagram for hover: pointing at an edge or its label lights both.
@@ -422,7 +437,7 @@ stateDiagram-v2
 
 pub(crate) fn markdown_mermaid_hover(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).child(Markdown::new(HOVER).style(style).build(k))
+    mermaid_col(560.0).child(build_mermaid(Markdown::new(HOVER).style(style), k))
 }
 
 /// A wide build plan: four subgraphs whose ranks interleave, fourteen classDef-tinted nodes, and
@@ -440,12 +455,12 @@ fn plan_markdown() -> String {
 /// The plan in a reply-wide column that fits any diagram whole, as a chat app shows it.
 pub(crate) fn markdown_mermaid_plan(_: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let style = MarkdownStyle::from_kit(k).diagram_max_width(680.0).diagram_min_scale(0.0);
-    col().w(680.0).child(Markdown::new(plan_markdown()).style(style).build(k))
+    mermaid_col(680.0).child(build_mermaid(Markdown::new(plan_markdown()).style(style), k))
 }
 
 /// [`markdown_mermaid_plan`] magnified 3×, as a lightbox shows it to read.
 pub(crate) fn markdown_mermaid_plan_zoomed(g: &G, k: &Kit, o: &mut Vec<El>) -> El {
-    col().w(680.0).origin(0.0, 0.0).scale(3.0).child(markdown_mermaid_plan(g, k, o))
+    mermaid_col(680.0).origin(0.0, 0.0).scale(3.0).child(markdown_mermaid_plan(g, k, o))
 }
 
 /// A 210-node, 209-edge (419-item) flowchart that falls back at the default 400-item cap and
@@ -463,11 +478,11 @@ pub(crate) fn markdown_mermaid_large(s: &G, k: &Kit, _: &mut Vec<El>) -> El {
         style = style.diagram_max_items(1_000);
     }
     let label = if raised { "Cap: 1,000 (click for default 400)" } else { "Cap: 400 default (click for 1,000)" };
-    col().w(680.0).gap(12.0)
+    mermaid_col(680.0).gap(12.0)
         .child(Button::new(label).on_press(move |s: &mut G| {
             s.pick.insert("md-mermaid-cap".into(), if raised { "400" } else { "1000" }.into());
         }).build(k).key("toggle-cap"))
-        .child(Markdown::new(md).style(style).build(k))
+        .child(build_mermaid(Markdown::new(md).style(style), k))
 }
 
 /// A reply streaming in with a flowchart and a sequence diagram: each "Stream more" adds lines up
@@ -500,7 +515,7 @@ sequenceDiagram
 pub(crate) fn markdown_mermaid_streaming(s: &G, k: &Kit, _: &mut Vec<El>) -> El {
     let end: usize = s.picked("md-diagram-stream", "0").parse().unwrap_or(0).min(DIAGRAM_STREAM.len());
     let style = MarkdownStyle::from_kit(k).diagram_max_width(560.0);
-    col().w(560.0).gap(12.0)
+    mermaid_col(560.0).gap(12.0)
         .child(
             Button::new("Stream more")
                 .on_press(move |s: &mut G| {
@@ -509,7 +524,7 @@ pub(crate) fn markdown_mermaid_streaming(s: &G, k: &Kit, _: &mut Vec<El>) -> El 
                 .build(k)
                 .key("stream-more"),
         )
-        .child(Markdown::new(&DIAGRAM_STREAM[..end]).style(style).streaming(end < DIAGRAM_STREAM.len()).build(k))
+        .child(build_mermaid(Markdown::new(&DIAGRAM_STREAM[..end]).style(style).streaming(end < DIAGRAM_STREAM.len()), k))
 }
 
 /// The end of the first line after `from` that draws something, taking any quiet lines before it

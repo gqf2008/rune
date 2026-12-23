@@ -381,6 +381,9 @@ vk_out_struct!(AndroidHardwareBufferFormatPropertiesANDROID, ANDROID_HARDWARE_BU
 vk_in_struct!(AndroidSurfaceCreateInfoKHR, ANDROID_SURFACE_CREATE_INFO_KHR, {
     flags: Flags, window: *mut c_void,
 });
+vk_in_struct!(SurfaceCreateInfoOHOS, SURFACE_CREATE_INFO_OHOS, {
+    flags: Flags, window: *mut c_void,
+});
 vk_in_struct!(SamplerCreateInfo, SAMPLER_CREATE_INFO, {
     flags: Flags, mag_filter: Filter, min_filter: Filter, mipmap_mode: SamplerMipmapMode,
     address_mode_u: SamplerAddressMode, address_mode_v: SamplerAddressMode,

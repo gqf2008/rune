@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Rune OpenHarmony host module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Rune OpenHarmony entry ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "RuneApp"
+    }
+  ]
+}

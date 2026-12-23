@@ -139,7 +139,12 @@ pub(crate) fn compute_swapchain_extent(
     config_height: u32,
     caps: &vk::SurfaceCapabilitiesKHR,
 ) -> Result<Option<vk::Extent2D>, VulkanError> {
-    compute_swapchain_extent_for(config_width, config_height, caps, cfg!(target_os = "android"))
+    compute_swapchain_extent_for(
+        config_width,
+        config_height,
+        caps,
+        cfg!(any(target_os = "android", target_env = "ohos")),
+    )
 }
 
 /// Validates swapchain `view_formats` and returns the deduplicated Vulkan format list (starting
@@ -173,12 +178,12 @@ pub(crate) fn resolve_swapchain_view_formats(
 
 #[inline]
 pub(super) const fn normalize_suboptimal(raw_suboptimal: bool) -> bool {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     {
         let _ = raw_suboptimal;
         false
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     {
         raw_suboptimal
     }

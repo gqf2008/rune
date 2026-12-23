@@ -542,12 +542,17 @@ fn run_job(job: FallbackJob) -> FallbackResult {
             #[cfg(not(target_vendor = "apple"))]
             let query_names = super::dispatch::symbol_query_names(false);
             let entries = blobs::preload_paths(platform::family_files(query_names));
-            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
             let emoji = super::fontconfig::emoji()
                 .map(|(family, files)| Box::new((family, blobs::preload_paths(files))));
             #[cfg(target_os = "android")]
             let emoji = {
                 let files = super::android::emoji_files();
+                (!files.is_empty()).then(|| Box::new((String::new(), blobs::preload_paths(files))))
+            };
+            #[cfg(target_env = "ohos")]
+            let emoji = {
+                let files = platform::emoji_files();
                 (!files.is_empty()).then(|| Box::new((String::new(), blobs::preload_paths(files))))
             };
             FallbackResult::Symbols {

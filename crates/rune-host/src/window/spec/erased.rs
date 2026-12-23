@@ -144,23 +144,18 @@ impl AnyWindowSpec {
     }
 
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
-    #[doc(hidden)] pub fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool {
-        self.0.wants_mobile_prewarm(env_cpu_first)
-    }
+    #[doc(hidden)] pub fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool { self.0.wants_mobile_prewarm(env_cpu_first) }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
-    #[doc(hidden)] pub fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy {
-        self.0.android_render_policy()
-    }
+    #[doc(hidden)] pub fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy { self.0.android_render_policy() }
 
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
-    #[doc(hidden)] pub fn into_android_page(self, subscribe: &mut dyn FnMut(crate::platform::target_hooks::MobileIncomingSinks)) -> crate::platform::target_hooks::ErasedAndroidPage {
-        self.0.into_android_page(subscribe)
-    }
+    #[doc(hidden)] pub fn into_android_page(self, subscribe: &mut dyn FnMut(crate::platform::target_hooks::MobileIncomingSinks)) -> crate::platform::target_hooks::ErasedAndroidPage { self.0.into_android_page(subscribe) }
+
+    #[cfg(any(target_env = "ohos", test, feature = "test-hooks"))]
+    #[doc(hidden)] pub fn into_ohos_spec(self) -> Result<crate::platform::target_hooks::ErasedOhosSpec, String> { self.0.into_ohos_spec() }
 
     #[cfg(target_arch = "wasm32")]
-    #[doc(hidden)] pub fn has_canvas_id(&self) -> bool {
-        self.0.has_canvas_id()
-    }
+    #[doc(hidden)] pub fn has_canvas_id(&self) -> bool { self.0.has_canvas_id() }
 
     #[cfg(target_arch = "wasm32")]
     #[doc(hidden)] pub fn into_web_island(self) -> Result<crate::platform::target_hooks::ErasedWebIsland, String> {
@@ -206,6 +201,8 @@ trait ErasedWindow {
     fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy { Default::default() }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     fn into_android_page(self: Box<Self>, subscribe: &mut dyn FnMut(crate::platform::target_hooks::MobileIncomingSinks)) -> crate::platform::target_hooks::ErasedAndroidPage;
+    #[cfg(any(target_env = "ohos", test, feature = "test-hooks"))]
+    fn into_ohos_spec(self: Box<Self>) -> Result<crate::platform::target_hooks::ErasedOhosSpec, String> { Err("unsupported OHOS window spec".to_owned()) }
     #[cfg(target_arch = "wasm32")]
     fn has_canvas_id(&self) -> bool { false }
     #[cfg(target_arch = "wasm32")]
@@ -365,6 +362,8 @@ impl<S: 'static> ErasedWindow for Erased<S> {
         let Erased { spec, handle, secondary } = *self;
         crate::platform::target_hooks::ErasedAndroidPage::from_spec(spec, handle, secondary, subscribe)
     }
+    #[cfg(any(target_env = "ohos", test, feature = "test-hooks"))]
+    fn into_ohos_spec(self: Box<Self>) -> Result<crate::platform::target_hooks::ErasedOhosSpec, String> { let Erased { spec, .. } = *self; Ok(crate::platform::target_hooks::ErasedOhosSpec::from_spec(spec)) }
     #[cfg(target_arch = "wasm32")]
     fn has_canvas_id(&self) -> bool { self.spec.app.canvas_id.is_some() }
     #[cfg(target_arch = "wasm32")]

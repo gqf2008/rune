@@ -48,7 +48,7 @@ pub use rune_text_types::font_types::to_lowercase_owned;
 /// Returns whether `s.to_lowercase() == raw.to_lowercase()`, where `non_ascii_lower` is
 /// `(!raw.is_ascii()).then(|| raw.to_lowercase())`. Uses a zero-allocation ASCII fast path
 /// whenever both strings are ASCII and preserves exact Unicode case folding otherwise.
-#[cfg(any(target_vendor = "apple", target_os = "android", all(test, not(target_arch = "wasm32"))))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos", all(test, not(target_arch = "wasm32"))))]
 pub fn eq_ignore_case_with_lower(s: &str, raw: &str, non_ascii_lower: Option<&str>) -> bool {
     match non_ascii_lower {
         None if s.is_ascii() => s.eq_ignore_ascii_case(raw),

@@ -106,14 +106,16 @@ impl Drop for DynLib {
 pub struct InstanceExtensions {
     pub khr_surface: bool,
     pub khr_get_physical_device_properties2: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub khr_wayland_surface: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub khr_xcb_surface: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub khr_xlib_surface: bool,
     #[cfg(target_os = "android")]
     pub khr_android_surface: bool,
+    #[cfg(target_env = "ohos")]
+    pub ohos_surface: bool,
 }
 
 impl InstanceExtensions {
@@ -123,14 +125,16 @@ impl InstanceExtensions {
         Self {
             khr_surface: has(KHR_SURFACE_NAME),
             khr_get_physical_device_properties2: has(KHR_GET_PHYSICAL_DEVICE_PROPERTIES2_NAME),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             khr_wayland_surface: has(KHR_WAYLAND_SURFACE_NAME),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             khr_xcb_surface: has(KHR_XCB_SURFACE_NAME),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             khr_xlib_surface: has(KHR_XLIB_SURFACE_NAME),
             #[cfg(target_os = "android")]
             khr_android_surface: has(KHR_ANDROID_SURFACE_NAME),
+            #[cfg(target_env = "ohos")]
+            ohos_surface: has(OHOS_SURFACE_NAME),
         }
     }
 }
@@ -394,21 +398,25 @@ pub struct Instance {
         Option<unsafe extern "system" fn(PhysicalDevice, SurfaceKHR, *mut u32, *mut SurfaceFormatKHR) -> Result>,
     get_surface_present_modes_khr:
         Option<unsafe extern "system" fn(PhysicalDevice, SurfaceKHR, *mut u32, *mut PresentModeKHR) -> Result>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     create_wayland_surface_khr: Option<
         unsafe extern "system" fn(InstanceHandle, *const WaylandSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result,
     >,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     create_xcb_surface_khr: Option<
         unsafe extern "system" fn(InstanceHandle, *const XcbSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result,
     >,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     create_xlib_surface_khr: Option<
         unsafe extern "system" fn(InstanceHandle, *const XlibSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result,
     >,
     #[cfg(target_os = "android")]
     create_android_surface_khr: Option<
         unsafe extern "system" fn(InstanceHandle, *const AndroidSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result,
+    >,
+    #[cfg(target_env = "ohos")]
+    create_surface_ohos: Option<
+        unsafe extern "system" fn(InstanceHandle, *const SurfaceCreateInfoOHOS, *const c_void, *mut SurfaceKHR) -> Result,
     >,
 }
 
@@ -446,14 +454,16 @@ impl Instance {
             get_surface_capabilities_khr: load_inst_opt!(gipa, h, surf, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", unsafe extern "system" fn(PhysicalDevice, SurfaceKHR, *mut SurfaceCapabilitiesKHR) -> Result),
             get_surface_formats_khr: load_inst_opt!(gipa, h, surf, c"vkGetPhysicalDeviceSurfaceFormatsKHR", unsafe extern "system" fn(PhysicalDevice, SurfaceKHR, *mut u32, *mut SurfaceFormatKHR) -> Result),
             get_surface_present_modes_khr: load_inst_opt!(gipa, h, surf, c"vkGetPhysicalDeviceSurfacePresentModesKHR", unsafe extern "system" fn(PhysicalDevice, SurfaceKHR, *mut u32, *mut PresentModeKHR) -> Result),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             create_wayland_surface_khr: load_inst_opt!(gipa, h, surf && exts.khr_wayland_surface, c"vkCreateWaylandSurfaceKHR", unsafe extern "system" fn(InstanceHandle, *const WaylandSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             create_xcb_surface_khr: load_inst_opt!(gipa, h, surf && exts.khr_xcb_surface, c"vkCreateXcbSurfaceKHR", unsafe extern "system" fn(InstanceHandle, *const XcbSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             create_xlib_surface_khr: load_inst_opt!(gipa, h, surf && exts.khr_xlib_surface, c"vkCreateXlibSurfaceKHR", unsafe extern "system" fn(InstanceHandle, *const XlibSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result),
             #[cfg(target_os = "android")]
             create_android_surface_khr: load_inst_opt!(gipa, h, surf && exts.khr_android_surface, c"vkCreateAndroidSurfaceKHR", unsafe extern "system" fn(InstanceHandle, *const AndroidSurfaceCreateInfoKHR, *const c_void, *mut SurfaceKHR) -> Result),
+            #[cfg(target_env = "ohos")]
+            create_surface_ohos: load_inst_opt!(gipa, h, surf && exts.ohos_surface, c"vkCreateSurfaceOHOS", unsafe extern "system" fn(InstanceHandle, *const SurfaceCreateInfoOHOS, *const c_void, *mut SurfaceKHR) -> Result),
         })
     }
 
@@ -613,7 +623,7 @@ impl Instance {
         unsafe { enumerate_vec(|c, p| f(phd, surface, c, p)) }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub unsafe fn create_wayland_surface(&self, info: &WaylandSurfaceCreateInfoKHR) -> VkResult<SurfaceKHR> {
         let Some(f) = self.create_wayland_surface_khr else { return Err(Result::ERROR_EXTENSION_NOT_PRESENT); };
         let mut s = SurfaceKHR::null();
@@ -622,7 +632,7 @@ impl Instance {
         Ok(s)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub unsafe fn create_xcb_surface(&self, info: &XcbSurfaceCreateInfoKHR) -> VkResult<SurfaceKHR> {
         let Some(f) = self.create_xcb_surface_khr else { return Err(Result::ERROR_EXTENSION_NOT_PRESENT); };
         let mut s = SurfaceKHR::null();
@@ -631,7 +641,7 @@ impl Instance {
         Ok(s)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     pub unsafe fn create_xlib_surface(&self, info: &XlibSurfaceCreateInfoKHR) -> VkResult<SurfaceKHR> {
         let Some(f) = self.create_xlib_surface_khr else { return Err(Result::ERROR_EXTENSION_NOT_PRESENT); };
         let mut s = SurfaceKHR::null();
@@ -645,6 +655,15 @@ impl Instance {
         let Some(f) = self.create_android_surface_khr else { return Err(Result::ERROR_EXTENSION_NOT_PRESENT); };
         let mut s = SurfaceKHR::null();
         // SAFETY: caller guarantees live `ANativeWindow*` in `info`.
+        vk_ok(unsafe { f(self.handle, info, ptr::null(), &mut s) })?;
+        Ok(s)
+    }
+
+    #[cfg(target_env = "ohos")]
+    pub unsafe fn create_surface_ohos(&self, info: &SurfaceCreateInfoOHOS) -> VkResult<SurfaceKHR> {
+        let Some(f) = self.create_surface_ohos else { return Err(Result::ERROR_EXTENSION_NOT_PRESENT); };
+        let mut s = SurfaceKHR::null();
+        // SAFETY: caller guarantees live `OHNativeWindow*` in `info`.
         vk_ok(unsafe { f(self.handle, info, ptr::null(), &mut s) })?;
         Ok(s)
     }

@@ -222,7 +222,7 @@ impl RuntimeCore {
     /// Matches `rune-edit`'s `Key::Enter` rule: `false` on single-line fields; `true` on
     /// multi-line secure fields; otherwise the view's `El::return_inserts_newline` override or
     /// the app-owned `TextEdit::return_inserts_newline()` flag.
-    #[cfg(any(target_os = "ios", any(test, feature = "test-helpers")))]
+    #[cfg(any(target_os = "ios", target_env = "ohos", any(test, feature = "test-helpers")))]
     #[doc(hidden)] pub fn focused_editable_return_inserts_newline(&self) -> bool {
         if self.focused_editable_input().is_none() {
             return false;
@@ -236,7 +236,7 @@ impl RuntimeCore {
     }
 
     /// Explicit virtual-keyboard Enter/Return action hint of the currently focused editable field.
-    #[cfg(any(target_os = "ios", any(test, feature = "test-helpers")))]
+    #[cfg(any(target_os = "ios", target_env = "ohos", any(test, feature = "test-helpers")))]
     #[doc(hidden)] pub fn focused_editable_enter_key_hint(&self) -> Option<crate::EnterKeyHint> {
         self.focused_editable_input()?;
         self.focused_input()?.enter_key_hint
@@ -245,7 +245,7 @@ impl RuntimeCore {
     /// Physical-pixel bounding box `[left, top, right, bottom]` of the currently focused editable
     /// text field relative to the window origin, for anchoring Android's virtual autofill popup.
     /// Returns `None` when no editable field is focused or layout has empty/non-finite bounds.
-    #[cfg_attr(not(any(target_os = "android", any(test, feature = "test-helpers"))), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_env = "ohos", any(test, feature = "test-helpers"))), allow(dead_code))]
     #[doc(hidden)] pub fn focused_editable_bounds_px(&self) -> Option<[i32; 4]> {
         let i = self.focused_index()?;
         self.focused_editable_input()?;

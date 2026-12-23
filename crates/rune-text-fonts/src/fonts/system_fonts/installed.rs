@@ -249,7 +249,7 @@ pub fn default_face_in_collection(
 /// Selects the best default (regular upright, normal width, weight closest to 400) face matching
 /// `name` across `paths`, honouring face indices inside `.ttc` collections and loading through the
 /// shared bounded blob cache. Stops immediately on an exact matching regular upright face.
-#[cfg(any(target_vendor = "apple", target_os = "android", all(test, not(target_arch = "wasm32"))))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos", all(test, not(target_arch = "wasm32"))))]
 pub fn select_family_face_from_paths(
     name: &str,
     paths: Vec<std::path::PathBuf>,
@@ -408,7 +408,7 @@ fn resolve_default_face(name: &str) -> Option<FamilyFace> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_default_face_uncached(name: &str) -> Option<FamilyFace> {
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     {
         super::fontconfig::default_face(name)
     }
@@ -416,7 +416,7 @@ fn resolve_default_face_uncached(name: &str) -> Option<FamilyFace> {
     {
         super::direct_write::default_face(name)
     }
-    #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    #[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
     {
         select_family_face_from_paths(name, super::platform::family_files(&[name]))
     }

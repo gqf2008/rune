@@ -681,6 +681,10 @@ pub use platform::android;
 #[doc(hidden)]
 pub use platform::android as __android;
 #[cfg(feature = "full-runtime")]
+#[cfg(target_env = "ohos")]
+#[doc(hidden)]
+pub use platform::ohos as __ohos;
+#[cfg(feature = "full-runtime")]
 #[doc(hidden)]
 pub use platform::web_history as __web_history;
 #[cfg(feature = "full-runtime")]
@@ -1082,6 +1086,31 @@ macro_rules! android_main {
                 let entry: fn() = $entry;
                 // SAFETY: ART passes a valid `JavaVM*` to `JNI_OnLoad` when loading this library.
                 unsafe { $crate::__android::jni_on_load(vm, entry) }
+            }
+        };
+    };
+}
+
+#[cfg(feature = "full-runtime")]
+/// Exports the OpenHarmony `rune_ohos_start` C ABI entry point for a Rune app compiled as a
+/// `cdylib` loaded by an ArkTS/NAPI host.
+///
+/// Pass your app's entry function (typically `main` or a startup function calling
+/// `App::new(spec).run()`). The C++ bridge calls `rune_ohos_start()` once early on the ArkUI UI
+/// thread to register windows with the OpenHarmony host, then drives the `rune_ohos_surface_*`,
+/// `rune_ohos_frame`, touch and IME C ABI functions exported by Rune.
+///
+/// Expands to nothing on non-OHOS targets so the same source compiles on desktop, web and iOS.
+/// Safe to invoke from crates with `#![forbid(unsafe_code)]`.
+#[macro_export]
+macro_rules! rune_ohos_main {
+    ($entry:path) => {
+        #[cfg(target_env = "ohos")]
+        const _: () = {
+            #[unsafe(no_mangle)]
+            pub extern "C" fn rune_ohos_start() -> i32 {
+                let entry: fn() = $entry;
+                $crate::__ohos::start_registered_entry(entry)
             }
         };
     };

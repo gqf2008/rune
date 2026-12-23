@@ -22,7 +22,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 use std::sync::OnceLock;
 
 #[cfg(target_arch = "wasm32")]
@@ -32,7 +32,7 @@ use rune_el::open_url::OpenUrlError;
 
 #[cfg(target_arch = "wasm32")]
 use crate::app::IslandMemory;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 use crate::window::spec::{AnyWindowSpec, Display};
 
 /// UIKit `UIKeyModifierFlags` and USB HID usage constants shared between `platform::ios::keys`,
@@ -57,6 +57,8 @@ pub mod ios_keys {
 #[doc(hidden)] pub mod incoming;
 #[cfg(target_os = "ios")]
 #[doc(hidden)] pub mod ios;
+#[cfg(any(target_env = "ohos", test, feature = "test-hooks"))]
+#[doc(hidden)] pub mod ohos;
 #[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
 #[doc(hidden)] pub mod web;
 
@@ -91,6 +93,8 @@ impl AndroidRenderPolicy {
 #[doc(hidden)] pub use incoming::MobileIncomingSinks;
 #[cfg(target_os = "ios")]
 #[doc(hidden)] pub use ios::{ErasedIosApp, IosAppState, IosRuntimeTarget, PreparedIosApp};
+#[cfg(any(target_env = "ohos", test, feature = "test-hooks"))]
+#[doc(hidden)] pub use ohos::{ErasedOhosSpec, OhosRuntimeTarget};
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)] pub use web::app::{ErasedWebApp, ErasedWebIsland};
@@ -136,7 +140,7 @@ impl Default for WebGpuCanvasProfile {
 
 /// Non-generic target-shell callbacks supplied by `platform::{web, android, ios}` (or a future
 /// `rune-shell` crate).
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[allow(dead_code)]
 #[doc(hidden)] pub struct TargetHostHooks {
     #[cfg(target_arch = "wasm32")]
@@ -223,16 +227,21 @@ impl Default for WebGpuCanvasProfile {
     #[doc(hidden)] pub ios_register_remote_notifications: fn(),
     #[cfg(target_os = "ios")]
     #[doc(hidden)] pub ios_open_url: fn(&str, bool) -> Result<(), OpenUrlError>,
+    #[cfg(target_env = "ohos")]
+    #[doc(hidden)] pub ohos_run_windows: fn(
+        Box<dyn FnOnce(&[Display]) -> Vec<AnyWindowSpec>>,
+        Option<String>,
+    ) -> Result<(), String>,
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 static HOOKS: OnceLock<TargetHostHooks> = OnceLock::new();
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 static BOOTSTRAP: OnceLock<fn()> = OnceLock::new();
 
 /// Registers the lazy target-host hook bootstrap callback. The first registration wins.
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[allow(dead_code)]
 #[doc(hidden)] pub fn register_bootstrap(boot: fn()) {
     BOOTSTRAP.get_or_init(|| boot);
@@ -242,13 +251,13 @@ static BOOTSTRAP: OnceLock<fn()> = OnceLock::new();
 ///
 /// Publish any companion hook tables (such as `rune_render::WebHostServices`) before calling this
 /// function.
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[doc(hidden)] pub fn register(hooks: TargetHostHooks) {
     HOOKS.get_or_init(|| hooks);
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[inline]
 fn get() -> Option<&'static TargetHostHooks> {
@@ -259,7 +268,7 @@ fn get() -> Option<&'static TargetHostHooks> {
 }
 
 /// Ensures the lazy target-host bootstrap and companion target hook tables have run.
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[inline]
 #[doc(hidden)] pub fn ensure_registered() {
     if HOOKS.get().is_none() {
@@ -267,7 +276,7 @@ fn get() -> Option<&'static TargetHostHooks> {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[cold]
 #[inline(never)]
 fn run_bootstrap() {
@@ -282,7 +291,7 @@ fn run_bootstrap() {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos"))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[cold]
 #[inline(never)]
@@ -680,5 +689,18 @@ static IOS_RUN: OnceLock<fn(ErasedIosApp) -> Result<(), String>> = OnceLock::new
     match get() {
         Some(hooks) => (hooks.ios_open_url)(url, redact_logs),
         None => Err(OpenUrlError::Failed("iOS host is not registered".into())),
+    }
+}
+
+#[cfg(target_env = "ohos")]
+#[allow(dead_code)]
+#[inline]
+#[doc(hidden)] pub fn ohos_run_windows(
+    factory: Box<dyn FnOnce(&[Display]) -> Vec<AnyWindowSpec>>,
+    inspect_endpoint: Option<String>,
+) -> Result<(), String> {
+    match get() {
+        Some(hooks) => (hooks.ohos_run_windows)(factory, inspect_endpoint),
+        None => Err("OpenHarmony host is not registered".into()),
     }
 }

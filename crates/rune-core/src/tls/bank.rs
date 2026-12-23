@@ -1,4 +1,4 @@
-//! Single-`pthread_key_t` thread-local bank used on Android (and compiled under Unix unit tests).
+//! Single-`pthread_key_t` thread-local bank used on Android/OpenHarmony (and under Unix unit tests).
 //!
 //! Each [`LocalKey`] lazily claims one dense `u32` slot index (`0` = unassigned, `idx + 1` once
 //! assigned). Each thread lazily allocates one [`BankInner`] stored behind a single POSIX
@@ -380,7 +380,7 @@ unsafe extern "C" fn destroy_bank(raw: *mut c_void) {
     }
 }
 
-/// A thread-local storage key stored in Rune's single-`pthread_key_t` Android bank.
+/// A thread-local storage key stored in Rune's single-`pthread_key_t` Android/OHOS bank.
 pub struct LocalKey<T: 'static> {
     slot: AtomicU32,
     init: fn() -> T,

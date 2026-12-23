@@ -58,7 +58,7 @@
 #[doc(hidden)] pub mod session_lock;
 #[doc(hidden)] pub mod session_lock_machine;
 #[doc(hidden)] pub mod shortcuts_inhibit;
-#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test, feature = "test-hooks"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_env = "ohos", test, feature = "test-hooks"))]
 #[doc(hidden)] pub mod target_hooks;
 #[doc(hidden)] pub mod text_offsets;
 #[doc(hidden)] pub mod text_scale;

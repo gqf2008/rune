@@ -162,6 +162,10 @@ impl RetainedDamagePolicy {
     pub const fn platform_default() -> Self {
         if USE_TBDR_RETAINED_GATE {
             Self::AppleTbdr
+        } else if cfg!(target_env = "ohos") {
+            // OHOS Vulkan swapchains never preserve contents and do not forward incremental
+            // present rects, so partial redraws leave stale/unpainted pixels outside dirty rects.
+            Self::Disabled
         } else if cfg!(target_os = "android") {
             Self::MobileTbdr
         } else {
@@ -172,6 +176,9 @@ impl RetainedDamagePolicy {
     /// Selects the retained-damage policy for `adapter` (or [`Self::platform_default`] when
     /// detached).
     pub fn for_adapter(adapter: Option<&rune_gpu::Adapter>) -> Self {
+        if cfg!(target_env = "ohos") {
+            return Self::Disabled;
+        }
         if USE_TBDR_RETAINED_GATE {
             return Self::AppleTbdr;
         }
@@ -183,6 +190,9 @@ impl RetainedDamagePolicy {
 
     /// Selects the retained-damage policy for `info` on the current build target.
     pub fn for_adapter_info(info: &rune_gpu::AdapterInfo) -> Self {
+        if cfg!(target_env = "ohos") {
+            return Self::Disabled;
+        }
         Self::for_adapter_info_for_target(info, USE_TBDR_RETAINED_GATE, cfg!(target_os = "android"))
     }
 

@@ -1,0 +1,2 @@
+# Rune ArkTS NAPI wrapper (`libentry.so`) is kept by name for native lookups.
+-keep-global-name

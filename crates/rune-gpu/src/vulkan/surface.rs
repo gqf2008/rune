@@ -122,7 +122,8 @@ impl VulkanInstance {
     /// Creates a `VulkanSurface` from `raw-window-handle` display and window handles.
     ///
     /// Supports Wayland (`VK_KHR_wayland_surface`), XCB (`VK_KHR_xcb_surface`), Xlib
-    /// (`VK_KHR_xlib_surface`), and Android (`VK_KHR_android_surface`).
+    /// (`VK_KHR_xlib_surface`), Android (`VK_KHR_android_surface`), and OpenHarmony
+    /// (`VK_OHOS_surface`).
     ///
     /// # Safety
     ///
@@ -140,7 +141,7 @@ impl VulkanInstance {
         }
 
         let raw = match (display, window) {
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             (Some(RawDisplayHandle::Wayland(d)), RawWindowHandle::Wayland(w)) => {
                 if !self.supports_extension(vk::KHR_WAYLAND_SURFACE_NAME) {
                     return Err(CreateSurfaceError::from_message(
@@ -159,7 +160,7 @@ impl VulkanInstance {
                     ))
                 })?
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             (Some(RawDisplayHandle::Xcb(d)), RawWindowHandle::Xcb(w)) => {
                 if !self.supports_extension(vk::KHR_XCB_SURFACE_NAME) {
                     return Err(CreateSurfaceError::from_message(
@@ -183,7 +184,7 @@ impl VulkanInstance {
                     ))
                 })?
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             (Some(RawDisplayHandle::Xlib(d)), RawWindowHandle::Xlib(w)) => {
                 if !self.supports_extension(vk::KHR_XLIB_SURFACE_NAME) {
                     return Err(CreateSurfaceError::from_message(
@@ -225,6 +226,24 @@ impl VulkanInstance {
                     ))
                 })?
             }
+            #[cfg(target_env = "ohos")]
+            (_, RawWindowHandle::OhosNdk(w)) => {
+                if !self.supports_extension(vk::OHOS_SURFACE_NAME) {
+                    return Err(CreateSurfaceError::from_message(
+                        "VK_OHOS_surface is not supported by the Vulkan driver",
+                    ));
+                }
+                let info = vk::SurfaceCreateInfoOHOS {
+                    window: w.native_window.as_ptr(),
+                    ..Default::default()
+                };
+                // SAFETY: caller guarantees `native_window` is a valid live `OHNativeWindow*`.
+                unsafe { self.shared.raw.create_surface_ohos(&info) }.map_err(|e| {
+                    CreateSurfaceError::from_message(format!(
+                        "vkCreateSurfaceOHOS failed: {e:?}"
+                    ))
+                })?
+            }
             _ => {
                 return Err(CreateSurfaceError::from_message(
                     "unsupported or mismatched display/window handle pair for Vulkan surface",
@@ -232,7 +251,7 @@ impl VulkanInstance {
             }
         };
 
-        let is_wayland = cfg!(target_os = "linux")
+        let is_wayland = cfg!(all(target_os = "linux", not(target_env = "ohos")))
             && matches!((display, window), (Some(RawDisplayHandle::Wayland(_)), RawWindowHandle::Wayland(_)));
         Ok(VulkanSurface {
             instance: Arc::clone(&self.shared),

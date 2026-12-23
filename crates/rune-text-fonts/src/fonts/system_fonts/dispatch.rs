@@ -116,9 +116,9 @@ pub fn script_fallback_paths(#[cfg_attr(not(windows), allow(unused_variables))] 
 /// (Linux fontconfig `monospace`) plus deduplicated fallback paths.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown", not(any(test, feature = "test-hooks")))))]
 pub fn collect_system_mono_paths() -> (Option<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     let preferred = super::fontconfig::monospace();
-    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos"))))]
     let preferred: Option<(String, Vec<PathBuf>)> = None;
     let mut paths = Vec::new();
     #[cfg(target_os = "android")]
@@ -143,12 +143,18 @@ fn try_cached_fallback_entries(chars: &[char], locale: Option<&str>, cap: usize)
 #[cfg(target_arch = "wasm32")]
 fn try_cached_fallback_entries(_: &[char], _: Option<&str>, _: usize) -> Option<Vec<PreloadedFont>> { Some(Vec::new()) }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 fn try_cached_fallback_emoji() -> Option<Option<(String, Vec<PreloadedFont>)>> {
     match super::fontconfig::try_cached_emoji()? {
         None => Some(None),
         Some((family, files)) => Some(Some((family, blobs::try_cached_paths(&files)?))),
     }
+}
+#[cfg(target_env = "ohos")]
+fn try_cached_fallback_emoji() -> Option<Option<(String, Vec<PreloadedFont>)>> {
+    let files = platform::try_cached_emoji_files()?;
+    if files.is_empty() { return Some(None); }
+    Some(Some((String::new(), blobs::try_cached_paths(&files)?)))
 }
 #[cfg(target_os = "android")]
 fn try_cached_fallback_emoji() -> Option<Option<(String, Vec<PreloadedFont>)>> {
@@ -159,10 +165,10 @@ fn try_cached_fallback_emoji() -> Option<Option<(String, Vec<PreloadedFont>)>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn try_cached_system_mono() -> Option<(Option<String>, Vec<PreloadedFont>)> {
-    #[cfg_attr(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))), allow(unused_mut))]
+    #[cfg_attr(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos"))), allow(unused_mut))]
     let mut preferred_family = None;
     let mut paths = Vec::new();
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     if let Some((family, files)) = super::fontconfig::try_cached_monospace()? {
         preferred_family = Some(family);
         paths.extend(files);
@@ -299,11 +305,16 @@ impl FontState {
             #[cfg(all(unix, not(target_vendor = "apple")))]
             if self.emoji.is_none() {
                 let emoji = fallback_emoji.unwrap_or_else(|| {
-                    #[cfg(not(target_os = "android"))]
+                    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
                     { super::fontconfig::emoji().map(|(f, fs)| (f, FontSource::Paths(fs))) }
                     #[cfg(target_os = "android")]
                     {
                         let fs = super::android::emoji_files();
+                        (!fs.is_empty()).then(|| (String::new(), FontSource::Paths(fs)))
+                    }
+                    #[cfg(target_env = "ohos")]
+                    {
+                        let fs = platform::emoji_files();
                         (!fs.is_empty()).then(|| (String::new(), FontSource::Paths(fs)))
                     }
                 });

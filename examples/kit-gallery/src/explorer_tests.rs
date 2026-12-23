@@ -94,3 +94,34 @@ fn explorer_filters_and_switches_appearance_and_kit() {
     assert!(rt.state.sidebar_open);
     assert!(rt.find("explorer-sidebar").is_some());
 }
+
+#[test]
+fn explorer_compact_auto_closes_sidebar_on_story_pick() {
+    let mut rt = build_app().headless_runtime((440.0, 674.0), rune::Env::new(true, 1.0));
+    rt.update(|s, _| s.explorer = true);
+    rt.frame(0.0);
+    assert!(rt.state.sidebar_open, "compact explorer starts on the story list");
+    assert!(rt.find("explorer-sidebar").is_some(), "compact sidebar mounts full width");
+
+    rt.update(|s, _| s.search = rune::TextEdit::new("button variants"));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = rt.find("explorer-story-ui-button--variants").expect("filtered button variants row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+
+    assert_eq!(rt.state.story, "ui-button--variants");
+    assert!(!rt.state.sidebar_open, "compact story pick closes the sidebar for full-width preview");
+    assert!(rt.find("explorer-sidebar").is_none());
+    assert!(rt.find("explorer-stage").is_some());
+    assert!(duplicate_paths(&rt).is_empty(), "no duplicate keys in compact single-story view");
+
+    let (tx, ty) = rt.find("explorer-sidebar-toggle").expect("sidebar toggle button");
+    rt.pointer_down(tx, ty);
+    rt.pointer_up(tx, ty);
+    rt.frame(0.0);
+    assert!(rt.state.sidebar_open, "toggle reopens full-width list");
+    assert!(rt.find("explorer-sidebar").is_some());
+}

@@ -28,6 +28,11 @@
 //! the root as well.
 //!
 //! Nothing here touches the disk: the folders are made by whoever writes to them first.
+//!
+//! On OpenHarmony / HarmonyOS NEXT (`target_env = "ohos"`, which also reports `target_os = "linux"`),
+//! desktop XDG and `$HOME/.config` fallbacks are never used. The host registers sandbox folders with
+//! [`set_ohos_app_dirs`] (or passes `RUNE_PREFS_DIR` / `RUNE_DIRS_ROOT`), and when none is configured
+//! [`AppDirs::new`] returns `None` rather than a desktop path.
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -175,6 +180,78 @@ fn android_dirs_snapshot() -> (Option<PathBuf>, Option<PathBuf>) {
     (guard.files.clone(), guard.cache.clone())
 }
 
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(any(target_env = "ohos", test)), allow(dead_code))]
+struct OhosDirPaths {
+    config: Option<PathBuf>,
+    data: Option<PathBuf>,
+    cache: Option<PathBuf>,
+}
+
+static OHOS_DIRS: RwLock<OhosDirPaths> = RwLock::new(OhosDirPaths {
+    config: None,
+    data: None,
+    cache: None,
+});
+
+#[cfg(test)]
+pub(crate) static OHOS_DIRS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Registers the app's sandbox folders from the OpenHarmony `Context` (`preferencesDir` or
+/// `filesDir` for `config`, `filesDir` for `data`, `cacheDir` for `cache`). Each `Some` path is
+/// a base folder (the sanitized app id is placed inside it); pass `None` for an unknown slot.
+/// Non-absolute or NUL-containing `Some` values are ignored. `None` for all three clears the
+/// registration. [`ROOT_ENV`] still takes precedence when set.
+pub fn set_ohos_app_dirs(
+    config: Option<PathBuf>,
+    data: Option<PathBuf>,
+    cache: Option<PathBuf>,
+) {
+    let next = OhosDirPaths {
+        config: config.and_then(validate_android_dir),
+        data: data.and_then(validate_android_dir),
+        cache: cache.and_then(validate_android_dir),
+    };
+    let prev = {
+        let mut guard = OHOS_DIRS.write().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *guard, next)
+    };
+    drop(prev);
+}
+
+#[cfg(any(target_env = "ohos", test))]
+fn ohos_dirs_snapshot() -> OhosDirPaths {
+    OHOS_DIRS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Pure OpenHarmony folder resolution, independent of desktop XDG paths. `prefs_dir` is an
+/// absolute `RUNE_PREFS_DIR` value (overrides `config`). When `config` and `data` are both
+/// missing the folders are unconfigured (`None`); `data` and `cache` otherwise default to
+/// the available config/data base, and state/logs live under data.
+#[cfg(any(target_env = "ohos", test))]
+fn ohos_bases(
+    paths: &OhosDirPaths,
+    prefs_dir: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<Bases> {
+    let prefs_dir = prefs_dir.filter(|p| p.is_absolute());
+    let config = prefs_dir.or_else(|| paths.config.clone());
+    let fallback = config.clone().or_else(|| paths.data.clone())?;
+    let config = config.unwrap_or_else(|| fallback.clone());
+    let data = paths.data.clone().unwrap_or_else(|| fallback.clone());
+    let cache = paths.cache.clone().unwrap_or_else(|| data.clone());
+    Some(Bases {
+        config: Place::at(config),
+        data: Place::at(data.clone()),
+        cache: Place::at(cache),
+        state: Place::at(data.clone()),
+        logs: Place::nested(data, "logs"),
+        downloads: None,
+        home,
+        rooted: false,
+    })
+}
+
 /// An app's folders. Resolve them once at startup with [`AppDirs::new`] (or
 /// [`AppDirs::from_env`] with an injected lookup) and pass the value to the code that writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,7 +354,7 @@ pub(crate) fn config_base(var: &impl Fn(&str) -> Option<OsString>) -> Option<Pat
     let config = config.or_else(|| var("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from));
     #[cfg(target_os = "android")]
     let config = config.or_else(|| android_files_dir().map(|f| f.join("config")));
-    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android"))))]
+    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")), not(target_env = "ohos")))]
     let config = config.or_else(|| xdg_config_home(var));
     config
 }
@@ -286,7 +363,7 @@ pub(crate) fn config_base(var: &impl Fn(&str) -> Option<OsString>) -> Option<Pat
 /// requires.
 #[cfg(any(feature = "json", test))]
 #[cfg_attr(
-    any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android"),
+    any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android", target_env = "ohos"),
     allow(dead_code)
 )]
 pub(crate) fn xdg_config_home(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -428,7 +505,14 @@ impl Bases {
         Bases::android(files, cache, home)
     }
 
-    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android"))))]
+    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), target_env = "ohos"))]
+    fn platform(set: &dyn Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Option<Bases> {
+        let paths = ohos_dirs_snapshot();
+        let prefs_dir = set("RUNE_PREFS_DIR");
+        ohos_bases(&paths, prefs_dir, home)
+    }
+
+    #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")), not(target_env = "ohos")))]
     fn platform(set: &dyn Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Option<Bases> {
         let xdg = |k: &str, fallback: &[&str]| {
             set(k).filter(|p| p.is_absolute()).or_else(|| home.as_ref().map(|h| fallback.iter().fold(h.clone(), |p, part| p.join(part))))

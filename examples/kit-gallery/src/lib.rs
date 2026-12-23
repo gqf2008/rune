@@ -198,7 +198,8 @@ fn init() -> G {
         neutral: rune::extra_args().iter().any(|a| a == "neutral"),
         palette: rune::extra_args().iter().any(|a| a == "palette"),
         reduced: rune::extra_args().iter().any(|a| a == "--reduced-motion"),
-        explorer: cfg!(target_arch = "wasm32") || rune::extra_args().iter().any(|a| a == "--explorer"),
+        explorer: cfg!(any(target_arch = "wasm32", target_env = "ohos"))
+            || rune::extra_args().iter().any(|a| a == "--explorer"),
         appearance: explorer::Appearance::System,
         search: TextEdit::new(""),
         sidebar_open: true,

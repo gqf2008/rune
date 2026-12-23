@@ -1,0 +1,27 @@
+# OpenHarmony build outputs and staged Rust shared libraries
+oh_modules/
+**/oh_modules/
+**/build/
+**/.cxx/
+**/.hvigor/
+.cxx/
+*.hap
+*.app
+*.hsp
+*.har
+
+# Rust cdylibs staged into the template entry/libs/<abi>/ directory
+template/entry/libs/**/*.so
+template/entry/libs/**/*.so.*
+
+# Signing material / IDE / local SDK paths
+local.properties
+.idea/
+*.p12
+*.cer
+*.p7b
+*.profile
+
+# Standalone example Cargo lockfiles and target dirs
+example/*/Cargo.lock
+example/*/target/

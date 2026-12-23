@@ -22,16 +22,21 @@ use super::{EmbedError, LayerHost, LayerHostCore, LayerHostOptions};
 pub(super) enum DesktopPlatform {
     Windows,
     Unix,
+    Ohos,
 }
 
 impl DesktopPlatform {
     #[inline]
     const fn current() -> Self {
-        #[cfg(target_os = "windows")]
+        #[cfg(target_env = "ohos")]
+        {
+            Self::Ohos
+        }
+        #[cfg(all(not(target_env = "ohos"), target_os = "windows"))]
         {
             Self::Windows
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(all(not(target_env = "ohos"), not(target_os = "windows")))]
         {
             Self::Unix
         }
@@ -46,6 +51,7 @@ pub(super) enum DesktopHandleKind {
     Xlib,
     Xcb,
     Wayland,
+    OhosNdk,
 }
 
 fn display_kind(display: RawDisplayHandle) -> &'static str {
@@ -57,6 +63,7 @@ fn display_kind(display: RawDisplayHandle) -> &'static str {
         RawDisplayHandle::AppKit(_) => "AppKit",
         RawDisplayHandle::UiKit(_) => "UiKit",
         RawDisplayHandle::Android(_) => "Android",
+        RawDisplayHandle::Ohos(_) => "Ohos",
         RawDisplayHandle::Web(_) => "Web",
         RawDisplayHandle::Drm(_) => "Drm",
         RawDisplayHandle::Gbm(_) => "Gbm",
@@ -74,6 +81,7 @@ fn window_kind(window: RawWindowHandle) -> &'static str {
         RawWindowHandle::AppKit(_) => "AppKit",
         RawWindowHandle::UiKit(_) => "UiKit",
         RawWindowHandle::AndroidNdk(_) => "AndroidNdk",
+        RawWindowHandle::OhosNdk(_) => "OhosNdk",
         RawWindowHandle::Web(_) | RawWindowHandle::WebCanvas(_) | RawWindowHandle::WebOffscreenCanvas(_) => "Web",
         RawWindowHandle::Drm(_) => "Drm",
         RawWindowHandle::Gbm(_) => "Gbm",
@@ -114,9 +122,19 @@ pub(super) fn validate_handles_for(
         (DesktopPlatform::Unix, RawDisplayHandle::Wayland(_), RawWindowHandle::Wayland(_)) => {
             Ok(DesktopHandleKind::Wayland)
         }
+        #[cfg(target_env = "ohos")]
+        (DesktopPlatform::Ohos, RawDisplayHandle::Ohos(_), RawWindowHandle::OhosNdk(_)) => {
+            Ok(DesktopHandleKind::OhosNdk)
+        }
         (DesktopPlatform::Unix, d, w) => Err(unsupported_handles_err(
             "Unix",
             "matching Xlib, Xcb, or Wayland pair",
+            d,
+            w,
+        )),
+        (DesktopPlatform::Ohos, d, w) => Err(unsupported_handles_err(
+            "OpenHarmony",
+            "(Ohos, OhosNdk)",
             d,
             w,
         )),
@@ -482,6 +500,66 @@ impl<S: 'static> LayerHost<S> {
         // SAFETY: caller upholds `attach_window_handle`'s safety contract.
         unsafe { self.core.attach_window_handle(self.rt.core_mut(), display, window, viewport, scale) }
     }
+
+    /// Attaches a new Rune runtime and Vulkan (or CPU fallback) surface to an OpenHarmony
+    /// `OHNativeWindow *`, typically the one an ArkUI `XComponent` hands to
+    /// `OnSurfaceCreated` (`OH_NativeXComponent_Callback`).
+    ///
+    /// The host owns the native window and the ArkTS/NAPI event bridge: forward touch and key
+    /// events into [`Self::runtime_mut`], call [`Self::resize`] when the XComponent changes
+    /// size, and call [`Self::frame`] from `OH_NativeVSync` each refresh.
+    ///
+    /// # Safety
+    /// `native_window` must be a valid `OHNativeWindow *` that outlives the attached surface
+    /// (call [`Self::detach_surface`] before the XComponent destroys it or before returning from
+    /// `OnSurfaceDestroyed`), and this call must run on the ArkUI UI thread.
+    #[cfg(target_env = "ohos")]
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn from_ohos_native_window(
+        native_window: *mut std::ffi::c_void,
+        spec: &AppSpec<S>,
+        state: S,
+        viewport: (f32, f32),
+        scale: f32,
+        dark: bool,
+        wake: Waker,
+    ) -> Result<Self, String> {
+        let (display, window) = ohos_raw_handles(native_window)?;
+        // SAFETY: caller upholds `from_ohos_native_window`'s safety contract.
+        unsafe { Self::from_window_handle(display, window, spec, state, viewport, scale, dark, wake) }
+    }
+
+    /// Reattaches a fresh OpenHarmony `OHNativeWindow *` after [`Self::detach_surface`],
+    /// keeping the existing runtime and app state.
+    ///
+    /// # Safety
+    /// As [`Self::from_ohos_native_window`].
+    #[cfg(target_env = "ohos")]
+    pub unsafe fn attach_ohos_native_window(
+        &mut self,
+        native_window: *mut std::ffi::c_void,
+        viewport: (f32, f32),
+        scale: f32,
+    ) -> Result<(), String> {
+        let (display, window) = ohos_raw_handles(native_window)?;
+        // SAFETY: caller upholds `attach_ohos_native_window`'s safety contract.
+        unsafe { self.attach_window_handle(display, window, viewport, scale) }
+    }
+}
+
+#[cfg(target_env = "ohos")]
+fn ohos_raw_handles(
+    native_window: *mut std::ffi::c_void,
+) -> Result<(RawDisplayHandle, RawWindowHandle), String> {
+    use raw_window_handle::{
+        OhosDisplayHandle, OhosNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+    };
+    let window = std::ptr::NonNull::new(native_window)
+        .ok_or_else(|| "null OHNativeWindow pointer".to_owned())?;
+    Ok((
+        RawDisplayHandle::Ohos(OhosDisplayHandle::new()),
+        RawWindowHandle::OhosNdk(OhosNdkWindowHandle::new(window)),
+    ))
 }
 
 #[cfg(test)]

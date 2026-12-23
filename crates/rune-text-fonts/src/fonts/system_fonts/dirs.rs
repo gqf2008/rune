@@ -11,9 +11,7 @@ pub fn system_font_files(_: &[&str]) -> Vec<std::path::PathBuf> { Vec::new() }
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub fn system_font_files(fragments: &[&str]) -> Vec<std::path::PathBuf> {
-    static FILES: std::sync::OnceLock<Vec<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
-    let mut files: Vec<_> = FILES
-        .get_or_init(load_font_files)
+    let mut files: Vec<_> = font_file_catalog()
         .iter()
         .filter_map(|(name, path)| Some((fragments.iter().position(|fragment| name.contains(fragment))?, path)))
         .collect();
@@ -24,10 +22,26 @@ pub fn system_font_files(fragments: &[&str]) -> Vec<std::path::PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+static FONT_FILE_CATALOG: std::sync::OnceLock<Vec<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
+
+/// Cached `(normalized file name, path)` catalog shared by `system_font_files` and the OHOS backend.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn font_file_catalog() -> &'static [(String, std::path::PathBuf)] {
+    FONT_FILE_CATALOG.get_or_init(load_font_files)
+}
+
+/// Non-blocking peek at the font file catalog (`None` before it has been built once).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_font_file_catalog() -> Option<&'static [(String, std::path::PathBuf)]> {
+    FONT_FILE_CATALOG.get().map(|v| v.as_slice())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_font_files() -> Vec<(String, std::path::PathBuf)> {
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    // OpenHarmony sandboxes do not ship fontconfig; walk HarmonyOS font directories directly.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     let catalog = super::fontconfig::all_files();
-    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos"))))]
     let catalog = None;
     resolve_font_files(catalog, walk_font_dirs)
 }
@@ -72,6 +86,8 @@ fn walk_font_dirs() -> Vec<(String, std::path::PathBuf)> {
         dirs.push("/System/Library/Fonts".into());
     } else if cfg!(target_os = "android") {
         dirs.extend(["/system/fonts", "/product/fonts", "/system_ext/fonts"].map(Into::into));
+    } else if cfg!(target_env = "ohos") {
+        dirs.extend(ohos_font_dirs().iter().map(Into::into));
     } else if cfg!(windows) {
         let root = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
         dirs.push(root.join("Fonts"));
@@ -112,7 +128,8 @@ fn walk_font_dirs() -> Vec<(String, std::path::PathBuf)> {
         }
     }
     // Fontconfig knows fonts outside these directories, such as NixOS's store paths.
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    // OpenHarmony has no `fc-list` binary in its app sandbox.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
     if let Ok(out) = std::process::Command::new("fc-list").arg("--format=%{file}\n").output() {
         for path in String::from_utf8_lossy(&out.stdout).lines().map(std::path::PathBuf::from) {
             if let Some(name) = font_file_name(&path) && seen.insert(path.clone()) {
@@ -121,6 +138,13 @@ fn walk_font_dirs() -> Vec<(String, std::path::PathBuf)> {
         }
     }
     found
+}
+
+/// System font directories on OpenHarmony / HarmonyOS NEXT. Only directories that exist are
+/// read at runtime (`walk_font_dirs` skips `read_dir` errors).
+#[doc(hidden)]
+pub fn ohos_font_dirs() -> &'static [&'static str] {
+    &["/system/fonts", "/system/etc/font", "/sys_prod/etc/fonts", "/data/local/fonts"]
 }
 
 /// `path`'s file name, lowercase without spaces and dots, when it's a font file Rune loads.
@@ -207,3 +231,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "dirs_ohos_tests.rs"]
+mod ohos_tests;

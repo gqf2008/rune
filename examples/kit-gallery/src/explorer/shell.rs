@@ -28,13 +28,22 @@ pub fn view(s: &G, cx: &mut Cx<G>, k: &'static Kit, dark: bool, overlays: &mut V
 
     let body = stories::render(s, k, overlays);
     let bar = topbar(s, k, compact);
-    let stage = stage_view(s, k, body);
+    let stage = stage_view(s, k, body, compact);
 
     let mut content = row().key("explorer-body").w_full().grow(1.0).min_h(0.0);
-    if s.sidebar_open {
-        content = content.child(sidebar(s, k, compact)).child(v_rule("explorer-sidebar-rule", k));
+    if compact {
+        // Narrow screens: list and preview take turns at full width instead of splitting 440vp.
+        if s.sidebar_open {
+            content = content.child(sidebar(s, k, compact));
+        } else {
+            content = content.child(stage);
+        }
+    } else {
+        if s.sidebar_open {
+            content = content.child(sidebar(s, k, compact)).child(v_rule("explorer-sidebar-rule", k));
+        }
+        content = content.child(stage);
     }
-    content = content.child(stage);
 
     col()
         .key("explorer-root")
@@ -117,8 +126,12 @@ fn topbar(s: &G, k: &'static Kit, compact: bool) -> El {
         .gap(8.0)
         .center_y()
         .flex_wrap()
+        .min_w(0.0)
         .child(appearance)
         .child(kit_picker);
+    if compact {
+        controls = controls.w_full();
+    }
     if !compact {
         controls = controls.child(reduced).child(home);
     }
@@ -188,7 +201,12 @@ fn sidebar(s: &G, k: &'static Kit, compact: bool) -> El {
         .justify_between()
         .fill(if all_active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
         .hover(k.c.hover)
-        .on_press(|s: &mut G| select_story(s, "index"))
+        .on_press(move |s: &mut G| {
+            select_story(s, "index");
+            if compact {
+                s.sidebar_open = false;
+            }
+        })
         .child(
             text("All stories")
                 .font(TextStyle::new(13.0, if all_active { 600.0 } else { 500.0 }).lh(18.0))
@@ -233,7 +251,12 @@ fn sidebar(s: &G, k: &'static Kit, compact: bool) -> El {
                     .center_y()
                     .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
                     .hover(k.c.hover)
-                    .on_press(move |s: &mut G| select_story(s, id))
+                    .on_press(move |s: &mut G| {
+                        select_story(s, id);
+                        if compact {
+                            s.sidebar_open = false;
+                        }
+                    })
                     .child(
                         text(label)
                             .font(TextStyle::new(12.5, if active { 600.0 } else { 400.0 }).lh(18.0))
@@ -271,19 +294,19 @@ fn sidebar(s: &G, k: &'static Kit, compact: bool) -> El {
         .child(list_body)
         .scroll_bar(k);
 
-    col()
+    let side = col()
         .key("explorer-sidebar")
         .role("navigation")
         .label("Component stories")
-        .w(if compact { 220.0 } else { 268.0 })
         .h_full()
         .fill(k.c.layer_01)
         .child(header)
         .child(h_rule("explorer-sidebar-head-rule", k))
-        .child(list_scroll)
+        .child(list_scroll);
+    if compact { side.w_full() } else { side.w(268.0) }
 }
 
-fn stage_view(s: &G, k: &'static Kit, body: El) -> El {
+fn stage_view(s: &G, k: &'static Kit, body: El, compact: bool) -> El {
     if s.story == "index" {
         return col()
             .key("explorer-stage")
@@ -320,30 +343,34 @@ fn stage_view(s: &G, k: &'static Kit, body: El) -> El {
         .build(k)
         .key("explorer-back-all");
 
+    let mut meta = row()
+        .key("explorer-story-meta")
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(format_story_label(s.story))
+                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .color(k.c.text_base)
+                .single_line(),
+        );
+    if compact {
+        meta = meta.min_w(0.0).grow(1.0).w(0.0);
+    } else {
+        meta = meta.child(
+            text(s.story)
+                .font(TextStyle::new(12.0, 400.0).lh(16.0).mono())
+                .color(k.c.text_faint),
+        );
+    }
     let story_header = row()
         .key("explorer-story-header")
         .w_full()
-        .px(24.0)
+        .px(if compact { 12.0 } else { 24.0 })
         .py(10.0)
-        .gap(12.0)
+        .gap(if compact { 8.0 } else { 12.0 })
         .center_y()
         .justify_between()
-        .child(
-            row()
-                .key("explorer-story-meta")
-                .gap(10.0)
-                .center_y()
-                .child(
-                    text(format_story_label(s.story))
-                        .font(TextStyle::new(14.0, 600.0).lh(20.0))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text(s.story)
-                        .font(TextStyle::new(12.0, 400.0).lh(16.0).mono())
-                        .color(k.c.text_faint),
-                ),
-        )
+        .child(meta)
         .child(
             row()
                 .key("explorer-story-nav")
@@ -359,7 +386,11 @@ fn stage_view(s: &G, k: &'static Kit, body: El) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(28.0)
+        .padding(if compact { 16.0 } else { 28.0 });
+    // Single-axis vertical scroll on compact too: `scroll_xy` axis-lock fights touch drags
+    // on wide diagrams and makes vertical scrolling stutter. Wide stories are capped with
+    // `max_w_full` at their root where narrow layouts matter.
+    let canvas_scroll = canvas_scroll
         .scroll(ScrollSpec { stick_bottom: false })
         .child(body)
         .scroll_bar(k);
