@@ -138,6 +138,16 @@ export default class EntryAbility extends UIAbility {
       // avoidArea rect heights are in physical px; store logical px (vp).
       const topVp = Math.ceil(area.topRect.height / density);
       const sysBottomVp = Math.ceil(area.bottomRect.height / density);
+      // In immersive mode the status bar is hidden so TYPE_SYSTEM's topRect can be 0;
+      // TYPE_CUTOUT still reports the camera punch-hole / notch height.
+      let cutoutTopVp = 0;
+      try {
+        const cutoutArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+        cutoutTopVp = Math.ceil(cutoutArea.topRect.height / density);
+      } catch (cutoutErr) {
+        hilog.warn(DOMAIN, TAG, `cutout avoid area unavailable: ${JSON.stringify(cutoutErr)}`);
+      }
+      const resolvedTopVp = Math.max(topVp, cutoutTopVp);
       let navBottomVp = sysBottomVp;
       try {
         const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -147,7 +157,7 @@ export default class EntryAbility extends UIAbility {
       } catch (navErr) {
         hilog.warn(DOMAIN, TAG, `nav avoid area unavailable: ${JSON.stringify(navErr)}`);
       }
-      AppStorage.setOrCreate('statusBarTopVp', topVp);
+      AppStorage.setOrCreate('statusBarTopVp', resolvedTopVp);
       AppStorage.setOrCreate('navBarBottomVp', navBottomVp);
 
       // Software keyboard bottom overlap for Rune caret auto-reveal (`Cx::keyboard_inset`).
