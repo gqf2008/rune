@@ -30,6 +30,8 @@ pub enum SipCommand {
     Hangup,
     SetMuted(bool),
     SetHold(bool),
+    SetDeafened(bool),
+    SetSpeaker(bool),
     SendDtmf(char),
     Shutdown,
 }
@@ -145,6 +147,8 @@ pub(crate) struct CurrentCall {
     pub(crate) media_pair: Option<super::media_pump::RtpSocketPair>,
     pub(crate) muted: bool,
     pub(crate) hold: bool,
+    pub(crate) deafened: bool,
+    pub(crate) speaker_on: bool,
 }
 
 impl CurrentCall {
@@ -163,6 +167,8 @@ impl CurrentCall {
                 remote,
                 muted: self.muted,
                 hold: self.hold,
+                deafened: self.deafened,
+                speaker_on: self.speaker_on,
                 allow_any_source_ip: true,
                 ssrc,
             };

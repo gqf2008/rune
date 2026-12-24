@@ -28,6 +28,8 @@ pub struct MediaConfig {
     pub remote: RemoteMedia,
     pub muted: bool,
     pub hold: bool,
+    pub deafened: bool,
+    pub speaker_on: bool,
     pub allow_any_source_ip: bool,
     pub ssrc: u32,
 }
@@ -36,6 +38,8 @@ pub struct MediaConfig {
 pub enum MediaCmd {
     SetMuted(bool),
     SetHold(bool),
+    SetDeafened(bool),
+    SetSpeakerRoute(bool),
     SendDtmf(char),
     UpdateRemote(RemoteMedia),
     Stop,
@@ -70,6 +74,12 @@ impl MediaSessionHandle {
     pub fn set_hold(&self, hold: bool) {
         let _ = self.cmd_tx.send(MediaCmd::SetHold(hold));
     }
+    pub fn set_deafened(&self, deafened: bool) {
+        let _ = self.cmd_tx.send(MediaCmd::SetDeafened(deafened));
+    }
+    pub fn set_speaker_route(&self, speaker_on: bool) {
+        let _ = self.cmd_tx.send(MediaCmd::SetSpeakerRoute(speaker_on));
+    }
     pub fn send_dtmf(&self, ch: char) {
         let _ = self.cmd_tx.send(MediaCmd::SendDtmf(ch));
     }
@@ -83,18 +93,14 @@ struct AudioDuplex {
     output: Option<AudioOutput>,
 }
 
-fn open_duplex() -> AudioDuplex {
-    let cfg = AudioInputConfig::new(48_000, 1).buffer_duration(Duration::from_millis(320));
-    let input = if cfg!(test) {
-        AudioInputStream::open_synthetic(cfg).ok().map(|(s, _)| s)
-    } else {
-        AudioInputStream::open(cfg).map_err(|e| log_event(&format!("SIP audio mic open failed: {e}"))).ok()
-    };
+fn open_output(speaker_on: bool, deafened: bool) -> Option<AudioOutput> {
     let out_spec = AudioOutputSpec::new(SampleFormat::F32, 48_000, 2)
         .buffer_duration(Duration::from_millis(140))
         .app_name("RuneCord")
-        .stream_name("rune-cord-sip");
-    let output = if cfg!(test) {
+        .stream_name("rune-cord-sip")
+        .earpiece_route(!speaker_on)
+        .muted(deafened);
+    let out = if cfg!(test) {
         AudioOutput::open_silent(out_spec).ok()
     } else {
         match AudioOutput::open(out_spec) {
@@ -108,6 +114,20 @@ fn open_duplex() -> AudioDuplex {
             }
         }
     };
+    if let Some(o) = out.as_ref() {
+        o.set_muted(deafened);
+    }
+    out
+}
+
+fn open_duplex(speaker_on: bool, deafened: bool) -> AudioDuplex {
+    let cfg = AudioInputConfig::new(48_000, 1).buffer_duration(Duration::from_millis(320));
+    let input = if cfg!(test) {
+        AudioInputStream::open_synthetic(cfg).ok().map(|(s, _)| s)
+    } else {
+        AudioInputStream::open(cfg).map_err(|e| log_event(&format!("SIP audio mic open failed: {e}"))).ok()
+    };
+    let output = open_output(speaker_on, deafened);
     AudioDuplex { input, output }
 }
 
@@ -208,7 +228,7 @@ async fn run_media_session(
 ) {
     let _rtcp_guard = &pair._rtcp;
     let sock = pair.rtp;
-    let mut audio = open_duplex();
+    let mut audio = open_duplex(cfg.speaker_on, cfg.deafened);
     let _ = notice_tx.send(MediaNotice::Ready);
     log_event(&format!("SIP symmetric RTP started local={:?} initial_remote={}:{} codec={:?}", sock.local_addr(), cfg.remote.ip, cfg.remote.port, cfg.remote.codec));
 
@@ -226,6 +246,8 @@ async fn run_media_session(
 
     let mut muted = cfg.muted;
     let mut hold = cfg.hold;
+    let mut deafened = cfg.deafened;
+    let mut speaker_on = cfg.speaker_on;
     let mut jitter = JitterBuffer::new();
     let mut downsampler = Downsampler48to8::new();
     let mut upsampler = Upsampler8to48::new();
@@ -288,6 +310,24 @@ async fn run_media_session(
             match cmd_rx.try_recv() {
                 Ok(MediaCmd::SetMuted(m)) => muted = m,
                 Ok(MediaCmd::SetHold(h)) => hold = h,
+                Ok(MediaCmd::SetDeafened(d)) => {
+                    deafened = d;
+                    if let Some(out) = audio.output.as_ref() {
+                        out.set_muted(d);
+                    }
+                    if d {
+                        stereo_48k.clear();
+                        remote_rms = 0.0;
+                    }
+                }
+                Ok(MediaCmd::SetSpeakerRoute(on)) => {
+                    if on != speaker_on {
+                        speaker_on = on;
+                        audio.output = None;
+                        audio.output = open_output(speaker_on, deafened);
+                        log_event(&format!("SIP audio output route switched speaker_on={speaker_on}"));
+                    }
+                }
                 Ok(MediaCmd::UpdateRemote(r)) => {
                     codec = r.codec;
                     if let Some(g) = codec.g711() {
@@ -353,7 +393,12 @@ async fn run_media_session(
         }
 
         // Speaker playout driven by sink free space (hardware clock paced).
-        if !cfg!(test) || audio.output.is_some() {
+        if deafened {
+            while !jitter.is_empty_hint() {
+                let _ = jitter.pop_frame(&[]);
+            }
+            remote_rms = 0.0;
+        } else if !cfg!(test) || audio.output.is_some() {
             if let Some(out) = audio.output.as_ref() {
                 let free = out.free_frames();
                 if codec.is_opus() {
@@ -466,9 +511,9 @@ async fn run_media_session(
                         }
                     }
                     let r = input.rms_level().clamp(0.0, 1.0);
-                    local_rms = if muted { 0.0 } else { local_rms * 0.6 + r * 0.4 };
+                    local_rms = if muted || deafened { 0.0 } else { local_rms * 0.6 + r * 0.4 };
                 }
-                let gated = muted || hold;
+                let gated = muted || hold || deafened;
                 if gated {
                     // Never buffer stale mic audio during mute/hold: drop it so unmute is real-time.
                     enc_8k.clear();

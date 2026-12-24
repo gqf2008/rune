@@ -269,6 +269,29 @@ Android-compatible APK runtime of older HarmonyOS releases.
   labels. Real FreeSWITCH point-to-point calling between two extensions still
   requires a second test extension on the server.
 
+  *Discord voice alignment layer (2026-12-25):* account/server credentials are
+  separated from calling: `Pop::Sip` is a clean dialer (no server/password inputs,
+  so opening SIP never summons the IME or exposes credentials) and `Pop::SipAccount`
+  (`设置 → SIP 电话服务`, or gear button) owns server/port/extension/password plus
+  auto-register (default on, also runs automatically on launch once saved). Discord
+  voice channels bridge straight into FreeSWITCH targets (`voice_channel_sip_target`:
+  `3000` conference by default, `1001` for the pair-programming room) and mount a
+  Discord-style voice stage (`sip/stage.rs`) over the SIP state machine with local
+  speaking ring, conference mix card (explicitly labelled as a single mixed RTP
+  stream without per-participant roster), compact connected-voice bar over chat and
+  a 6-round-button control row (mute, deafen, speaker/earpiece, More, hang up).
+  Header phone icon (`header-call-btn`) starts a P2P SIP call into a full-screen
+  call stage (`正在呼叫…` / `对方振铃…` / `通话中 MM:SS`, friendly peer labels instead
+  of raw `sip:` URIs). Deafen mutes both mic and remote playback without overwriting
+  the manual mute flag; speaker vs earpiece switches OHAudio renderer usage
+  (`AudioOutputSpec::earpiece_route`, `VOICE_COMMUNICATION` vs `MUSIC`, stream
+  recreated on the media worker). Hold and RTP/symmetric-RTP stats live in the
+  collapsible More / 通话诊断 panels. Incoming calls ring with a synthesized local
+  ringtone thread (Condvar-parked when idle, stops on answer/reject/hangup) plus a
+  `rune-notify` local notification (`rune://sip` deep link opens the incoming
+  banner); call end returns to chat and appends a local-only call record bubble
+  (`本地通话记录` with duration `MM:SS` or unanswered/missed text).
+
 ## Target caveat
 
 Rust's OHOS targets report `target_os = "linux"` and `target_env = "ohos"`

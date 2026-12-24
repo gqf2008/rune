@@ -238,47 +238,48 @@ fn voice_room_stage_and_composer_mic_headless_ui() {
     assert!(s.voice.is_some());
     assert!(s.voice_ui.room_view, "joining voice opens stage room view");
 
+    assert!(s.sip.voice_room.is_some(), "Discord voice channel bridges to SIP stage");
     let mut rt = rune::Runtime::new(s, crate::view, (440.0, 744.0), env);
     rt.frame(0.0);
-    for key in ["voice-end-btn", "voice-mic-btn", "voice-deafen-btn", "voice-loopback-btn", "voice-card-me", "voice-back-chat", "voice-stage-drawer"] {
+    for key in ["sip-stage-leave", "sip-stage-mute", "sip-stage-deafen", "sip-stage-speaker", "voice-card-me", "sip-card-remote", "voice-back-chat", "voice-stage-drawer"] {
         assert!(rt.find(key).is_some(), "stage key {key} should be mounted");
     }
 
-    let (x, y) = rt.find("voice-mic-btn").unwrap();
+    let (x, y) = rt.find("sip-stage-mute").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
-    assert!(rt.state.mic_muted, "tapping mic control mutes microphone");
+    assert!(rt.state.sip.muted, "tapping mute control mutes SIP microphone");
 
-    // Mute toggle from bottom user panel also stays in sync when returning to chat.
+    // Returning to text chat keeps SIP voice connected and shows compact bar + disconnect.
     let (x, y) = rt.find("voice-back-chat").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.1);
     assert_eq!(rt.state.voice_ui.room_view, false);
     assert!(rt.state.voice.is_some(), "returning to chat keeps voice call connected");
-    assert!(rt.find("composer-mic").is_some());
-    assert!(rt.find("disconnect-voice").is_some(), "connected voice panel visible while in text chat");
+    assert!(rt.find("compact-voice-bar").is_some());
+    assert!(rt.find("disconnect-voice").is_some(), "connected voice bar visible while in text chat");
 
-    // Composer mic button enters recording UI and cancel exits cleanly.
-    let (x, y) = rt.find("composer-mic").unwrap();
+    // Leave voice via compact bar disconnect, then composer mic recording is available again.
+    let (x, y) = rt.find("disconnect-voice").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.2);
+    assert_eq!(rt.state.voice, None);
+    assert_eq!(rt.state.sip.voice_room, None);
+
+    let (x, y) = rt.find("composer-mic").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.3);
     assert!(rt.state.voice_ui.is_recording());
     assert!(rt.find("voice-rec-send").is_some() && rt.find("voice-rec-cancel").is_some());
     let (x, y) = rt.find("voice-rec-cancel").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    rt.frame(0.3);
-    assert!(!rt.state.voice_ui.is_recording());
-
-    // Leave voice via panel disconnect button.
-    let (x, y) = rt.find("disconnect-voice").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
     rt.frame(0.4);
-    assert_eq!(rt.state.voice, None);
+    assert!(!rt.state.voice_ui.is_recording());
 }
 
 #[test]

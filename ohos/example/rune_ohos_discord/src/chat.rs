@@ -75,6 +75,9 @@ pub(crate) fn format_body(raw: &str, p: Palette) -> (String, Vec<Span>) {
 }
 
 pub fn channel_column(s: &State, cx: &mut Cx<State>, p: Palette, narrow: bool, kb: f32) -> El {
+    if s.sip.p2p_stage && s.sip.call.is_busy() {
+        return crate::sip::stage::p2p_stage_view(s, p, narrow, kb);
+    }
     if s.voice.is_some() && s.voice_ui.room_view {
         return crate::voice::ui::stage_view(s, cx, p, narrow, kb);
     }
@@ -177,7 +180,14 @@ fn channel_header(s: &State, p: Palette, narrow: bool) -> El {
         hdr = hdr.child(rune::spacer());
     }
 
-    hdr = hdr.child(icon_btn(if s.notifs_muted { &icons::BELL_OFF } else { &icons::BELL }, 19.0, p.text_muted, p.bg_hover).on_press(|s: &mut State, _tx: &mut rune::Tx| s.notifs_muted = !s.notifs_muted));
+    hdr = hdr.child(icon_btn(&icons::PHONE, 19.0, p.text_muted, p.bg_hover).key("header-call-btn")
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            let target = crate::sip::p2p_target_for_channel(&s.cur_channel().id);
+            s.sip_start_p2p_call(target, tx);
+        }));
+    if !narrow {
+        hdr = hdr.child(icon_btn(if s.notifs_muted { &icons::BELL_OFF } else { &icons::BELL }, 19.0, p.text_muted, p.bg_hover).on_press(|s: &mut State, _tx: &mut rune::Tx| s.notifs_muted = !s.notifs_muted));
+    }
 
     let mut pin_wrap = el().size(32.0, 32.0).center().hover_fill(p.bg_hover).radius(5.0)
         .child(icon_tint(&icons::PIN_PUSH, 18.0, if s.pop == Pop::Pinned { p.text } else { p.text_muted }))
@@ -290,7 +300,23 @@ fn message_body_col(s: &State, p: Palette, m: &Message, narrow: bool) -> El {
     }
     c = c.child(header);
 
-    if !m.body.is_empty() {
+    if m.body.starts_with("📞 本地通话记录") {
+        let detail = m.body.trim_start_matches("📞 本地通话记录 · ");
+        c = c.child(
+            row().w_full().max_w(if narrow { 320.0 } else { 360.0 }).mt(2.0).px(12.0).py(10.0).gap(10.0).center_y()
+                .radius(8.0).fill(p.bg_embed).border(1.0, p.divider)
+                .key(format!("call-record-bubble-{}", m.id))
+                .child(
+                    el().size(34.0, 34.0).radius(17.0).fill(mix_alpha(35, 165, 89, 0.18)).center()
+                        .child(icon_tint(&icons::PHONE, 18.0, p.green)),
+                )
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(text(detail.to_string()).font(TextStyle::new(13.5, 600.0)).color(p.text).wrap())
+                        .child(text("本地通话记录（不上传 Discord）").font(TextStyle::new(10.5, 400.0)).color(p.text_dim)),
+                ),
+        );
+    } else if !m.body.is_empty() {
         let (clean, spans) = format_body(&m.body, p);
         c = c.child(
             rich(clean, spans)

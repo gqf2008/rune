@@ -7,7 +7,9 @@ pub mod engine;
 pub mod g711;
 pub mod machine;
 pub mod media_pump;
+pub mod ringtone;
 pub mod sdp_rtp;
+pub mod stage;
 pub mod ui;
 mod call_flow;
 
@@ -49,6 +51,13 @@ pub struct SipUi {
     pub call: SipCallState,
     pub muted: bool,
     pub hold: bool,
+    pub deafened: bool,
+    pub speaker_on: bool,
+    pub voice_room: Option<(usize, usize)>,
+    pub p2p_stage: bool,
+    pub diag_open: bool,
+    pub hold_menu_open: bool,
+    pub ringing_active: bool,
     pub stats: MediaStatsSnapshot,
     pub last_dtmf: Option<char>,
     pub call_started_at: Option<f64>,
@@ -80,6 +89,13 @@ impl Default for SipUi {
             call: SipCallState::Idle,
             muted: false,
             hold: false,
+            deafened: false,
+            speaker_on: true,
+            voice_room: None,
+            p2p_stage: false,
+            diag_open: false,
+            hold_menu_open: false,
+            ringing_active: false,
             stats: MediaStatsSnapshot {
                 local_rms: 0.0,
                 remote_rms: 0.0,
@@ -213,22 +229,33 @@ impl State {
     }
 
     pub fn sip_dial_target(&mut self, target: String, tx: &mut Tx) {
+        self.start_sip_call(target, tx);
+        self.sip.p2p_stage = false;
+        self.sip.voice_room = None;
+        if self.pop != Pop::SipAccount {
+            self.pop = Pop::Sip;
+        }
+    }
+
+    fn start_sip_call(&mut self, target: String, tx: &mut Tx) {
         let target = target.trim().to_string();
         if target.is_empty() {
             self.show_toast("请输入分机号或会议室号", tx);
             return;
         }
         let cfg = self.sip.cfg_from_edits();
-        if !cfg.is_configured() {
-            self.show_toast("请先填写 FreeSWITCH 服务器地址", tx);
-            self.pop = Pop::Sip;
+        if !cfg.is_configured() && !cfg!(test) {
+            self.show_toast("请先在设置里配置 SIP 电话服务", tx);
+            self.pop = Pop::SipAccount;
             return;
         }
-        save_config_async(cfg.clone());
-        self.sip.cfg = cfg.clone();
-        if let Err(e) = self.sip.ensure_engine(&cfg) {
-            self.show_toast(&e, tx);
-            return;
+        if !cfg!(test) {
+            save_config_async(cfg.clone());
+            self.sip.cfg = cfg.clone();
+            if let Err(e) = self.sip.ensure_engine(&cfg) {
+                self.show_toast(&e, tx);
+                return;
+            }
         }
         let prev = self.sip.call.clone();
         let effs = step_call_ui(&mut self.sip.call, CallUiEvent::Dial { target: target.clone() });
@@ -236,17 +263,94 @@ impl State {
             run_ui_effects(self, effs);
             self.sip.muted = false;
             self.sip.hold = false;
+            self.sip.deafened = false;
             self.sip.call_started_at = None;
             self.sip.call_elapsed_secs = 0;
+            self.sip.hold_menu_open = false;
         }
-        self.pop = Pop::Sip;
+    }
+
+    /// Joins a Discord voice channel by bridging it to a FreeSWITCH conference/extension target.
+    pub fn sip_join_voice_channel(&mut self, ci: usize, tx: &mut Tx) {
+        if ci >= self.cur_server().channels.len() {
+            return;
+        }
+        let room = (self.server, ci);
+        if self.sip.voice_room == Some(room) && self.sip.call.is_busy() {
+            self.voice = Some(room);
+            self.voice_ui.room_view = true;
+            self.pop = Pop::None;
+            return;
+        }
+        if matches!(self.voice_ui.call, crate::voice::machine::CallState::InRoom { .. } | crate::voice::machine::CallState::MicTest { .. }) {
+            self.leave_voice(tx);
+        }
+        let cid = self.cur_server().channels[ci].id.clone();
+        let target = voice_channel_sip_target(&cid);
+        self.start_sip_call(target, tx);
+        if !self.sip.call.is_busy() {
+            // Unconfigured or failed to start: start_sip_call already opened SipAccount settings.
+            return;
+        }
+        self.sip.voice_room = Some(room);
+        self.sip.p2p_stage = false;
+        self.sip.call_elapsed_secs = 0;
+        self.voice = Some(room);
+        self.voice_ui.room_view = true;
+        self.mic_muted = self.sip.muted;
+        self.pop = Pop::None;
+        self.drawer = crate::Drawer::None;
+    }
+
+    /// Starts a P2P SIP voice call and opens the Discord-style full-screen call stage.
+    pub fn sip_start_p2p_call(&mut self, target: String, tx: &mut Tx) {
+        self.start_sip_call(target, tx);
+        self.sip.voice_room = None;
+        self.sip.p2p_stage = self.sip.call.is_busy();
+        if self.pop != Pop::SipAccount {
+            self.pop = Pop::None;
+        }
+        self.voice_ui.room_view = false;
+    }
+
+    pub fn sip_leave_stage(&mut self, tx: &mut Tx) {
+        self.sip_hangup_call(tx);
+        self.sip.voice_room = None;
+        self.sip.p2p_stage = false;
+        self.voice = None;
+        self.voice_ui.room_view = false;
+    }
+
+    pub fn sip_toggle_deafen(&mut self, _tx: &mut Tx) {
+        // Deafen gates both remote playback and mic capture inside media_pump without
+        // overwriting the user's manual mute flag, so un-deafening restores mic state.
+        self.sip.deafened = !self.sip.deafened;
+        self.deafened = self.sip.deafened;
+        if self.sip.deafened {
+            self.mic_muted = true;
+        } else {
+            self.mic_muted = self.sip.muted;
+        }
+        if let Some(h) = self.sip.handle.as_ref() {
+            h.send(SipCommand::SetDeafened(self.sip.deafened));
+        }
+    }
+
+    pub fn sip_toggle_speaker(&mut self, _tx: &mut Tx) {
+        self.sip.speaker_on = !self.sip.speaker_on;
+        if let Some(h) = self.sip.handle.as_ref() {
+            h.send(SipCommand::SetSpeaker(self.sip.speaker_on));
+        }
     }
 
     pub fn sip_answer_call(&mut self, _tx: &mut Tx) {
         let peer = self.sip.call.peer_label();
         let effs = step_call_ui(&mut self.sip.call, CallUiEvent::AnswerRequested { peer });
         run_ui_effects(self, effs);
-        self.pop = Pop::Sip;
+        self.sip.voice_room = None;
+        self.sip.p2p_stage = self.sip.call.is_busy();
+        self.pop = Pop::None;
+        self.voice_ui.room_view = false;
     }
 
     pub fn sip_reject_call(&mut self, tx: &mut Tx) {
@@ -258,6 +362,9 @@ impl State {
     pub fn sip_hangup_call(&mut self, _tx: &mut Tx) {
         let effs = step_call_ui(&mut self.sip.call, CallUiEvent::HangupRequested);
         run_ui_effects(self, effs);
+        if self.sip.handle.is_none() {
+            self.sip.call = SipCallState::Idle;
+        }
     }
 
     pub fn sip_toggle_mute(&mut self, _tx: &mut Tx) {
@@ -298,6 +405,45 @@ impl State {
     pub fn sip_clear_target(&mut self) {
         self.sip.target_edit.replace_text("");
     }
+}
+
+/// Maps a Discord voice channel to a FreeSWITCH target (conference `3000` by default,
+/// P2P extension `1001` for the `vc-pair` room so both routing modes are demonstrated).
+pub fn voice_channel_sip_target(channel_id: &str) -> String {
+    if channel_id == "vc-pair" {
+        "1001".to_string()
+    } else {
+        "3000".to_string()
+    }
+}
+
+/// Friendly contact/extension label without raw `sip:...@host:port` strings.
+pub fn p2p_target_for_channel(_channel_id: &str) -> String {
+    "1001".to_string()
+}
+
+pub fn friendly_peer_label(raw: &str) -> String {
+    let s = raw.trim();
+    let user_part = if let Some(idx) = s.find("sip:") {
+        let rest = &s[idx + 4..];
+        let end = rest.find(['@', ';', '>', ' ', ')']).unwrap_or(rest.len());
+        rest[..end].trim()
+    } else if let Some((head, _)) = s.split_once(" (") {
+        head.trim()
+    } else {
+        s.trim_matches(|c| c == '<' || c == '>' || c == '"')
+    };
+    match user_part {
+        "9196" => "回声测试".to_string(),
+        "3000" => "电话会议室".to_string(),
+        "1001" => "分机 1001".to_string(),
+        "" => "SIP 联系人".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn fmt_mm_ss(secs: u64) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
 fn meter_pct(rms: f32) -> u8 {
@@ -366,11 +512,15 @@ pub fn poll_sip(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             SipEvent::Incoming { from_uri, from_display } => {
                 let prev = s.sip.call.clone();
+                let caller = friendly_peer_label(if from_display.trim().is_empty() { &from_uri } else { &from_display });
                 let effs = step_call_ui(&mut s.sip.call, CallUiEvent::Incoming { from_uri, from_display });
                 if s.sip.call != prev {
                     s.sip.call_started_at = None;
                     s.sip.call_elapsed_secs = 0;
+                    s.sip.voice_room = None;
+                    s.sip.p2p_stage = false;
                     run_ui_effects(s, effs);
+                    post_incoming_notification(&caller);
                     changed = true;
                 } else {
                     // Busy: engine already replies 486 Busy Here for extra INVITEs.
@@ -404,12 +554,33 @@ pub fn poll_sip(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             SipEvent::CallEnded { reason } => {
-                s.sip.call_started_at = None;
+                let was_answered = s.sip.call_started_at.is_some();
+                let dur = s.sip.call_elapsed_secs;
                 let prev = s.sip.call.clone();
-                let effs = step_call_ui(&mut s.sip.call, CallUiEvent::Ended { reason, now });
+                let peer_friendly = friendly_peer_label(&prev.peer_label());
+                let outgoing = matches!(prev, SipCallState::Dialing { .. } | SipCallState::RingingOut { .. } | SipCallState::Active { outgoing: true, .. });
+                let voice_room = s.sip.voice_room;
+                let effs = step_call_ui(&mut s.sip.call, CallUiEvent::Ended { reason: reason.clone(), now });
                 run_ui_effects(s, effs);
+                s.sip.call_started_at = None;
                 s.sip.muted = false;
                 s.sip.hold = false;
+                s.sip.deafened = false;
+                s.sip.speaker_on = true;
+                s.sip.voice_room = None;
+                s.sip.p2p_stage = false;
+                s.sip.hold_menu_open = false;
+                s.mic_muted = false;
+                s.deafened = false;
+                if voice_room.is_some() {
+                    s.voice = None;
+                    s.voice_ui.room_view = false;
+                }
+                let _ = voice_room;
+                push_local_call_record(s, was_answered, dur, &peer_friendly, outgoing, &reason);
+                if s.pop == Pop::Sip {
+                    s.pop = Pop::None;
+                }
                 if s.sip.call != prev { changed = true; }
             }
             SipEvent::Stats(st) => {
@@ -425,8 +596,8 @@ pub fn poll_sip(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     // 3. Meters & active call timer quantization (only report visible changes).
     let active_meter = s.sip.call.is_active_audio();
-    let mp_local = if s.sip.muted || s.sip.hold || !active_meter { 0 } else { meter_pct(s.sip.stats.local_rms) };
-    let mp_remote = if !active_meter { 0 } else { meter_pct(s.sip.stats.remote_rms) };
+    let mp_local = if s.sip.muted || s.sip.hold || s.sip.deafened || !active_meter { 0 } else { meter_pct(s.sip.stats.local_rms) };
+    let mp_remote = if s.sip.deafened || !active_meter { 0 } else { meter_pct(s.sip.stats.remote_rms) };
     if s.sip.meter_local_pct != mp_local || s.sip.meter_remote_pct != mp_remote {
         s.sip.meter_local_pct = mp_local;
         s.sip.meter_remote_pct = mp_remote;
@@ -442,6 +613,13 @@ pub fn poll_sip(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    let should_ring = matches!(s.sip.call, SipCallState::IncomingRinging { .. });
+    if should_ring != s.sip.ringing_active {
+        s.sip.ringing_active = should_ring;
+        ringtone::set_ringing(should_ring);
+        changed = true;
+    }
+
     if let SipCallState::Failed { at, .. } = s.sip.call {
         if now - at >= 5.0 {
             let effs = step_call_ui(&mut s.sip.call, CallUiEvent::DismissBanner);
@@ -450,9 +628,71 @@ pub fn poll_sip(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if s.sip.call.is_busy() {
+        let want_m = s.sip.muted || s.sip.deafened;
+        if s.mic_muted != want_m {
+            s.mic_muted = want_m;
+            changed = true;
+        }
+    }
+
     // Poll worker channel while SIP stack alive; host never parks indefinitely on an active stack.
     if s.sip.handle.is_some() {
-        tx.wake_at(now + 0.25);
+        tx.wake_at(now + if s.sip.call.is_active_audio() { 0.1 } else { 0.25 });
     }
     changed
+}
+
+fn post_incoming_notification(caller_label: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let body = format!("{caller_label} 邀请你语音通话（点击打开接听）");
+    let _ = std::thread::Builder::new()
+        .name("runcord-sip-notify".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            rune_notify::post(
+                &rune_notify::Notification::new("rune-cord-sip-call", "📞 SIP 来电")
+                    .body(body)
+                    .group("sip-call")
+                    .sound(false)
+                    .info("url", "rune://sip"),
+            );
+        });
+}
+
+fn push_local_call_record(
+    s: &mut State,
+    answered: bool,
+    dur: u64,
+    peer: &str,
+    outgoing: bool,
+    reason: &str,
+) {
+    let (srv_idx, ci) = (s.server, s.active_channel_idx());
+    if srv_idx >= s.servers.len() || ci >= s.servers[srv_idx].channels.len() {
+        return;
+    }
+    let body = if answered {
+        format!("📞 本地通话记录 · {} · 通话时长 {}", peer, fmt_mm_ss(dur))
+    } else if reason == "已拒接来电" {
+        format!("📞 本地通话记录 · 已拒接 {} 的来电", peer)
+    } else if outgoing {
+        format!("📞 本地通话记录 · 呼叫 {} 未接通（{}）", peer, reason)
+    } else {
+        format!("📞 本地通话记录 · 未接听 {} 的来电（{}）", peer, reason)
+    };
+    let next_id = s.next_message_id_for_local();
+    s.servers[srv_idx].channels[ci].msgs.push(crate::Message {
+        id: next_id,
+        author: crate::ME,
+        time: "刚刚".to_string(),
+        body,
+        reply_to: None,
+        attachment: None,
+        reactions: Vec::new(),
+        highlight: false,
+        pinned: false,
+    });
 }

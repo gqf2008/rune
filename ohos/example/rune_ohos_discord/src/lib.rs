@@ -59,6 +59,7 @@ pub enum Pop {
     Profile(usize),
     Settings,
     Sip,
+    SipAccount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +284,11 @@ impl State {
 
     pub fn toggle_pop(&mut self, pop: Pop) {
         self.pop = if self.pop == pop { Pop::None } else { pop };
+    }
+
+    pub(crate) fn next_message_id_for_local(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
     }
 
     pub fn send_message(&mut self, tx: &mut Tx) {
@@ -511,8 +517,11 @@ pub fn handle_open_url(s: &mut State, url: &str, tx: &mut Tx) {
     let short: String = url.chars().take(34).collect();
     let ellipsis = if url.chars().count() > 34 { "…" } else { "" };
     s.drawer = Drawer::None;
-    if url.contains("sip") {
-        s.pop = Pop::Sip;
+    if url.contains("sip-account") || url.contains("sip-settings") {
+        s.pop = Pop::SipAccount;
+        s.show_toast(&format!("🔗 深链打开 SIP 设置：{short}{ellipsis}"), tx);
+    } else if url.contains("sip") {
+        s.pop = if matches!(s.sip.call, sip::machine::SipCallState::IncomingRinging { .. }) { Pop::None } else { Pop::Sip };
         s.show_toast(&format!("🔗 深链打开 SIP 电话：{short}{ellipsis}"), tx);
     } else if url.contains("settings") {
         s.pop = Pop::Settings;

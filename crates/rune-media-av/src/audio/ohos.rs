@@ -50,6 +50,7 @@ mod imp {
     const AUDIOSTREAM_ENCODING_TYPE_RAW: i32 = 0;
     const AUDIOSTREAM_LATENCY_MODE_FAST: i32 = 1;
     const AUDIOSTREAM_USAGE_MUSIC: i32 = 1;
+    const AUDIOSTREAM_USAGE_VOICE_COMMUNICATION: i32 = 2;
     const MAX_QUEUED_BYTES: usize = 96_000; // ~0.5 s of stereo 48 kHz S16LE ceiling
 
     #[repr(C)]
@@ -207,9 +208,10 @@ mod imp {
                 if r != AUDIOSTREAM_SUCCESS { return r; }
                 r = OH_AudioStreamBuilder_SetEncodingType(builder, AUDIOSTREAM_ENCODING_TYPE_RAW);
                 if r != AUDIOSTREAM_SUCCESS { return r; }
-                r = OH_AudioStreamBuilder_SetRendererInfo(builder, AUDIOSTREAM_USAGE_MUSIC);
+                let usage = if spec.earpiece_route { AUDIOSTREAM_USAGE_VOICE_COMMUNICATION } else { AUDIOSTREAM_USAGE_MUSIC };
+                r = OH_AudioStreamBuilder_SetRendererInfo(builder, usage);
                 if r != AUDIOSTREAM_SUCCESS { return r; }
-                let _ = OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_FAST);
+                if !spec.earpiece_route { let _ = OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_FAST); }
                 r = OH_AudioStreamBuilder_SetRendererCallback(builder, callbacks, ctx_ptr.cast::<c_void>());
                 if r != AUDIOSTREAM_SUCCESS { return r; }
                 OH_AudioStreamBuilder_GenerateRenderer(builder, &mut renderer)

@@ -81,6 +81,7 @@ pub fn popover_layer(s: &State, p: Palette, w: f32, h: f32, narrow: bool, kb: f3
             return modal_layer(w, h, cw, p.scrim, settings_card(s, p, w, h), 40.0);
         }
         Pop::Sip => return crate::sip::ui::sip_modal_layer(s, p, w, h, kb),
+        Pop::SipAccount => return crate::sip::ui::sip_account_layer(s, p, w, h, kb),
     };
     el().absolute(0.0, 0.0).w(w).h(h)
         .child(scrim_layer(w, h, dim(0)))
@@ -358,6 +359,18 @@ fn settings_card(s: &State, p: Palette, w: f32, h: f32) -> El {
                 .child(setting_toggle("麦克风静音", "切换底部麦克风开关状态", s.mic_muted, p, |s| s.mic_muted = !s.mic_muted))
                 .child(divider(p))
                 .child(setting_toggle("消息免打扰", "屏蔽服务器红点通知提醒", s.notifs_muted, p, |s| s.notifs_muted = !s.notifs_muted))
+                .child(divider(p))
+                .child(
+                    row().key("settings-open-sip").w_full().py(12.0).px(4.0).center_y().justify_between()
+                        .hover_fill(p.bg_hover)
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| s.pop = Pop::SipAccount)
+                        .child(
+                            col().gap(2.0)
+                                .child(text("📞 SIP 电话服务").font(TextStyle::new(13.5, 600.0)).color(p.text))
+                                .child(text("FreeSWITCH 服务器、分机账号、自动注册与密码设置").font(TextStyle::new(11.5, 400.0)).color(p.text_dim)),
+                        )
+                        .child(text(if s.sip.reg_ok { "已注册 ›" } else { "去配置 ›" }).font(TextStyle::new(12.0, 600.0)).color(if s.sip.reg_ok { p.green } else { p.text_dim })),
+                )
                 .child(crate::voice::ui::voice_settings_extra(s, p)),
         )
         .child(section_title("系统与关于", p))

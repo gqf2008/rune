@@ -36,6 +36,7 @@ pub struct AudioOutputSpec {
     stream_name: String,
     render: Option<AudioRenderCallback>,
     waker: Option<rune_core::Waker>,
+    earpiece_route: bool,
 }
 
 impl fmt::Debug for AudioOutputSpec {
@@ -54,6 +55,7 @@ impl fmt::Debug for AudioOutputSpec {
             .field("stream_name", &self.stream_name)
             .field("on_render", &self.render.is_some())
             .field("waker", &self.waker.is_some())
+            .field("earpiece_route", &self.earpiece_route)
             .finish()
     }
 }
@@ -76,6 +78,7 @@ impl AudioOutputSpec {
             stream_name: "Audio".to_owned(),
             render: None,
             waker: None,
+            earpiece_route: false,
         }
     }
 
@@ -146,6 +149,14 @@ impl AudioOutputSpec {
     }
 
     /// Sets the initial mute state.
+    /// Routes playback to the telephony earpiece instead of the loudspeaker on backends
+    /// that expose a voice-communication renderer route (OHOS `VOICE_COMMUNICATION` usage).
+    /// Other backends ignore this preference. Defaults to `false` (loudspeaker / music).
+    pub fn earpiece_route(mut self, on: bool) -> Self {
+        self.earpiece_route = on;
+        self
+    }
+
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
         self
@@ -211,6 +222,7 @@ impl AudioOutputSpec {
             stream_name: self.stream_name,
             render: self.render,
             waker: self.waker,
+            earpiece_route: self.earpiece_route,
         })
     }
 }
@@ -243,6 +255,7 @@ pub(crate) struct ReopenSpec {
     pub(crate) pull_mode: bool,
     pub(crate) app_name: String,
     pub(crate) stream_name: String,
+    pub(crate) earpiece_route: bool,
 }
 
 impl ReopenSpec {
@@ -270,6 +283,7 @@ impl ReopenSpec {
             stream_name: self.stream_name.clone(),
             render: None,
             waker: None,
+            earpiece_route: self.earpiece_route,
         }
     }
 }
@@ -293,6 +307,7 @@ pub(crate) struct ValidatedSpec {
     pub(crate) stream_name: String,
     pub(crate) render: Option<AudioRenderCallback>,
     pub(crate) waker: Option<rune_core::Waker>,
+    pub(crate) earpiece_route: bool,
 }
 
 impl ValidatedSpec {
@@ -307,6 +322,7 @@ impl ValidatedSpec {
             pull_mode: self.render.is_some(),
             app_name: self.app_name.clone(),
             stream_name: self.stream_name.clone(),
+            earpiece_route: self.earpiece_route,
         }
     }
 
@@ -463,5 +479,23 @@ pub(crate) trait SinkDevice: Send {
     /// Optional sleep duration when the sink does not pace writes by blocking on its own.
     fn pace(&self) -> Duration {
         Duration::ZERO
+    }
+}
+
+#[cfg(test)]
+mod earpiece_route_tests {
+    use super::*;
+
+    #[test]
+    fn earpiece_route_defaults_off_and_carries_into_reopen_spec() {
+        let def = AudioOutputSpec::new(SampleFormat::F32, 48_000, 2).validate().unwrap();
+        assert!(!def.earpiece_route);
+        assert!(!def.reopen_spec().earpiece_route);
+        let ear = AudioOutputSpec::new(SampleFormat::F32, 48_000, 2)
+            .earpiece_route(true)
+            .validate()
+            .unwrap();
+        assert!(ear.earpiece_route);
+        assert!(ear.reopen_spec().earpiece_route);
     }
 }

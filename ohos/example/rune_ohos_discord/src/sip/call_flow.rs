@@ -244,6 +244,18 @@ pub(crate) async fn handle_command(
                 if let Some(mh) = &c.media { mh.set_hold(h); }
             }
         }
+        SipCommand::SetDeafened(d) => {
+            if let Some(c) = call.as_mut() {
+                c.deafened = d;
+                if let Some(mh) = &c.media { mh.set_deafened(d); }
+            }
+        }
+        SipCommand::SetSpeaker(on) => {
+            if let Some(c) = call.as_mut() {
+                c.speaker_on = on;
+                if let Some(mh) = &c.media { mh.set_speaker_route(on); }
+            }
+        }
         SipCommand::SendDtmf(ch) => {
             if let Some(c) = call.as_ref() {
                 if let Some(mh) = &c.media { mh.send_dtmf(ch); }
@@ -352,6 +364,8 @@ async fn start_outgoing_call(
         media_pair: Some(pair),
         muted: false,
         hold: false,
+        deafened: false,
+        speaker_on: true,
     };
     let _ = cur.media_pair.as_ref();
     *call = Some(cur);
@@ -489,6 +503,8 @@ pub(crate) async fn handle_dialog_state(
                 media_pair: slot,
                 muted: false,
                 hold: false,
+                deafened: false,
+                speaker_on: true,
             });
             log_event(&format!("SIP incoming INVITE from={from_uri}"));
             if let Some(c) = call.as_ref() {

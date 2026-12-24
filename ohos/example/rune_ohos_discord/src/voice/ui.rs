@@ -73,6 +73,9 @@ fn chip_button(
 }
 
 pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: f32) -> El {
+    if s.sip.voice_room.is_some() {
+        return crate::sip::stage::voice_stage_view(s, p, narrow, kb);
+    }
     let v = &s.voice_ui;
     let in_mic_test = v.is_mic_test();
     let title = if in_mic_test {

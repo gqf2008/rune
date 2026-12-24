@@ -212,20 +212,8 @@ impl State {
     }
 
     pub fn join_or_focus_voice(&mut self, ci: usize, tx: &mut Tx) {
-        if ci >= self.cur_server().channels.len() {
-            return;
-        }
-        let room = (self.server, ci);
-        self.voice_ui.room_view = true;
-        self.drawer = crate::Drawer::None;
-        self.pop = crate::Pop::None;
-        if matches!(self.voice_ui.call, CallState::InRoom { room: r, .. } if r == room) {
-            return;
-        }
-        self.run_call_event(
-            CallEvent::JoinRequested { room, perm_granted: mic_perm_ok(), now: tx.clock },
-            tx,
-        );
+        // Discord voice channels join a FreeSWITCH conference / P2P target via SIP.
+        self.sip_join_voice_channel(ci, tx);
     }
 
     /// Existing toggle entry point (keeps compatibility with sidebar disconnect and tests).
@@ -239,6 +227,12 @@ impl State {
     }
 
     pub fn leave_voice(&mut self, tx: &mut Tx) {
+        if self.sip.voice_room.is_some() {
+            if self.sip.call.is_busy() {
+                self.sip_hangup_call(tx);
+            }
+            self.sip.voice_room = None;
+        }
         self.run_call_event(CallEvent::Leave, tx);
         self.voice = None;
     }
@@ -260,6 +254,12 @@ impl State {
 
     pub fn set_mic_muted(&mut self, muted: bool, tx: &mut Tx) {
         self.mic_muted = muted;
+        if self.sip.call.is_busy() {
+            self.sip.muted = muted;
+            if let Some(h) = self.sip.handle.as_ref() {
+                h.send(crate::sip::engine::SipCommand::SetMuted(muted));
+            }
+        }
         if muted {
             self.voice_ui.speaking = false;
         }
@@ -268,9 +268,17 @@ impl State {
 
     pub fn set_deafened(&mut self, deaf: bool, tx: &mut Tx) {
         self.deafened = deaf;
+        if self.sip.call.is_busy() {
+            self.sip.deafened = deaf;
+            if let Some(h) = self.sip.handle.as_ref() {
+                h.send(crate::sip::engine::SipCommand::SetDeafened(deaf));
+            }
+        }
         if deaf {
             self.mic_muted = true;
             self.voice_ui.speaking = false;
+        } else if self.sip.call.is_busy() {
+            self.mic_muted = self.sip.muted;
         }
         self.voice_ui.engine.set_deafened(deaf);
         tx.wake_at(tx.clock + 0.03);

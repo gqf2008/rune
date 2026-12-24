@@ -1,0 +1,1 @@
+- Align RuneCord OpenHarmony voice UX with Discord: separate SIP account settings from a clean dialer with background auto-register, bridge voice channels and header P2P calls onto SIP-backed voice stages, add deafen and speaker/earpiece routing (OHAudio `earpiece_route`), and add incoming ringtone plus local notifications and local call-record bubbles on call end.

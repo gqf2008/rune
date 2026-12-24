@@ -279,8 +279,11 @@ fn sip_modal_and_incoming_banner_mount_and_respond_in_headless_ui() {
     s.sip_open_modal();
     let mut rt = rune::Runtime::new(s, crate::view, (440.0, 744.0), env);
     rt.frame(0.0);
-    for key in ["sip-server-input", "sip-port-input", "sip-user-input", "sip-pass-input", "sip-save-btn", "sip-quick-echo", "sip-quick-conf", "sip-call-btn", "sip-pad-5", "sip-pad-star", "sip-pad-hash", "sip-close"] {
-        assert!(rt.find(key).is_some(), "expected SIP modal key {key} mounted");
+    for key in ["sip-quick-echo", "sip-quick-conf", "sip-call-btn", "sip-pad-5", "sip-pad-star", "sip-pad-hash", "sip-close", "sip-open-account"] {
+        assert!(rt.find(key).is_some(), "expected SIP dialer key {key} mounted");
+    }
+    for absent in ["sip-server-input", "sip-port-input", "sip-user-input", "sip-pass-input", "sip-save-btn"] {
+        assert!(rt.find(absent).is_none(), "clean dialer must not mount account field {absent} (avoids IME popup)");
     }
 
     // Dial pad tap while idle appends to target input.
@@ -290,7 +293,15 @@ fn sip_modal_and_incoming_banner_mount_and_respond_in_headless_ui() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.sip.target_edit.text.ends_with('5'), "pad digit appended: {}", rt.state.sip.target_edit.text);
 
-    // Close button closes modal and keeps incoming banner/pill clean.
+    // Gear opens secondary SIP account page which carries the account fields.
+    let (x, y) = rt.find("sip-open-account").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert_eq!(rt.state.pop, Pop::SipAccount);
+    for key in ["sip-server-input", "sip-port-input", "sip-user-input", "sip-pass-input", "sip-save-btn", "sip-account-back"] {
+        assert!(rt.find(key).is_some(), "account page key {key} mounted");
+    }
     let (x, y) = rt.find("sip-close").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -309,16 +320,18 @@ fn sip_modal_and_incoming_banner_mount_and_respond_in_headless_ui() {
     rt2.frame(1.0 / 60.0);
     assert_eq!(rt2.state.sip.call, SipCallState::Idle);
 
-    // Active call shows floating pill on chat screen; tapping opens SIP modal.
+    // Active P2P call shows floating pill on chat screen; tapping restores full-screen P2P stage.
     let mut s3 = State::default();
-    s3.sip.call = SipCallState::Active { peer: "3000".into(), outgoing: true, early_media_only: false };
+    s3.sip.call = SipCallState::Active { peer: "sip:3000@203.0.113.10:5060".into(), outgoing: true, early_media_only: false };
     let mut rt3 = rune::Runtime::new(s3, crate::view, (440.0, 744.0), env);
     rt3.frame(0.0);
     let (x, y) = rt3.find("sip-active-pill").expect("active pill mounted").into();
     rt3.pointer_down(x, y);
     rt3.pointer_up(x, y);
     rt3.frame(1.0 / 60.0);
-    assert_eq!(rt3.state.pop, Pop::Sip);
+    assert_eq!(rt3.state.pop, Pop::None);
+    assert!(rt3.state.sip.p2p_stage);
+    assert!(rt3.find("sip-p2p-stage").is_some());
 }
 
 #[test]
@@ -418,4 +431,127 @@ fn terminated_reason_maps_bye_direction_from_our_role() {
     assert_eq!(super::call_flow::reason_cn(&R::UacBye, true), "本端挂断");
     assert_eq!(super::call_flow::reason_cn(&R::UasBye, false), "本端挂断");
     assert_eq!(super::call_flow::reason_cn(&R::UacCancel, false), "对方取消呼叫");
+}
+
+#[test]
+fn friendly_labels_and_voice_channel_mapping() {
+    assert_eq!(super::friendly_peer_label("sip:9196@203.0.113.10:8050"), "回声测试");
+    assert_eq!(super::friendly_peer_label("<sip:3000@203.0.113.10>"), "电话会议室");
+    assert_eq!(super::friendly_peer_label("sip:1001@203.0.113.10:8050;transport=udp"), "分机 1001");
+    assert_eq!(super::friendly_peer_label("sip:1002@203.0.113.10:5060"), "1002");
+    assert_eq!(super::friendly_peer_label(""), "SIP 联系人");
+    assert_eq!(super::voice_channel_sip_target("vc-pair"), "1001");
+    assert_eq!(super::voice_channel_sip_target("vc-tea"), "3000");
+    assert_eq!(super::p2p_target_for_channel("ch-general"), "1001");
+}
+
+#[test]
+fn header_phone_opens_p2p_stage_and_controls_work() {
+    let env = rune::Env { system_dark: true, scale: 2.0 };
+    let s = State::default();
+    let mut rt = rune::Runtime::new(s, crate::view, (440.0, 744.0), env);
+    rt.frame(0.0);
+    let (x, y) = rt.find("header-call-btn").expect("header phone icon mounted");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sip.p2p_stage && rt.state.sip.call.is_busy());
+    assert_eq!(rt.state.pop, Pop::None, "P2P call goes straight to stage, not SIP modal");
+    for key in ["sip-p2p-stage", "sip-stage-leave", "sip-stage-mute", "sip-stage-deafen", "sip-stage-speaker", "sip-stage-more"] {
+        assert!(rt.find(key).is_some(), "P2P stage key {key} mounted");
+    }
+
+    // Deafen toggles deafen flag without permanently overwriting manual mute flag.
+    let (x, y) = rt.find("sip-stage-deafen").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert!(rt.state.sip.deafened && !rt.state.sip.muted);
+    let (x, y) = rt.find("sip-stage-deafen").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.06);
+    assert!(!rt.state.sip.deafened);
+
+    // Speaker / earpiece route toggle.
+    let (x, y) = rt.find("sip-stage-speaker").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.07);
+    assert!(!rt.state.sip.speaker_on);
+
+    // Hold lives in secondary More menu.
+    assert!(rt.find("sip-menu-hold").is_none());
+    let (x, y) = rt.find("sip-stage-more").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.08);
+    assert!(rt.find("sip-menu-hold").is_some());
+    let (x, y) = rt.find("sip-menu-hold").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.09);
+    assert!(rt.state.sip.hold);
+
+    // Hangup returns to chat and resets stage flags.
+    let (x, y) = rt.find("sip-stage-leave").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert!(!rt.state.sip.p2p_stage && rt.state.sip.voice_room.is_none());
+    assert!(rt.find("chat-column-root").is_some());
+}
+
+#[test]
+fn local_call_record_bubble_and_ringtone_cycle() {
+    let mut s = State::default();
+    super::push_local_call_record(&mut s, true, 75, "电话会议室", true, "本端挂断");
+    let last = s.cur_channel().msgs.last().unwrap();
+    assert!(last.body.contains("本地通话记录") && last.body.contains("01:15") && last.body.contains("电话会议室"));
+
+    super::push_local_call_record(&mut s, false, 0, "分机 1001", false, "无人接听");
+    let last = s.cur_channel().msgs.last().unwrap();
+    assert!(last.body.contains("未接听") && last.body.contains("分机 1001"));
+
+    let cycle = super::ringtone::build_ring_cycle(48_000);
+    assert_eq!(cycle.len(), (48_000.0 * 2.4) as usize * 2);
+    let peak = cycle.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+    assert!(peak > 0.1 && peak <= 1.0, "ringtone peak {peak}");
+}
+
+#[test]
+fn settings_page_exposes_sip_account_entry() {
+    let env = rune::Env { system_dark: true, scale: 2.0 };
+    let mut s = State::default();
+    s.pop = Pop::Settings;
+    let mut rt = rune::Runtime::new(s, crate::view, (440.0, 1400.0), env);
+    rt.frame(0.0);
+    assert!(rt.find("settings-open-sip").is_some(), "SIP account settings row mounted in settings card");
+    let mut s2 = State::default();
+    s2.pop = Pop::SipAccount;
+    let mut rt2 = rune::Runtime::new(s2, crate::view, (440.0, 900.0), env);
+    rt2.frame(0.0);
+    for key in ["sip-server-input", "sip-pass-input", "sip-save-btn", "sip-account-back"] {
+        assert!(rt2.find(key).is_some(), "account page key {key} mounted");
+    }
+}
+
+#[test]
+fn leave_and_answer_voice_stage_state_cleanup() {
+    let mut s = State::default();
+    let mut tx = rune::Tx::at(0.0);
+    s.sip_join_voice_channel(0, &mut tx);
+    assert!(s.sip.voice_room.is_some() && s.voice.is_some() && s.sip.call.is_busy());
+    assert_eq!(s.pop, Pop::None);
+
+    // Simulate incoming call resetting stage flags and landing on P2P stage after answer.
+    s.sip.call = SipCallState::IncomingRinging { from_uri: "sip:1002@203.0.113.10".into(), from_display: String::new() };
+    s.sip_answer_call(&mut tx);
+    assert!(s.sip.p2p_stage && s.sip.voice_room.is_none() && s.pop == Pop::None);
+
+    s.sip_leave_stage(&mut tx);
+    assert_eq!(s.sip.voice_room, None);
+    assert_eq!(s.voice, None);
+    assert!(!s.sip.p2p_stage && !s.voice_ui.room_view);
+    assert!(!s.sip.call.is_busy());
 }
