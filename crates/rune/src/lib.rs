@@ -138,6 +138,7 @@ pub mod message_dialog;
 #[cfg(not(feature = "desktop-shell"))]
 #[allow(unused_imports)]
 pub(crate) use rune_shell::message_dialog;
+pub mod mic_permission;
 #[cfg(feature = "full-runtime")]
 #[cfg(any(feature = "devtools", test))]
 pub mod motion_gate;

@@ -79,7 +79,9 @@ pub(crate) fn next_frame_delay_ms(animating: bool, wake_after_secs: Option<f64>)
         return 0;
     }
     match wake_after_secs {
-        Some(secs) if secs.is_finite() && secs > 0.0 => {
+        Some(secs) if secs.is_finite() && secs >= 0.0 => {
+            // `0.0` means the timer deadline is already due (or due on the next tick): schedule an
+            // immediate 1 ms timer wake, never `-1` (which parks the host until external input).
             ((secs * 1000.0).ceil() as i64).clamp(1, 86_400_000)
         }
         _ => -1,

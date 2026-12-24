@@ -74,9 +74,12 @@ pub(crate) fn format_body(raw: &str, p: Palette) -> (String, Vec<Span>) {
     (out, spans)
 }
 
-pub fn channel_column(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: f32) -> El {
+pub fn channel_column(s: &State, cx: &mut Cx<State>, p: Palette, narrow: bool, kb: f32) -> El {
+    if s.voice.is_some() && s.voice_ui.room_view {
+        return crate::voice::ui::stage_view(s, cx, p, narrow, kb);
+    }
     let ch = s.cur_channel();
-    let mut col_root = col().grow(1.0).min_w(0.0).h_full().fill(p.bg_chat);
+    let mut col_root = col().key("chat-column-root").grow(1.0).min_w(0.0).h_full().fill(p.bg_chat);
 
     col_root = col_root.child(channel_header(s, p, narrow));
     if s.search_open {
@@ -118,6 +121,9 @@ pub fn channel_column(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, 
         list.scroll(rune::ScrollSpec { stick_bottom: true, ..Default::default() })
             .grow(1.0).min_h(0.0).w_full(),
     );
+    if s.voice.is_some() {
+        col_root = col_root.child(connected_voice_bar(s, p));
+    }
     col_root = col_root.child(composer(s, p, narrow, kb));
     col_root
 }
@@ -297,7 +303,12 @@ fn message_body_col(s: &State, p: Palette, m: &Message, narrow: bool) -> El {
     }
 
     if let Some(att) = &m.attachment {
-        c = c.child(attachment_view(p, m.id, att, s.copied_id == Some(m.id), narrow));
+        match att {
+            Attachment::Voice { duration_ms, peaks, demo, seed } => {
+                c = c.child(crate::voice::ui::voice_bubble(s, p, m.id, *duration_ms, peaks, *demo, *seed));
+            }
+            _ => c = c.child(attachment_view(p, m.id, att, s.copied_id == Some(m.id), narrow)),
+        }
     }
 
     if !m.reactions.is_empty() {
@@ -309,6 +320,7 @@ fn message_body_col(s: &State, p: Palette, m: &Message, narrow: bool) -> El {
 fn attachment_view(p: Palette, mid: u64, att: &Attachment, copied: bool, narrow: bool) -> El {
     let max_w = if narrow { 999.0 } else { 440.0 };
     match att {
+        Attachment::Voice { .. } => el(),
         Attachment::Code { lang, code } => {
             let code_owned = code.to_string();
             col().w_full().max_w(max_w).mt(4.0).radius(8.0).clip_rounded(8.0).fill(p.bg_input).border(1.0, p.divider)
@@ -416,7 +428,41 @@ fn typing_indicator(s: &State, p: Palette, ta: usize) -> El {
         .child(text("正在输入…").font(TextStyle::new(12.0, 400.0)).color(p.text_dim))
 }
 
+
+/// Discord-style persistent voice connection bar above the composer (visible in text chat while
+/// staying connected to a voice channel). Tap the label to return to the voice stage.
+fn connected_voice_bar(s: &State, p: Palette) -> El {
+    let speaking = s.voice_ui.speaking;
+    let bar_color = if s.mic_muted { p.yellow } else { p.green };
+    row().w_full().key("compact-voice-bar").h(42.0).px(12.0).center_y().gap(10.0)
+        .fill(p.bg_sidebar).border_sides([1.0, 0.0, 0.0, 0.0], p.divider)
+        .child(
+            row().grow(1.0).min_w(0.0).center_y().gap(8.0).radius(6.0).key("voice-open-stage").hover_fill(p.bg_hover)
+                .on_press(|s: &mut State, _tx: &mut rune::Tx| s.voice_ui.room_view = true)
+                .child(icon_tint(&icons::VOLUME, 17.0, bar_color))
+                .child(
+                    col().gap(1.0).min_w(0.0)
+                        .child(text("语音已连接").font(TextStyle::new(12.5, 700.0)).color(bar_color))
+                        .child(text(s.voice_channel_name()).font(TextStyle::new(11.0, 500.0)).color(p.text_dim).max_lines(1)),
+                )
+                .child(el().size(6.0, 6.0).radius(3.0).fill(if speaking { p.green } else { p.text_dim })),
+        )
+        .child(
+            el().h(28.0).px(9.0).radius(6.0).center().key("voice-bar-mute").hover_fill(p.bg_hover)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.set_mic_muted(!s.mic_muted, tx))
+                .child(icon_tint(if s.mic_muted { &icons::MIC_OFF } else { &icons::MIC }, 17.0, if s.mic_muted { p.red } else { p.text })),
+        )
+        .child(
+            el().h(28.0).w(30.0).radius(6.0).center().key("disconnect-voice").hover_fill(p.red.alpha(0.18))
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.leave_voice(tx))
+                .child(icon_tint(&icons::PHONE_OFF, 18.0, p.red)),
+        )
+}
+
 fn composer(s: &State, p: Palette, narrow: bool, kb: f32) -> El {
+    if s.voice_ui.is_recording() {
+        return crate::voice::ui::recording_composer(s, p, narrow, kb);
+    }
     let ch = s.cur_channel();
     let placeholder = format!("给 #{} 发消息", ch.name);
     let has_draft = !s.draft.text.trim().is_empty();
@@ -456,6 +502,11 @@ fn composer(s: &State, p: Palette, narrow: bool, kb: f32) -> El {
     row_in = row_in.child(
         icon_btn(&icons::SMILE, 21.0, if s.pop == Pop::ComposerEmoji { p.blurp } else { p.text_dim }, p.bg_composer.alpha(0.0)).key("composer-emoji")
             .on_press(|s: &mut State, _tx: &mut rune::Tx| s.toggle_pop(Pop::ComposerEmoji)),
+    );
+
+    row_in = row_in.child(
+        icon_btn(&icons::MIC, 20.0, p.text_dim, p.bg_composer.alpha(0.0)).key("composer-mic").label("录制语音消息")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.start_voice_recording(tx)),
     );
 
     if has_draft {

@@ -10,6 +10,7 @@ mod icons;
 mod overlays;
 mod sidebar;
 mod theme;
+mod voice;
 
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,7 @@ pub struct State {
     pub drawer: Drawer,
     pub members_visible: bool,
     pub voice: Option<(usize, usize)>,
+    pub voice_ui: voice::VoiceUi,
     pub mic_muted: bool,
     pub deafened: bool,
     pub dark: bool,
@@ -140,6 +142,7 @@ impl Default for State {
             drawer: Drawer::None,
             members_visible: true,
             voice: None,
+            voice_ui: voice::VoiceUi::default(),
             mic_muted: false,
             deafened: false,
             dark: true,
@@ -194,10 +197,11 @@ impl State {
         if ci >= self.cur_server().channels.len() { return; }
         let kind = self.servers[self.server].channels[ci].kind;
         if kind == ChanKind::Voice {
-            self.toggle_voice(ci, tx);
+            self.join_or_focus_voice(ci, tx);
             self.drawer = Drawer::None;
             return;
         }
+        self.voice_ui.room_view = false;
         self.channel = ci;
         self.servers[self.server].channels[ci].unread = 0;
         self.drawer = Drawer::None;
@@ -220,18 +224,6 @@ impl State {
         });
         self.select_channel(idx, tx);
         self.pop = Pop::None;
-    }
-
-    pub fn toggle_voice(&mut self, ci: usize, tx: &mut Tx) {
-        let pair = (self.server, ci);
-        if self.voice == Some(pair) {
-            self.voice = None;
-            self.show_toast("已断开语音连接", tx);
-        } else {
-            self.voice = Some(pair);
-            let name = self.servers[pair.0].channels[pair.1].name.clone();
-            self.show_toast(&format!("🔊 已连接到 {name}"), tx);
-        }
     }
 
     pub fn start_file_upload(&mut self, tx: &mut Tx) {
@@ -361,7 +353,7 @@ impl State {
     }
 }
 
-fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.copied_until > 0.0 && now >= s.copied_until {
         s.copied_until = 0.0;
@@ -390,6 +382,7 @@ fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    changed |= voice::poll_voice(s, now, tx);
     changed
 }
 

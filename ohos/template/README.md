@@ -95,6 +95,15 @@ must finish by calling `NativeBridge.completeFileDialog(id, json)`). Incoming
 `EntryAbility` `want.uri` and notification `runeNotifyOpenUrl` parameters reach
 `App::on_open_url` through `NativeBridge.deliverOpenUrl`.
 
+Microphone runtime permission (`ohos.permission.MICROPHONE`, declared in the
+template `module.json5`) is bridged through `HostServices.micPermissionGranted()` /
+`requestMicrophonePermission()` (ArkTS `abilityAccessCtrl.requestPermissionsFromUser`)
+and `NativeBridge.completeMicrophonePermission(granted)`. Two additional **weak**
+symbols connect it to `rune::mic_permission` when the host cdylib exports them:
+`rune_ohos_mic_set_permission_callback(uintptr_t cb)` (registers C++'s dispatcher
+callback so `rune::mic_permission::request()` reaches ArkTS) and
+`rune_ohos_mic_permission_result(int32_t granted)` (called by C++ on dialog result).
+
 Missing any strong symbol fails static linking of `libentry.so` against your
 `cdylib` (or `dlopen` on device). Verify after building with `llvm-readelf -Ws` that
 all 29 `rune_ohos_*` symbols are exported (the additional 7 are listed below).

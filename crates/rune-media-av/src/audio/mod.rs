@@ -19,12 +19,14 @@ mod fake_devices;
 pub(crate) mod input;
 #[cfg(target_os = "ios")]
 mod ios;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
 mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod mixer;
+#[cfg(any(target_env = "ohos", test))]
+mod ohos;
 mod output_devices;
 mod render;
 pub(crate) mod scrub;
@@ -35,6 +37,7 @@ mod types;
     target_os = "linux",
     target_os = "macos",
     target_os = "ios",
+    target_env = "ohos",
     all(target_os = "windows", feature = "windows-media")
 )))]
 mod unsupported;
@@ -91,14 +94,17 @@ use worker::{Inner, Shared, apply_event};
 
 #[cfg(target_os = "ios")]
 use ios as backend;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux as backend;
+#[cfg(target_env = "ohos")]
+use ohos as backend;
 #[cfg(target_os = "macos")]
 use macos as backend;
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
     target_os = "ios",
+    target_env = "ohos",
     all(target_os = "windows", feature = "windows-media")
 )))]
 use unsupported as backend;

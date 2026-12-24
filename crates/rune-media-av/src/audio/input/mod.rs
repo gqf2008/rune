@@ -14,12 +14,15 @@ mod config;
 mod devices;
 mod error;
 mod feeder;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) mod linux;
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(target_env = "ohos", allow(dead_code))]
 pub(super) mod linux_sources;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(any(target_env = "ohos", test))]
+mod ohos;
 mod ring;
 #[cfg(not(any(
     target_os = "macos",
@@ -34,8 +37,10 @@ mod web;
 #[cfg(all(target_os = "windows", feature = "windows-media"))]
 pub(super) mod windows;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux as platform;
+#[cfg(target_env = "ohos")]
+use ohos as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(not(any(

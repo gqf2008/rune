@@ -124,7 +124,7 @@ pub fn channel_sidebar(s: &State, p: Palette, width: f32, is_drawer: bool) -> El
         for (ci, ch) in srv.channels.iter().enumerate().filter(|(_, c)| c.category == cat) {
             list = list.child(channel_row(s, p, ci, ch, is_drawer));
             if s.voice == Some((s.server, ci)) {
-                for &mi in &[2usize, 3, 5][..2] {
+                for &mi in &[2usize, 3, 5] {
                     list = list.child(
                         row().w_full().pl(38.0).pr(14.0).py(3.0).center_y().gap(8.0)
                             .child(avatar(s, p, mi, 22.0, p.bg_sidebar, true))
@@ -196,39 +196,49 @@ fn channel_row(s: &State, p: Palette, ci: usize, ch: &ChannelRt, _is_drawer: boo
     r
 }
 
-fn voice_panel(_s: &State, p: Palette, ch_name: String) -> El {
+fn voice_panel(s: &State, p: Palette, ch_name: String) -> El {
+    let speaking = s.voice_ui.speaking;
     col().w_full().px(8.0).pt(8.0).pb(6.0).gap(6.0).fill(p.bg_user)
         .child(
-            row().w_full().center_y().gap(8.0).px(4.0)
+            row().w_full().center_y().gap(8.0).px(4.0).key("voice-open-stage").hover_fill(p.bg_hover).radius(6.0)
+                .on_press(|s: &mut State, _tx: &mut rune::Tx| s.voice_ui.room_view = true)
                 .child(
-                    col().grow(1.0).min_w(0.0).gap(2.0)
+                    col().grow(1.0).min_w(0.0).gap(2.0).py(2.0)
                         .child(
                             row().center_y().gap(5.0)
                                 .child(icon_tint(&icons::VOLUME, 14.0, p.green))
-                                .child(text("语音已连接").font(TextStyle::new(12.5, 700.0)).color(p.green)),
+                                .child(text("语音已连接 · 点进语音房").font(TextStyle::new(12.0, 700.0)).color(p.green).max_lines(1)),
                         )
                         .child(text(ch_name).font(TextStyle::new(11.5, 500.0)).color(p.text_dim).max_lines(1)),
                 )
                 .child(
-                    el().key("disconnect-voice").size(32.0, 32.0).radius(6.0).center()
+                    el().key("sidebar-disconnect-voice").size(32.0, 32.0).radius(6.0).center()
                         .child(icon_tint(&icons::PHONE_OFF, 19.0, p.text_dim))
                         .hover_fill(p.red.alpha(0.18))
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                            if let Some((_, vci)) = s.voice { s.toggle_voice(vci, tx); }
-                        }),
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.leave_voice(tx)),
                 ),
+        )
+        .child(
+            row().w_full().px(6.0).center_y().gap(6.0)
+                .child(icon_tint(if s.mic_muted { &icons::MIC_OFF } else { &icons::MIC }, 13.0, if s.mic_muted { p.red } else if speaking { p.green } else { p.text_dim }))
+                .child(
+                    el().grow(1.0).h(5.0).radius(2.5).fill(p.bg_composer).child(
+                        el().w(if s.mic_muted { 2.0 } else { (s.voice_ui.mic_level * 160.0).clamp(2.0, 160.0) }).h(5.0).radius(2.5).fill(if speaking { p.green } else { p.blurp })
+                    )
+                )
+                .child(text(if speaking { "说话中" } else { "真实麦" }).font(TextStyle::new(10.0, 600.0)).color(if speaking { p.green } else { p.text_dim })),
         )
         .child(
             row().w_full().gap(8.0).px(2.0)
                 .child(
-                    el().grow(1.0).h(32.0).radius(6.0).fill(p.bg_composer).center()
-                        .child(text("📹 视频").font(TextStyle::new(12.0, 600.0)).color(p.text))
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show_toast("摄像头预览将在下一版本开放 📷", tx)),
+                    el().key("voice-panel-stage").grow(1.0).h(32.0).radius(6.0).fill(p.bg_composer).center()
+                        .child(text("🎙️ 语音房").font(TextStyle::new(12.0, 600.0)).color(p.text))
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| s.voice_ui.room_view = true),
                 )
                 .child(
-                    el().grow(1.0).h(32.0).radius(6.0).fill(p.bg_composer).center()
-                        .child(text("🖥️ 屏幕").font(TextStyle::new(12.0, 600.0)).color(p.text))
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show_toast("正在共享应用窗口演示 🖥️", tx)),
+                    el().key("voice-panel-loopback").grow(1.0).h(32.0).radius(6.0).fill(if s.voice_ui.call_loopback() { p.green } else { p.bg_composer }).center()
+                        .child(text(if s.voice_ui.call_loopback() { "🔈 回听中" } else { "🔈 回听" }).font(TextStyle::new(12.0, 600.0)).color(if s.voice_ui.call_loopback() { rune::Color::WHITE } else { p.text }))
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_loopback(tx)),
                 ),
         )
 }
@@ -251,15 +261,14 @@ fn user_panel(s: &State, p: Palette) -> El {
             el().key("mic-toggle").size(30.0, 30.0).radius(5.0).center()
                 .child(icon_tint(if s.mic_muted { &icons::MIC_OFF } else { &icons::MIC }, 18.0, if s.mic_muted { p.red } else { p.text_dim }))
                 .hover_fill(p.bg_hover)
-                .on_press(|s: &mut State, _tx: &mut rune::Tx| s.mic_muted = !s.mic_muted),
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.set_mic_muted(!s.mic_muted, tx)),
         )
         .child(
             el().key("deafen-toggle").size(30.0, 30.0).radius(5.0).center()
                 .child(icon_tint(&icons::HEADPHONES, 18.0, if s.deafened { p.red } else { p.text_dim }))
                 .hover_fill(p.bg_hover)
-                .on_press(|s: &mut State, _tx: &mut rune::Tx| {
-                    s.deafened = !s.deafened;
-                    if s.deafened { s.mic_muted = true; }
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    s.set_deafened(!s.deafened, tx);
                 }),
         )
         .child(

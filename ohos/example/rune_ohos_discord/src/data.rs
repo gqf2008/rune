@@ -121,6 +121,7 @@ pub enum Attachment {
     Link { site: &'static str, title: &'static str, desc: &'static str, accent: u32, url: &'static str },
     Art { title: &'static str, size: &'static str, c1: u32, c2: u32, caption: &'static str },
     File { name: &'static str, size: &'static str, ext: &'static str },
+    Voice { duration_ms: u64, peaks: Vec<u8>, demo: bool, seed: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +163,14 @@ impl Message {
     fn hl(mut self) -> Self { self.highlight = true; self }
 }
 
+
+fn voice_demo_attachment(author: usize, duration_ms: u64) -> Attachment {
+    let seed = (author as u64) + 1;
+    let samples = crate::voice::wav::demo_voice_samples(seed, duration_ms);
+    let peaks = crate::voice::wav::compute_peaks(&samples, crate::voice::machine::WAVE_BARS);
+    Attachment::Voice { duration_ms, peaks, demo: true, seed }
+}
+
 pub fn seed_messages(ch_id: &str) -> Vec<Message> {
     match ch_id {
         "chat" => vec![
@@ -198,6 +207,8 @@ pub fn seed_messages(ch_id: &str) -> Vec<Message> {
             ).reacts(vec![r("😍", 11, true), r("🌆", 4, false)]),
             Message::new(9, 3, "21:27", "确实好看！偷走了当壁纸 🐱"),
             Message::new(10, 1, "21:28", "今晚 22:00 语音房有 GPU 帧调度小分享，感兴趣的同学可以直接进 **摸鱼茶水间** 🎙️").pin(),
+            Message::new(11, 2, "21:29", "刚生成了一段和弦旋律 demo，点开听听真实扬声器播放 🎵").attach(voice_demo_attachment(2, 2600)),
+            Message::new(12, 3, "21:30", "点输入框最右边的麦克风也能录你自己的声音发语音消息 🎙️").attach(voice_demo_attachment(3, 1900)),
         ],
         "announce" => vec![
             Message::new(20, 1, "10:00", "🎉 **RuneCord 内测版发布啦！**\n这是一款用纯 Rust + Rune 构建的 Discord 风格客户端 UI，支持深色/浅色双主题、语音状态、表情回复、代码块与实时消息。").reacts(vec![r("🎉", 42, true), r("💜", 18, false)]).pin(),

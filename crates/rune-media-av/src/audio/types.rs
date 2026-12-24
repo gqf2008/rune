@@ -52,6 +52,8 @@ pub enum AudioBackend {
     Wasapi,
     /// macOS and iOS Core Audio (`AudioToolbox` / `CoreAudio`).
     CoreAudio,
+    /// OpenHarmony `OH_AudioRenderer` (`libohaudio.so`).
+    OhAudio,
     /// Silent clock-paced virtual sink (no OS audio device).
     Silent,
 }

@@ -51,6 +51,8 @@ __attribute__((weak)) int32_t rune_ohos_clipboard_register_hooks(const RuneClipb
 __attribute__((weak)) int32_t rune_notify_ohos_register_hooks(const RuneNotifyCbs* cbs);
 __attribute__((weak)) void rune_notify_ohos_permission_result(int32_t enabled);
 __attribute__((weak)) void rune_notify_ohos_click_json(const uint8_t* utf8, size_t len);
+__attribute__((weak)) void rune_ohos_mic_set_permission_callback(uintptr_t cb);
+__attribute__((weak)) void rune_ohos_mic_permission_result(int32_t granted);
 }
 
 namespace {
@@ -372,8 +374,11 @@ void RunNotifyTaskOnUi(const std::shared_ptr<NotifyTask>& t) {
         }
     } else if (t->kind == 4) {
         t->rc = InvokeBoolService("requestNotificationEnable", {}) ? 1 : 0;
-    } else {
+    } else if (t->kind == 5) {
         t->rc = InvokeBoolService("notificationEnabled", {}) ? 1 : 0;
+    } else {
+        // kind == 6: microphone permission prompt (non-blocking; result arrives via callback).
+        t->rc = InvokeBoolService("requestMicrophonePermission", {}) ? 1 : 0;
     }
 }
 
@@ -446,6 +451,10 @@ int32_t NotifyRequestEnableCCallback() {
     return SubmitNotifyTask(4, "", nullptr) == 1 ? 1 : 0;
 }
 
+int32_t MicRequestPermissionCCallback() {
+    return SubmitNotifyTask(6, "", nullptr) == 1 ? 1 : 0;
+}
+
 const RuneNotifyCbs kNotifyCbs = {
     NotifyEnabledCCallback,
     NotifyPostCCallback,
@@ -485,6 +494,9 @@ void OhosHostBridge_InitUv(napi_env env, uv_loop_t* loop) {
     }
     rune_ohos_set_open_url_callback(reinterpret_cast<uintptr_t>(&OpenUrlCCallback));
     rune_ohos_set_file_dialog_callback(reinterpret_cast<uintptr_t>(&PresentDialogCCallback));
+    if (rune_ohos_mic_set_permission_callback != nullptr) {
+        rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
+    }
 }
 
 napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info info) {
@@ -510,6 +522,9 @@ napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info i
     g_mainThreadId = std::this_thread::get_id();
     rune_ohos_set_open_url_callback(reinterpret_cast<uintptr_t>(&OpenUrlCCallback));
     rune_ohos_set_file_dialog_callback(reinterpret_cast<uintptr_t>(&PresentDialogCCallback));
+    if (rune_ohos_mic_set_permission_callback != nullptr) {
+        rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
+    }
     if (rune_ohos_clipboard_register_hooks != nullptr) {
         rune_ohos_clipboard_register_hooks(&kClipCbs);
     }
@@ -571,6 +586,20 @@ napi_value OhosHostBridge_NapiCompleteNotificationPermission(napi_env env, napi_
     if (argc >= 1 && argv[0]) napi_get_value_bool(env, argv[0], &enabled);
     if (rune_notify_ohos_permission_result != nullptr) {
         rune_notify_ohos_permission_result(enabled ? 1 : 0);
+    }
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value OhosHostBridge_NapiCompleteMicrophonePermission(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    bool enabled = false;
+    if (argc >= 1 && argv[0]) napi_get_value_bool(env, argv[0], &enabled);
+    if (rune_ohos_mic_permission_result != nullptr) {
+        rune_ohos_mic_permission_result(enabled ? 1 : 0);
     }
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);

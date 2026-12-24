@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "Rune App"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "用于语音通话、麦克风回听测试和发送语音消息"
     }
   ]
 }

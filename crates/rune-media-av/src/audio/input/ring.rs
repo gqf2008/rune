@@ -146,7 +146,7 @@ pub(crate) fn chunk_rms_peak(samples: &[f32]) -> (f32, f32) {
     not(any(
         all(target_os = "windows", feature = "windows-media"),
         target_os = "macos",
-        target_os = "linux"
+        all(target_os = "linux", not(target_env = "ohos"))
     )),
     allow(dead_code)
 )]

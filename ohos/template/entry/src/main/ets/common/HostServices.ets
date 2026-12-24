@@ -1,7 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { common, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from './NativeBridge';
@@ -75,6 +75,7 @@ export class HostServices {
   private saveFiles: Map<number, fs.File> = new Map();
   private notifyMeta: Map<number, NotifyMeta> = new Map();
   private deliveredCache: Array<DeliveredCacheItem> = [];
+  private micGrantedCache: boolean = false;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -515,5 +516,47 @@ export class HostServices {
   private upsertDeliveredCache(item: DeliveredCacheItem): void {
     this.deliveredCache = this.deliveredCache.filter((it) => it.id !== item.id);
     this.deliveredCache.push(item);
+  }
+
+  micPermissionGranted(): boolean {
+    if (this.micGrantedCache) {
+      return true;
+    }
+    try {
+      const atManager = abilityAccessCtrl.createAtManager();
+      const tokenId = this.context.applicationInfo.accessTokenId;
+      const st = atManager.checkAccessTokenSync(tokenId, 'ohos.permission.MICROPHONE');
+      return st === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  requestMicrophonePermission(): boolean {
+    try {
+      if (this.micPermissionGranted()) {
+        this.micGrantedCache = true;
+        NativeBridge.completeMicrophonePermission(true);
+        return true;
+      }
+      const atManager = abilityAccessCtrl.createAtManager();
+      atManager.requestPermissionsFromUser(this.context, ['ohos.permission.MICROPHONE'])
+        .then((res) => {
+          const granted = res.authResults.length > 0 &&
+            res.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+          this.micGrantedCache = granted;
+          hilog.info(DOMAIN, TAG, 'mic permission result granted=%{public}s', String(granted));
+          NativeBridge.completeMicrophonePermission(granted);
+        })
+        .catch((err: Error) => {
+          hilog.error(DOMAIN, TAG, `mic permission prompt failed: ${JSON.stringify(err)}`);
+          this.micGrantedCache = false;
+          NativeBridge.completeMicrophonePermission(false);
+        });
+      return true;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `requestMicrophonePermission threw: ${JSON.stringify(err)}`);
+      return false;
+    }
   }
 }

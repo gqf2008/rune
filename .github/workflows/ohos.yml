@@ -83,7 +83,7 @@ jobs:
         run: |
           node scripts/ohos-run.mjs --help
           node scripts/ohos-run.mjs --dry-run --app hello
-      - name: Check rune-vk-ffi, rune-gpu, rune, rune-transfer and rune-notify for OpenHarmony
+      - name: Check rune-vk-ffi, rune-gpu, rune, rune-transfer, rune-notify and rune-media-av for OpenHarmony
         run: >-
-          cargo check -p rune-vk-ffi -p rune-gpu -p rune -p rune-transfer -p rune-notify
+          cargo check -p rune-vk-ffi -p rune-gpu -p rune -p rune-transfer -p rune-notify -p rune-media-av
           --target aarch64-unknown-linux-ohos --locked

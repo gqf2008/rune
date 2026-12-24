@@ -161,6 +161,52 @@ Android-compatible APK runtime of older HarmonyOS releases.
   overrides (script auto-located via `RUNE_OHOS_SCRIPT` or walking up from cwd /
   crate manifest; `node` via `RUNE_NODE` fallback). Non-zero script exit codes are
   preserved verbatim. See `rune ohos --help` and the CLI section below.
+- **Native `OHAudio` microphone capture and speaker playback** (`rune-media-av`):
+  `audio/input/ohos.rs` opens an `OH_AudioCapturer` (`libohaudio.so`) with
+  `AUDIOSTREAM_SOURCE_TYPE_MIC` (full-band microphone source, so voice notes and
+  speaker loopback are not suppressed by call-mode AEC/NS)
+  in S16LE, converts PCM to interleaved `f32` in the capturer callback and pushes it
+  into `SharedInput` (so `AudioInputStream` ring reads, `on_samples` and RMS/peak
+  meters work unchanged). `audio/ohos.rs` opens an `OH_AudioRenderer` with
+  `AUDIOSTREAM_USAGE_MUSIC` (loud-speaker routing for voice messages and loopback)
+  pulled via `onWriteData` from a bounded byte queue (`AudioBackend::OhAudio`,
+  `available_frames` backpressure and short worker `pace`); PCM `f32`/`i16` is
+  converted to S16LE in the sink. `AudioInputConfig::new(48_000, 1)` and
+  `AudioOutputSpec::new(SampleFormat::F32, 48_000, 2)` work through `rune`'s existing
+  re-exports. Linux PulseAudio/ALSA input and device-watcher backends are excluded
+  on OHOS (`watcher` uses its fallback) while GStreamer/PulseAudio-based video,
+  camera, screen and recorder modules still cross-compile via runtime `dlopen`.
+  The desktop-only `pulse_sink_param` string helper stays available on Linux/OHOS.
+- **Microphone runtime permission bridge**: template `module.json5` declares
+  `ohos.permission.MICROPHONE` (with mandatory `reason` `$string:microphone_reason`
+  and `usedScene` `inuse` metadata required by hvigor PreBuild for user-grant
+  permissions). `rune::mic_permission` (`state()` / `request()`,
+  unit-tested on host) dispatches through a C++ host-bridge callback into ArkTS
+  `HostServices.requestMicrophonePermission()` (`abilityAccessCtrl`
+  `requestPermissionsFromUser`, `checkAccessTokenSync` pre-check), and ArkTS reports
+  the result back through `NativeBridge.completeMicrophonePermission` ->
+  C++ bridge -> `rune_ohos_mic_permission_result` which updates `mic_permission`
+  state and wakes the host frame loop immediately. All new bridge symbols are weak
+  references in `libentry.so` so older `cdylib`s still link.
+- **RuneCord voice interaction** (`ohos/example/rune_ohos_discord/src/voice/`):
+  voice-room stage grid with real-mic speaking rings and live input level meter,
+  mic mute/unmute, deafen (mutes output too), push-to-talk mode with a hold-to-talk
+  button, input gain and VAD sensitivity sliders, speaker mic-test loopback, a
+  Discord-style connected-voice bar above text chat and "back to chat" stage
+  switching; plus composer voice messages recorded from the real microphone with
+  a live recording bar (duration timer, live waveform, cancel/send) and voice-note
+  bubbles with real PCM-computed waveform bars, play/pause, tap/drag seek, elapsed
+  time, bounded session PCM cache and background-thread WAV file encode/write
+  into the sandbox cache directory. Call, recorder and playback flows use explicit
+  state machines (`CallState`, `RecorderState`, `PlaybackState` stepped via
+  `step_call` / `step_recorder` / `step_playback` returning `rune::machine::Effects`).
+- **OHOS timer-wake clock fix**: `tx.wake_at` and `poll` deadlines live in logical
+  `rt.clock` (sum of frame `dt`s), which lags `rt.wall_clock()`. `OhosLayerHost::frame_at`
+  now exports `wake_after_secs = wake_from_clock_secs` (instead of the wall-clock
+  difference that saturated overdue logical deadlines to `0.0`) and
+  `ohos::next_frame_delay_ms` maps `Some(0.0)` to a `1 ms` timer frame rather than `-1`
+  (park until touch). Timer-driven playback progress, recording timers and
+  permission callbacks now advance on device without extra touches.
 - **Linux `target_os = "linux"` audit & minimal-feature cross builds**: fixed OHOS
   leaks into Linux Wayland clipboard flush/receive (`rune-shell`), Linux clipboard
   backend/revision/watch (`rune-transfer`), Linux `open`/`open_system_with_token`
@@ -170,17 +216,25 @@ Android-compatible APK runtime of older HarmonyOS releases.
   state machine while still exporting every strong `rune_ohos_*` symbol; both
   `full-runtime` and `full-runtime,text-edit` pass `cargo check` for
   `aarch64-unknown-linux-ohos`, as does the CI `--locked` check command extended
-  with `-p rune-transfer -p rune-notify`.
+  with `-p rune-transfer -p rune-notify -p rune-media-av`.
 
   *Verification status of the items above:* all are covered by host unit tests
   (key/modifier mapping, picker JSON & outcome parsing, link callbacks, clipboard
   C-ABI fake hooks, notification JSON/FNV-id/callback round-trips, `rune ohos`
-  CLI arg forwarding and exit codes) and cross-compile/link into a signed HAP with
-  DevEco (`librune_app.so` exports all new `T` symbols and `libohvibrator.z.so` /
-  `libhilog_ndk.z.so` dependencies; packaged stripped `.so`s and `libentry.so`
-  weak/strong references inspected). **On-device functional runs of these specific
-  new bridges are still pending** because the test phone disconnected from USB
-  after packaging; they are not claimed as device-verified yet.
+  CLI arg forwarding and exit codes, plus `mic_permission`, `platform::ohos`
+  scheduling and RuneCord voice state-machine/UI tests) and cross-compile/link into
+  a signed HAP with DevEco. **On-device verified on a HarmonyOS NEXT phone
+  (2026-12-24)** for the audio/voice work: the `MICROPHONE` system dialog showed the
+  Chinese reason string and granting started recording on the next timer frame
+  without touching the screen; real `OHAudio` capture responded to external sound
+  (peak ~0.5 vs ambient ~0.007), drove live recording waveform bars, speaking green
+  ring and VAD state; mute/unmute, speaker loopback (`回听中`), PTT hold-to-talk
+  (`正在发言（松开闭麦）` while pressed, closed on release) and hangup all worked and
+  hangup released the capturer (system mic indicator cleared). Demo and recorded
+  voice bubbles played to completion at exact sample counts with progressing
+  waveforms and auto-reset, and recorded notes persisted WAV in background threads
+  (`tid` distinct from UI) with read-back verification. Earlier non-audio bridges
+  (pickers, notifications, deep links) retain their prior device-verification scope.
 
 
 ## Target caveat
@@ -658,8 +712,8 @@ no linker) plus the script dry-run smoke test.
   Rune's virtual node tree into ArkUI accessibility node info requires an ArkTS
   node tree bridge that has not been built yet.
 - **Zero-copy video via `OH_NativeBuffer` / `VK_OHOS_external_memory`**:
-  `rune-media-surface` and `rune-media-av` currently have zero `target_env = "ohos"`
-  code and no HarmonyOS `AVCodec`/`OH_VideoDecoder` backend producing
+  `rune-media-surface` and `rune-media-av`'s video pipeline have no `target_env = "ohos"`
+  code (only `rune-media-av` audio input/output uses OHAudio) and no HarmonyOS `AVCodec`/`OH_VideoDecoder` backend producing
   `OH_NativeBuffer` frames. Importing external memory alone would have no buffer
   source to import; this needs an OHOS hardware decoder + `NativeBuffer` source
   implementation first, then `VK_OHOS_external_memory` import and display-path

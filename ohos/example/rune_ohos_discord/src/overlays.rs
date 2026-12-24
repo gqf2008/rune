@@ -356,7 +356,8 @@ fn settings_card(s: &State, p: Palette, w: f32, h: f32) -> El {
             col().w_full()
                 .child(setting_toggle("麦克风静音", "切换底部麦克风开关状态", s.mic_muted, p, |s| s.mic_muted = !s.mic_muted))
                 .child(divider(p))
-                .child(setting_toggle("消息免打扰", "屏蔽服务器红点通知提醒", s.notifs_muted, p, |s| s.notifs_muted = !s.notifs_muted)),
+                .child(setting_toggle("消息免打扰", "屏蔽服务器红点通知提醒", s.notifs_muted, p, |s| s.notifs_muted = !s.notifs_muted))
+                .child(crate::voice::ui::voice_settings_extra(s, p)),
         )
         .child(section_title("系统与关于", p))
         .child(

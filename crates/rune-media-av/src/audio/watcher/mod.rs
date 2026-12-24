@@ -17,11 +17,11 @@
 //!   installed on the current thread (or [`is_headless_audio`] is `true`), opens without touching
 //!   host audio hardware.
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "linux", all(test, not(target_arch = "wasm32"))))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), all(test, not(target_arch = "wasm32"))))]
 mod notify;
 #[cfg(all(
     target_arch = "wasm32",
@@ -131,7 +131,7 @@ impl WatcherShared {
         Some(q.generation)
     }
 
-    #[cfg(any(target_os = "linux", all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), all(test, not(target_arch = "wasm32"))))]
     pub(super) fn wake(&self, gen_id: u64) {
         if !self.closed.load(Ordering::Acquire) {
             self.waker.tell(gen_id);
@@ -177,7 +177,7 @@ enum Backend {
     CoreAudio(macos::CoreAudioWatcher),
     #[cfg(all(target_os = "windows", feature = "windows-media"))]
     Wasapi(windows::WasapiWatcher),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     PulseAudio(linux::PulseWatcher),
     #[cfg(all(
         target_arch = "wasm32",
@@ -197,7 +197,7 @@ impl Backend {
             Self::CoreAudio(_) => "CoreAudio",
             #[cfg(all(target_os = "windows", feature = "windows-media"))]
             Self::Wasapi(_) => "Wasapi",
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::PulseAudio(_) => "PulseAudio",
             #[cfg(all(
                 target_arch = "wasm32",
@@ -331,7 +331,7 @@ fn open_platform_backend(shared: Arc<WatcherShared>) -> Result<Backend, AudioOut
     {
         windows::WasapiWatcher::open(shared).map(Backend::Wasapi)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         linux::PulseWatcher::open(shared).map(Backend::PulseAudio)
     }
@@ -347,7 +347,7 @@ fn open_platform_backend(shared: Arc<WatcherShared>) -> Result<Backend, AudioOut
     #[cfg(not(any(
         target_os = "macos",
         all(target_os = "windows", feature = "windows-media"),
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         all(
             target_arch = "wasm32",
             target_os = "unknown",
@@ -444,30 +444,30 @@ impl DeviceSnapshot {
 }
 
 /// PulseAudio subscription masks from `pulse/def.h`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) const PA_SUBSCRIPTION_MASK_SINK: u32 = 0x0001;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) const PA_SUBSCRIPTION_MASK_SOURCE: u32 = 0x0002;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) const PA_SUBSCRIPTION_MASK_SERVER: u32 = 0x0080;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_SINK: u32 = 0x0000;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_SOURCE: u32 = 0x0001;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_SERVER: u32 = 0x0007;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_FACILITY_MASK: u32 = 0x000F;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_NEW: u32 = 0x0000;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_REMOVE: u32 = 0x0020;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const PA_SUBSCRIPTION_EVENT_TYPE_MASK: u32 = 0x0030;
 
 /// Action derived from a raw PulseAudio `pa_subscription_event_type_t` value.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PulseWatchAction {
     InputDevicesChanged,
@@ -480,7 +480,7 @@ pub(super) enum PulseWatchAction {
 /// Ignores `PA_SUBSCRIPTION_EVENT_CHANGE` on sinks and sources so volume/mute adjustments do not
 /// trigger spurious device-list refreshes; default sink/source switches arrive under
 /// `PA_SUBSCRIPTION_EVENT_SERVER`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(super) const fn classify_pulse_subscription_event(event_type: u32) -> Option<PulseWatchAction> {
     let facility = event_type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
     let kind = event_type & PA_SUBSCRIPTION_EVENT_TYPE_MASK;

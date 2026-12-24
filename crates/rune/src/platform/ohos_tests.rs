@@ -6,7 +6,7 @@ fn next_frame_delay_stops_when_idle_and_uses_timers_or_vsync_when_busy() {
     assert_eq!(next_frame_delay_ms(true, Some(0.5)), 0);
     assert_eq!(next_frame_delay_ms(false, Some(0.5)), 500);
     assert_eq!(next_frame_delay_ms(false, Some(0.0001)), 1);
-    assert_eq!(next_frame_delay_ms(false, Some(0.0)), -1);
+    assert_eq!(next_frame_delay_ms(false, Some(0.0)), 1, "overdue wake (0.0s left) must fire a timer frame, never park");
     assert_eq!(next_frame_delay_ms(false, Some(f64::NAN)), -1);
     assert_eq!(next_frame_delay_ms(false, None), -1);
 }

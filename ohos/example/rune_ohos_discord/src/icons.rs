@@ -57,3 +57,7 @@ stroke_icon!(SPARKLES, r##"<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12
 stroke_icon!(FILE_TEXT, r##"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>"##);
 stroke_icon!(SEND, r##"<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>"##);
 stroke_icon!(MEGAPHONE, r##"<polygon points="3 11 22 2 22 22 3 13 3 11"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>"##);
+
+stroke_icon!(PLAY, r##"<polygon points="6 3 20 12 6 21 6 3"/>"##);
+stroke_icon!(PAUSE, r##"<line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/>"##);
+stroke_icon!(SIGNAL, r##"<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/>"##);

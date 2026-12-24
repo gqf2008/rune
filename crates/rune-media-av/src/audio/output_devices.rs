@@ -4,7 +4,7 @@
 
 use super::fake_devices::installed_fake_outputs;
 use super::input::clean_device_string;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 use super::input::linux_sources::{AlsaHintRecord, PA_ERR_NOENTITY};
 use super::{AudioOutputError, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_CHANNELS, MIN_SAMPLE_RATE};
 use rune_core::HashMap;
@@ -157,16 +157,21 @@ fn platform_list_devices() -> Vec<AudioOutputDevice> {
     {
         super::windows::list_output_devices()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         select_linux_output_devices(super::input::linux::query_pulse_sinks(), || {
             build_alsa_output_devices(super::input::linux::read_alsa_pcm_hints())
         })
     }
+    #[cfg(target_env = "ohos")]
+    {
+        vec![AudioOutputDevice::new("ohos-default-speaker", "扬声器 / 听筒（语音通道）", true, 2, 48_000)]
+    }
     #[cfg(not(any(
         target_os = "macos",
         all(target_os = "windows", feature = "windows-media"),
-        target_os = "linux"
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_env = "ohos"
     )))]
     {
         Vec::new()
@@ -252,7 +257,7 @@ fn normalize_sample_rate(sample_rate: u32) -> u32 {
 // Pure-Rust Linux PulseAudio/PipeWire + ALSA output filtering and open policy
 
 /// Snapshot of one PulseAudio / PipeWire `pa_sink_info` entry extracted from introspection.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PulseSinkRecord {
     pub(super) name: String,
@@ -262,14 +267,14 @@ pub(super) struct PulseSinkRecord {
 }
 
 /// Result of querying a PulseAudio / PipeWire server for its default sink and full sink list.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct PulseSinkQuery {
     pub(super) default_sink: Option<String>,
     pub(super) sinks: Vec<PulseSinkRecord>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(super) fn build_pulse_output_devices(query: &PulseSinkQuery) -> Vec<AudioOutputDevice> {
     let default_sink = query
         .default_sink
@@ -300,7 +305,7 @@ pub(super) fn build_pulse_output_devices(query: &PulseSinkQuery) -> Vec<AudioOut
     devices
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(super) fn select_linux_output_devices(
     pulse: Result<PulseSinkQuery, String>,
     alsa_fallback: impl FnOnce() -> Vec<AudioOutputDevice>,
@@ -321,7 +326,7 @@ pub(super) fn select_linux_output_devices(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 fn note_pulse_unavailable(error: &str) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
@@ -329,7 +334,7 @@ fn note_pulse_unavailable(error: &str) {
     });
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub(super) fn build_alsa_output_devices(
     hints: impl IntoIterator<Item = AlsaHintRecord>,
 ) -> Vec<AudioOutputDevice> {
@@ -365,6 +370,7 @@ pub(super) fn build_alsa_output_devices(
 /// `None`, empty strings, `"default"`, and `"@DEFAULT_SINK@"` map to `None` (`NULL` in C) so
 /// PulseAudio / PipeWire routes to the active default sink.
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(all(target_env = "ohos", not(test)), allow(dead_code))]
 pub(crate) fn pulse_sink_param(device_id: Option<&str>) -> Option<String> {
     let cleaned = clean_device_string(device_id?);
     if cleaned.is_empty() || cleaned == "default" || cleaned == "@DEFAULT_SINK@" {
@@ -374,7 +380,7 @@ pub(crate) fn pulse_sink_param(device_id: Option<&str>) -> Option<String> {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 #[cold]
 #[inline(never)]
 pub(super) fn classify_linux_open_failure(

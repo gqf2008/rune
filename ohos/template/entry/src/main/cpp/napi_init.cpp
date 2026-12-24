@@ -1100,6 +1100,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("notifyClipboardChanged", OhosHostBridge_NapiNotifyClipboardChanged),
         Prop("completeNotificationPermission", OhosHostBridge_NapiCompleteNotificationPermission),
         Prop("deliverNotificationClick", OhosHostBridge_NapiDeliverNotificationClick),
+        Prop("completeMicrophonePermission", OhosHostBridge_NapiCompleteMicrophonePermission),
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 

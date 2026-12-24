@@ -318,5 +318,16 @@ export class NativeBridge {
       console.error(`[NativeBridge] deliverNotificationClick failed: ${JSON.stringify(err)}`);
     }
   }
+  /** Deliver microphone runtime permission prompt result to Rust. */
+  static completeMicrophonePermission(enabled: boolean): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.completeMicrophonePermission(enabled);
+    } catch (err) {
+      console.error(`[NativeBridge] completeMicrophonePermission failed: ${JSON.stringify(err)}`);
+    }
+  }
 }
 

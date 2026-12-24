@@ -48,6 +48,8 @@ export interface RuneNapiModule {
   notifyClipboardChanged(): void;
   /** Deliver notification permission prompt result to `rune-notify`. */
   completeNotificationPermission(enabled: boolean): void;
+  /** Deliver microphone permission prompt result to Rust host bridge. */
+  completeMicrophonePermission(enabled: boolean): void;
   /** Deliver notification `WantAgent` tap payload JSON to `rune-notify`. */
   deliverNotificationClick(json: string): void;
 }

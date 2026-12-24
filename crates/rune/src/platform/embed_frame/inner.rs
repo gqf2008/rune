@@ -73,7 +73,7 @@ pub(crate) struct FrameSummary {
     pub(crate) drew: bool,
     pub(crate) animating: bool,
     pub(crate) wake_after_secs: Option<f64>,
-    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "ios", target_env = "ohos", test)), allow(dead_code))]
     pub(crate) wake_from_clock_secs: Option<f64>,
     #[cfg(not(target_os = "android"))]
     #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]

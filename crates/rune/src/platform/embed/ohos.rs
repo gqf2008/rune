@@ -327,7 +327,11 @@ impl OhosLayerHost {
         if !self.has_surface() || self.core.gpu.is_lost() {
             return EmbedFrame::default();
         }
-        let out = embed_frame::run_embed_frame_at(self, Some(at));
+        let mut out = embed_frame::run_embed_frame_at(self, Some(at));
+        // `poll`/`tx.wake_at` deadlines live in logical `rt.clock` (sum of frame `dt`s), not in
+        // `wall_clock` (monotonic wall elapsed). Using wall-clock here saturated overdue logical
+        // deadlines to `0.0`, which the host delay helper parked with no next frame.
+        out.wake_after_secs = out.wake_from_clock_secs;
         self.flush_frame_services();
         if out.drew {
             self.rt.notify_frame_presented();
