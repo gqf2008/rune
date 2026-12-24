@@ -237,6 +237,38 @@ Android-compatible APK runtime of older HarmonyOS releases.
   (pickers, notifications, deep links) retain their prior device-verification scope.
 
 
+- **RuneCord FreeSWITCH SIP (rsipstack) + symmetric RTP + Opus**: the RuneCord
+  example (`ohos/example/rune_ohos_discord/src/sip/`) integrates SIP over UDP via
+  `rsipstack` 0.8 (`default-features = false`, `platform-tokio`) and audio via
+  OHAudio + `opus-rs` (pure-Rust Opus codec, 48 kHz, preferred in SDP offer with
+  G.711 PCMA/PCMU fallback and RFC 4733 DTMF telephone-event). Features include
+  digest-authenticated REGISTER with 300 s renewal and 25 s CRLF NAT keepalive,
+  persisted settings in the app sandbox (`preferences/rune-cord/sip_account.cfg`,
+  `Debug` redacts the password; base-16 field encoding only, not encryption),
+  outbound calls (`9196` echo, `3000` conference, any extension), incoming call
+  accept/reject with global banner and in-modal buttons, mute / hold (both clear
+  encoder queues so muted audio never replays late), clean local hangup without
+  waiting on BYE callback delivery, and an explicit call UI state machine
+  (`SipCallState` stepped by `step_call_ui`). Symmetric RTP uses a single bound
+  UDP socket per leg, latches to the peer's observed RTP source (ignoring SDP
+  port mismatches behind NAT), re-latches on source rebind, and keeps RTCP/
+  telephone-event off the media PT. Each dialog transaction is driven on its
+  own spawned task (`InviteDialog::handle` loops on `tx.receive()` until ACK).
+
+  *SIP on-device verification (2026-12-25, HarmonyOS NEXT phone):* registered
+  against a real public FreeSWITCH server (UDP 8050 profile, digest auth, 300 s
+  expiry) and completed `9196` echo and `3000` conference calls with continuous
+  two-way RTP (~50 pkt/s each direction, zero loss on test windows), symmetric
+  RTP source latch, mute keepalive and immediate clean hangup. That FreeSWITCH
+  profile's `codec-prefs` answered PCMA only, so live server calls used G.711
+  PCMA after offering Opus first; LAN peer tests forcing an `opus/48000/2`
+  answer verified on-device Opus TX (PT 102, 20 ms frames, RTP timestamp step
+  960, ~50 pkt/s) and Opus RX decoding. Incoming call accept (two-way RTP past
+  the 32 s UAS ACK timer) and reject (`603 Decline`) were verified against a LAN
+  SIP test peer, along with DTMF `telephone-event` delivery and BYE direction
+  labels. Real FreeSWITCH point-to-point calling between two extensions still
+  requires a second test extension on the server.
+
 ## Target caveat
 
 Rust's OHOS targets report `target_os = "linux"` and `target_env = "ohos"`

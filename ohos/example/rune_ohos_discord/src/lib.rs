@@ -8,6 +8,7 @@ mod data;
 #[allow(dead_code)]
 mod icons;
 mod overlays;
+mod sip;
 mod sidebar;
 mod theme;
 mod voice;
@@ -57,6 +58,7 @@ pub enum Pop {
     Pinned,
     Profile(usize),
     Settings,
+    Sip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub struct State {
     pub members_visible: bool,
     pub voice: Option<(usize, usize)>,
     pub voice_ui: voice::VoiceUi,
+    pub sip: sip::SipUi,
     pub mic_muted: bool,
     pub deafened: bool,
     pub dark: bool,
@@ -143,6 +146,7 @@ impl Default for State {
             members_visible: true,
             voice: None,
             voice_ui: voice::VoiceUi::default(),
+            sip: sip::SipUi::default(),
             mic_muted: false,
             deafened: false,
             dark: true,
@@ -383,6 +387,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= voice::poll_voice(s, now, tx);
+    changed |= sip::poll_sip(s, now, tx);
     changed
 }
 
@@ -506,7 +511,10 @@ pub fn handle_open_url(s: &mut State, url: &str, tx: &mut Tx) {
     let short: String = url.chars().take(34).collect();
     let ellipsis = if url.chars().count() > 34 { "…" } else { "" };
     s.drawer = Drawer::None;
-    if url.contains("settings") {
+    if url.contains("sip") {
+        s.pop = Pop::Sip;
+        s.show_toast(&format!("🔗 深链打开 SIP 电话：{short}{ellipsis}"), tx);
+    } else if url.contains("settings") {
         s.pop = Pop::Settings;
         s.show_toast(&format!("🔗 深链打开设置：{short}{ellipsis}"), tx);
     } else if url.contains("light") {
@@ -542,6 +550,7 @@ pub fn build_app() -> App<State> {
             ("emoji", |s: &mut State| s.pop = Pop::ComposerEmoji),
             ("profile", |s: &mut State| s.pop = Pop::Profile(2)),
             ("settings", |s: &mut State| s.pop = Pop::Settings),
+            ("sip", |s: &mut State| s.sip_open_modal()),
             ("pinned", |s: &mut State| s.pop = Pop::Pinned),
             ("light", |s: &mut State| s.dark = false),
         ],
@@ -579,6 +588,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(body);
     }
 
+    root = sip::ui::append_overlays(s, root, p, w, h, kb);
     if s.pop != Pop::None {
         root = root.child(overlays::popover_layer(s, p, w, h, narrow, kb));
     }

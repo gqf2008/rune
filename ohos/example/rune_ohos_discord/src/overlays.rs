@@ -80,6 +80,7 @@ pub fn popover_layer(s: &State, p: Palette, w: f32, h: f32, narrow: bool, kb: f3
             let cw = (w - 32.0).min(520.0);
             return modal_layer(w, h, cw, p.scrim, settings_card(s, p, w, h), 40.0);
         }
+        Pop::Sip => return crate::sip::ui::sip_modal_layer(s, p, w, h, kb),
     };
     el().absolute(0.0, 0.0).w(w).h(h)
         .child(scrim_layer(w, h, dim(0)))

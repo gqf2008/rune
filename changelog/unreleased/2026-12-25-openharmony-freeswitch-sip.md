@@ -1,0 +1,1 @@
+- Add FreeSWITCH SIP (rsipstack), symmetric RTP, and Opus (opus-rs) with G.711 fallback to the OpenHarmony RuneCord example, supporting registration, outbound and incoming calls, echo/conference targets, mute/hold, DTMF and persisted account settings.

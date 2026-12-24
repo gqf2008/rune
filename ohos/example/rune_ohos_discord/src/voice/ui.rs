@@ -334,6 +334,13 @@ pub fn prefs_card(s: &State, p: Palette) -> El {
                     s.show_toast(&format!("麦克风权限：{}", s.voice_ui.permission_label()), tx);
                 })),
         )
+
+        .child(
+            row().w_full().pt(6.0).gap(8.0)
+                .child(el().key("voice-sip-btn").grow(1.0).h(36.0).center().radius(7.0).fill(p.blurp)
+                    .child(label("📞 SIP 电话 / FreeSWITCH 会议（P2P · 3000）", 12.5, 600.0, p.text))
+                    .on_press(|s: &mut State, _tx: &mut rune::Tx| s.sip_open_modal())),
+        )
 }
 
 pub fn voice_settings_extra(s: &State, p: Palette) -> El {

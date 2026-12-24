@@ -300,6 +300,10 @@ impl State {
     }
 
     pub fn start_voice_recording(&mut self, tx: &mut Tx) {
+        if self.sip.mic_exclusive() {
+            self.show_toast("SIP 通话中，结束通话后再录制语音消息", tx);
+            return;
+        }
         self.pop = crate::Pop::None;
         let channel = (self.server, self.active_channel_idx());
         self.run_recorder_event(
@@ -428,7 +432,8 @@ pub fn poll_voice(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     let rec_active = s.voice_ui.is_recording();
     let call_active = matches!(s.voice_ui.call, CallState::InRoom { .. } | CallState::MicTest { .. });
-    let mic_needed = rec_active || call_active;
+    // SIP media owns OHAudio mic exclusively during SIP calls so two capturers never fight.
+    let mic_needed = (rec_active || call_active) && !s.sip.mic_exclusive();
     let muted = s.mic_muted || s.deafened;
 
     if mic_needed && !s.voice_ui.engine.input_open() {

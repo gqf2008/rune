@@ -12,6 +12,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 rune = { path = "../../../crates/rune", default-features = true }
 rune-notify = { path = "../../../crates/rune-notify" }
+rsipstack = { version = "0.8.13", default-features = false, features = ["platform-tokio"] }
+opus-rs = "0.1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 rune = { path = "../../../crates/rune", features = ["test-support"] }
