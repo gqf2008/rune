@@ -6,6 +6,7 @@ use crate::runtime::paint::paint_ext::*;
 #[doc(hidden)] pub mod icon;
 #[cfg(any(feature = "retained-paint", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub mod live_fill;
+#[doc(hidden)] pub mod rounded_clip;
 #[doc(hidden)] pub mod shader;
 #[doc(hidden)] pub mod shape;
 #[doc(hidden)] pub mod shape_patch;

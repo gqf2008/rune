@@ -20,7 +20,7 @@ fn area(r: [f32; 4]) -> f32 {
 }
 
 #[test]
-fn a_big_shadow_draws_as_four_bands_around_the_box() {
+fn a_big_rounded_shadow_draws_as_eight_bands_around_the_box() {
     let mut out = Vec::new();
     let caster = [100.0, 100.0, 1000.0, 600.0];
     push_shadow(&mut out, shadow([100.0, 104.0, 1000.0, 600.0], 4.0), caster, [16.0; 4]);
