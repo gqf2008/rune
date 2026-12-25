@@ -540,7 +540,7 @@ fn color_matrix_opacity_keeps_offset_shadow_unbanded_while_alpha_preserving_matr
     );
     rt_gray.frame(0.0);
     let banded = rt_gray.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0).count();
-    assert_eq!(banded, 4, "alpha-preserving grayscale matrix must still band offset shadow");
+    assert_eq!(banded, 8, "alpha-preserving grayscale matrix must still band rounded offset shadow");
 }
 
 #[test]

@@ -665,7 +665,7 @@ fn crisp_ring_and_opaque_offset_shadows_band_disjointly_and_fall_back_safely() {
     };
     let (offset_out, hash_a) = hash_at_y(40.0);
     let (_, hash_b) = hash_at_y(600.0);
-    assert_eq!(offset_out.len(), 4, "dark-mode -0.5px offset behind r=10 opaque caster emits 4 bands");
+    assert_eq!(offset_out.len(), 8, "dark-mode -0.5px offset behind r=10 opaque caster emits 8 strips");
     assert!(offset_out.iter().all(|i| i.params == [0.0, KIND_RECT, 0.0, 1.0] && i.fill[3] > 0.0 && i.border == [0.0; 4]));
     let offset_area = assert_disjoint_windows(&rect_band_windows(&offset_out), "dark-mode -0.5px offset");
     assert!(offset_area < 1002.0 * 802.0 * 0.10, "offset band area {offset_area} must be << full rect");
@@ -710,7 +710,7 @@ fn crisp_ring_and_opaque_offset_shadows_band_disjointly_and_fall_back_safely() {
         .copied()
         .filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0)
         .collect();
-    assert_eq!(banded_in_layer.len(), 8, "both crisp shadows band upright inside the rotated layer");
+    assert_eq!(banded_in_layer.len(), 12, "ring (4) + offset shadow (8) band upright inside the rotated layer");
 }
 
 #[test]
@@ -740,7 +740,7 @@ fn crisp_banded_shadows_match_unbanded_cpu_boot_pixels_byte_for_byte() {
     rt.frame(0.0);
 
     let banded_count = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0).count();
-    assert_eq!(banded_count, 12, "3 crisp shadows on 180x150 rounded box should emit 12 bands");
+    assert_eq!(banded_count, 18, "3 crisp shadows on 180x150 rounded box should emit 18 bands");
 
     // Collapse each shadow's consecutive bands back to one unbanded quad as the reference stream.
     let mut unbanded: Vec<Instance> = Vec::with_capacity(rt.instances.len());
@@ -793,11 +793,38 @@ fn own_round_preserves_opaque_caster_guards_ancestor_tighter_bounds_and_larger_r
         None,
         Some(([44.0, 40.0, 440.0, 340.0], [16.0; 4])),
     ));
-    assert!(!super::own_round_preserves_opaque_caster(
+    // Ancestor rounded clip whose corner cutouts miss `box_rect` preserves opaque caster.
+    assert!(super::own_round_preserves_opaque_caster(
         box_rect,
         [16.0; 4],
         Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
         Some((box_edges, [16.0; 4])),
+    ));
+    assert!(super::own_round_preserves_opaque_caster(
+        box_rect,
+        [16.0; 4],
+        Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
+        Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
+    ));
+
+    // Ancestor rounded clip whose corner cutouts overlap `box_rect` (including 0.5 px AA slack) falls back.
+    assert!(!super::own_round_preserves_opaque_caster(
+        [0.0, 0.0, 400.0, 300.0],
+        [16.0; 4],
+        Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
+        Some(([0.0, 0.0, 400.0, 300.0], [16.0; 4])),
+    ));
+    assert!(!super::own_round_preserves_opaque_caster(
+        [8.0, 8.0, 400.0, 300.0],
+        [16.0; 4],
+        Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
+        Some(([8.0, 8.0, 408.0, 308.0], [16.0; 4])),
+    ));
+    assert!(super::own_round_preserves_opaque_caster(
+        [8.5, 8.5, 400.0, 300.0],
+        [16.0; 4],
+        Some(([0.0, 0.0, 480.0, 380.0], [24.0; 4])),
+        Some(([8.5, 8.5, 408.5, 308.5], [16.0; 4])),
     ));
 }
 
@@ -847,11 +874,17 @@ fn self_clipped_opaque_rounded_sheet_bands_outer_shadows_and_tighter_ancestor_fa
         );
         rt.frame(0.0);
         let sh = shadows_of(&rt.instances, KIND_SHADOW);
-        assert_eq!(sh.len(), 4, "continuous={continuous}: self-clipped opaque rounded sheet must emit 4 shadow bands");
-        assert!(sh.iter().all(|q| q.uv[2] < 0.0), "continuous={continuous}: all 4 shadow bands must carry uv.z < 0");
+        assert_eq!(sh.len(), 8, "continuous={continuous}: self-clipped opaque rounded sheet must emit 8 shadow strips");
+        assert!(sh.iter().all(|q| q.uv[2] < 0.0), "continuous={continuous}: all 8 shadow strips must carry uv.z < 0");
+        let sh_windows: Vec<[f32; 4]> = sh.iter().map(|i| {
+            let [x, y, w, h] = i.rect;
+            let g = i.params[2] * 3.0 + 1.0;
+            [(x - g).max(x + i.uv[0]), (y - g).max(y + i.uv[1]), (x + w + g).min(x - i.uv[2]), (y + h + g).min(y + i.uv[3])]
+        }).collect();
+        assert_disjoint_windows(&sh_windows, "self-clipped rounded sheet shadow");
     }
 
-    // 2. Crisp offset shadow on a self-clipped opaque rounded sheet bands into 4 quads and matches
+    // 2. Crisp offset shadow on a self-clipped opaque rounded sheet bands into 8 strips and matches
     //    unbanded CPU pixels byte-for-byte.
     let mut rt_crisp = Runtime::new(
         fill,
@@ -872,12 +905,29 @@ fn self_clipped_opaque_rounded_sheet_bands_outer_shadows_and_tighter_ancestor_fa
     );
     rt_crisp.frame(0.0);
     let banded_crisp = rt_crisp.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0).count();
-    assert_eq!(banded_crisp, 4, "crisp offset shadow on self-clipped opaque rounded sheet must emit 4 bands");
+    assert_eq!(banded_crisp, 8, "crisp offset shadow on self-clipped opaque rounded sheet must emit 8 strips");
     let mut unbanded = Vec::with_capacity(rt_crisp.instances.len());
     for &inst in &rt_crisp.instances {
         if inst.kind() == Some(crate::render::Kind::Rect) && inst.uv[2] < 0.0 {
             let whole = Instance { uv: [0.0; 4], ..inst };
-            if unbanded.last().is_none_or(|prev| bytemuck::bytes_of(prev) != bytemuck::bytes_of(&whole)) {
+            let same_shape = |a: &Instance, b: &Instance| {
+                a.rect == b.rect
+                    && a.radii == b.radii
+                    && a.fill == b.fill
+                    && a.border == b.border
+                    && a.params == b.params
+                    && a.uv == b.uv
+                    && a.clip == b.clip
+                    && a.fade[..3] == b.fade[..3]
+            };
+            if let Some(prev) = unbanded.last_mut().filter(|prev| same_shape(prev, &whole)) {
+                // Per-band `clear_untouched_clip_corners` prunes untouched corners differently on
+                // each strip; merge back the union of active clip radii for the unbanded reference.
+                let pa = crate::render::unpack_clip_radii(prev.fade[3]);
+                let wb = crate::render::unpack_clip_radii(whole.fade[3]);
+                let merged = std::array::from_fn(|k| if pa[k].abs() >= wb[k].abs() { pa[k] } else { wb[k] });
+                prev.fade[3] = crate::render::pack_clip_radii(prev.clip, merged);
+            } else {
                 unbanded.push(whole);
             }
         } else {

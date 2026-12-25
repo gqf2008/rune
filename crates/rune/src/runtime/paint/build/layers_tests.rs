@@ -282,7 +282,8 @@ fn scroll_viewport_inside_rounded_pane_skips_or_opens_layer_by_geometry() {
     });
     assert_eq!(layer_count(&rt), 0, "left sidebar trims right corners without a layer");
     let fill = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect)).expect("fill");
-    assert_eq!(unpack_clip_radii(fill.fade[3]), [16.0, 0.0, 0.0, 16.0]);
+    assert_eq!(fill.fade[3], 0);
+    assert_eq!(fill.radii, [16.0, 0.0, 0.0, 16.0]);
 
     // 4. Non-uniform diagonal clip_corners cleared individually.
     let rt = run(|_, _| {
@@ -347,7 +348,8 @@ fn nested_rounded_clips_skip_layer_when_contained_and_isolate_on_overlap() {
     assert_eq!(layer_count(&rt), 0);
     let fill = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect)).expect("fill");
     assert_eq!(fill.clip, [16.0, 60.0, 224.0, 104.0]);
-    assert_eq!(unpack_clip_radii(fill.fade[3]), [8.0; 4]);
+    assert_eq!(fill.fade[3], 0);
+    assert_eq!(fill.radii, [8.0; 4]);
 
     // Concentric r_in = 12 inside r_out = 16 with 4 pt padding.
     let rt = run(|_, _| {
@@ -400,7 +402,11 @@ fn nested_rounded_clips_skip_layer_when_contained_and_isolate_on_overlap() {
     });
     assert_eq!(layer_count(&rt), 0);
     let fill = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect)).expect("fill");
-    assert_eq!(unpack_clip_radii(fill.fade[3]), [8.0, 8.0, 0.0, 0.0]);
+    let eff = |i: &crate::render::Instance| {
+        let cr = unpack_clip_radii(i.fade[3]);
+        std::array::from_fn::<f32, 4, _>(|k| if cr[k] != 0.0 { cr[k] } else { i.radii[k] })
+    };
+    assert_eq!(eff(fill), [8.0, 8.0, 0.0, 0.0]);
 
     // Continuous outer containing circular inner keeps inner's positive radii with zero layers.
     let rt = run(|_, _| {
@@ -411,7 +417,8 @@ fn nested_rounded_clips_skip_layer_when_contained_and_isolate_on_overlap() {
     });
     assert_eq!(layer_count(&rt), 0);
     let fill = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect)).expect("fill");
-    assert_eq!(unpack_clip_radii(fill.fade[3]), [8.0; 4]);
+    assert_eq!(fill.fade[3], 0);
+    assert_eq!(fill.radii, [8.0; 4]);
 
     // Overlapping small inner radius (pokes past outer r=16 corner) requires a layer.
     let rt = run(|_, _| {
@@ -460,7 +467,8 @@ fn truncated_and_single_line_text_inside_rounded_card_skip_layer_when_clear() {
     rt_clear.frame(0.0);
     assert_eq!(layer_count(&rt_clear), 0, "clear overflowing truncate() label skips layer");
     let card_fill = rt_clear.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect)).expect("card fill");
-    assert_eq!(unpack_clip_radii(card_fill.fade[3]), [12.0; 4]);
+    assert_eq!(card_fill.fade[3], 0);
+    assert_eq!(card_fill.radii, [12.0; 4]);
     for g in rt_clear.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)) {
         assert_eq!(g.fade[3], 0, "narrowed truncate_clip glyph must not receive recentered mask radii");
     }
@@ -529,7 +537,7 @@ fn truncated_and_single_line_text_inside_rounded_card_skip_layer_when_clear() {
     rt_in_fit.frame(0.0);
     assert_eq!(layer_count(&rt_in_fit), 0, "clear fitting single_line input skips layer");
     for g in rt_in_fit.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph) && i.clip == [0.0, 0.0, 160.0, 80.0]) {
-        assert_eq!(unpack_clip_radii(g.fade[3]), [12.0; 4], "un-narrowed glyph retains ancestor mask radii");
+        assert_eq!(g.fade[3], 0, "glyph clear of rounded corners drops ancestor mask radii");
     }
 
     let mut rt_in_placeholder = Runtime::new(
@@ -560,7 +568,27 @@ fn truncated_and_single_line_text_inside_rounded_card_skip_layer_when_clear() {
     rt_in_flush.frame(0.0);
     assert_eq!(layer_count(&rt_in_flush), 0, "full-width single_line matching mask skips layer");
     for g in rt_in_flush.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)) {
-        assert_eq!(unpack_clip_radii(g.fade[3]), [12.0; 4]);
+        let [gx, gy, gw, gh] = g.rect;
+        let cut = [
+            (gx - 1.0).max(g.clip[0]),
+            (gy - 1.0).max(g.clip[1]),
+            (gx + gw + 1.0).min(g.clip[2]),
+            (gy + gh + 1.0).min(g.clip[3]),
+        ];
+        let expected: [f32; 4] = std::array::from_fn(|k| {
+            let (dx, dy) = match k {
+                0 => (cut[0] - g.clip[0], cut[1] - g.clip[1]),
+                1 => (g.clip[2] - cut[2], cut[1] - g.clip[1]),
+                2 => (g.clip[2] - cut[2], g.clip[3] - cut[3]),
+                _ => (cut[0] - g.clip[0], g.clip[3] - cut[3]),
+            };
+            if dx < 12.0 && dy < 12.0 && (12.0 - dx + 0.5_f32).hypot(12.0 - dy + 0.5) > 11.5 {
+                12.0
+            } else {
+                0.0
+            }
+        });
+        assert_eq!(unpack_clip_radii(g.fade[3]), expected);
     }
 
     let mut rt_in_corner = Runtime::new(

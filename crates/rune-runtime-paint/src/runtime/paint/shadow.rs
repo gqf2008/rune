@@ -18,18 +18,26 @@ use crate::runtime::tracks as motion_tracks;
     pcold_rounded: Option<([f32; 4], [f32; 4])>,
     own_round: Option<([f32; 4], [f32; 4])>,
 ) -> bool {
-    if pcold_rounded.is_some() {
-        return false;
-    }
-    let Some((mask_r, clip_r)) = own_round else {
-        return true;
-    };
     let box_edges = [
         box_rect[0],
         box_rect[1],
         box_rect[0] + box_rect[2],
         box_rect[1] + box_rect[3],
     ];
+    if let Some((pc_mask, pc_radii)) = pcold_rounded {
+        if !super::content::clip::box_clear_of_rounded_clip(box_edges, pc_mask, pc_radii) {
+            return false;
+        }
+    }
+    let Some((mask_r, clip_r)) = own_round else {
+        return true;
+    };
+    if let Some((pc_mask, pc_radii)) = pcold_rounded
+        && mask_r == pc_mask
+        && clip_r == pc_radii
+    {
+        return true;
+    }
     mask_r == box_edges
         && super::content::clip::residual_clip_radii(box_edges, box_radii, mask_r, clip_r).is_none()
 }

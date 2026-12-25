@@ -24,16 +24,17 @@ fn a_big_shadow_draws_as_four_bands_around_the_box() {
     let mut out = Vec::new();
     let caster = [100.0, 100.0, 1000.0, 600.0];
     push_shadow(&mut out, shadow([100.0, 104.0, 1000.0, 600.0], 4.0), caster, [16.0; 4]);
-    assert_eq!(out.len(), 4);
+    assert_eq!(out.len(), 8);
     let grow = 4.0 * 3.0 + 1.0;
     let bands = windows(&out, grow);
+    assert_disjoint(&bands, "8-strip rounded shadow");
+    assert!(out.iter().all(|i| i.uv[2] <= -1.0));
     let quad = [100.0 - grow, 104.0 - grow, 1100.0 + grow, 704.0 + grow];
-    let hole = [117.0, 117.0, 1083.0, 683.0];
+    // Cross-shaped skipped interior: straight-edge box inset by 2 px minus four 15x15 corner flaps.
+    let inner = [102.0, 102.0, 1098.0, 698.0];
+    let skipped = area(inner) - 4.0 * 15.0 * 15.0;
     let total: f32 = bands.iter().map(|&b| area(b)).sum();
-    assert_eq!(total, area(quad) - area(hole), "the bands tile the quad around the hole");
-    for (a, b) in bands.iter().enumerate().flat_map(|(k, a)| bands[k + 1..].iter().map(move |b| (a, b))) {
-        assert_eq!(area([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]), 0.0, "bands never overlap");
-    }
+    assert_eq!(total, area(quad) - skipped, "the 8 strips tile the quad around the rounded caster interior");
     let whole = shadow([100.0, 104.0, 1000.0, 600.0], 4.0);
     assert!(out.iter().all(|i| (i.rect, i.radii, i.fill, i.params, i.clip) == (whole.rect, whole.radii, whole.fill, whole.params, whole.clip)), "each band shades as the whole did");
 }
@@ -120,17 +121,17 @@ fn crisp_offset_shadow_bands_omit_occluded_sides_and_fail_closed() {
         fade: [0; 4],
     };
 
-    // Rounded r=10 opaque caster with -0.5 px Y offset: 4 thin disjoint bands with grow = 1.0.
+    // Rounded r=10 opaque caster with -0.5 px Y offset: 8 thin disjoint strips with grow = 1.0.
     let mut out = Vec::new();
     let caster = [260.0, 40.0, 1000.0, 800.0];
     push_shadow(&mut out, crisp_rect([260.0, 39.5, 1000.0, 800.0], [10.0; 4]), caster, [10.0; 4]);
-    assert_eq!(out.len(), 4);
+    assert_eq!(out.len(), 8);
     let bands = windows(&out, 1.0);
     assert_disjoint(&bands, "rounded -0.5px crisp shadow");
     let quad = [259.0, 38.5, 1261.0, 840.5];
-    let hole = [271.0, 51.0, 1249.0, 829.0];
+    let skipped = area([262.0, 42.0, 1258.0, 838.0]) - 4.0 * 9.0 * 9.0;
     let total: f32 = bands.iter().map(|&b| area(b)).sum();
-    assert_eq!(total, area(quad) - area(hole));
+    assert_eq!(total, area(quad) - skipped);
     assert!(total < area(quad) * 0.10);
 
     // Square caster shifted up by 2 px: bottom edge is fully occluded, emitting 3 disjoint bands.
@@ -477,4 +478,127 @@ fn banded_circular_rings_match_unbanded_cpu_boot_pixels_byte_for_byte() {
         bgra
     };
     assert_eq!(paint_rt(&rt.instances), paint_rt(&unbanded), "banded circular spread ring must match unbanded bytes");
+}
+
+#[test]
+fn rounded_eight_strip_shadow_bands_are_disjoint_clip_aligned_and_interior_only() {
+    use crate::pixels::ImageAtlas;
+    use crate::render::cpu_boot::{self, Scene as CpuScene, Target as CpuTarget};
+    use crate::text::Atlas;
+
+    let crisp_rect = |rect: [f32; 4], radii: [f32; 4], clip: [f32; 4]| Instance {
+        rect,
+        radii,
+        fill: [0.5, 0.5, 0.5, 0.5],
+        border: [0.0; 4],
+        params: [0.0, KIND_RECT, 0.0, 1.0],
+        uv: [0.0; 4],
+        clip,
+        fade: [0; 4],
+    };
+
+    // Fractional clip crossing the straight left and top margins keeps skipped pixels strictly
+    // inside `[ceil(clip.xy), floor(clip.zw)]` and inside the opaque caster interior.
+    let caster = [20.0, 20.0, 220.0, 200.0];
+    let radii = [16.0; 4];
+    let clip = [28.5, 25.5, 232.25, 214.75];
+    let shadow_inst = crisp_rect([20.0, 22.0, 220.0, 200.0], radii, clip);
+    let caster_inst = Instance { fill: [0.0, 0.0, 0.0, 1.0], rect: caster, ..shadow_inst };
+    let mut banded = Vec::new();
+    push_shadow(&mut banded, shadow_inst, caster, radii);
+    assert!((5..=8).contains(&banded.len()), "expected 8-strip path, got {} strips", banded.len());
+    assert!(banded.iter().all(|i| i.uv[2] <= -1.0));
+    let bw = windows(&banded, 1.0);
+    assert_disjoint(&bw, "clip-aligned 8-strip shadow");
+
+    // Every integer pixel center omitted by the strips must lie strictly inside both the integer
+    // safe clip interior and the opaque caster box (away from all 4 corner squares).
+    let e = radii[0] + 1.0;
+    for py in 20..225 {
+        for px in 20..245 {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let in_quad = fx >= 19.0 && fx <= 241.0 && fy >= 21.0 && fy <= 223.0;
+            let covered = bw.iter().any(|b| fx >= b[0] && fx <= b[2] && fy >= b[1] && fy <= b[3]);
+            if in_quad && !covered {
+                assert!(
+                    fx >= clip[0].ceil() && fx <= clip[2].floor() && fy >= clip[1].ceil() && fy <= clip[3].floor(),
+                    "omitted pixel ({fx}, {fy}) escapes integer-aligned clip {clip:?}",
+                );
+                let in_straight_x = fx >= caster[0] + e && fx <= caster[0] + caster[2] - e && fy >= caster[1] + 2.0 && fy <= caster[1] + caster[3] - 2.0;
+                let in_straight_y = fy >= caster[1] + e && fy <= caster[1] + caster[3] - e && fx >= caster[0] + 2.0 && fx <= caster[0] + caster[2] - 2.0;
+                assert!(in_straight_x || in_straight_y, "omitted pixel ({fx}, {fy}) is outside opaque caster straight interior");
+            }
+        }
+    }
+
+    let atlas = Atlas::new();
+    let images = ImageAtlas::default();
+    let paint = |insts: &[Instance]| {
+        let mut bgra = vec![0u8; 260 * 240 * 4];
+        let scene = CpuScene::new(insts, &atlas, &images, (260, 240), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(scene.needs_gpu(), None);
+        cpu_boot::paint(&scene, &mut CpuTarget::new(&mut bgra, 260, 240), 1).expect("cpu_boot paints");
+        bgra
+    };
+    banded.push(caster_inst);
+    assert_eq!(paint(&banded), paint(&[shadow_inst, caster_inst]), "8-strip clipped shadow must match unbanded bytes");
+
+    // Continuous corners (`r < 0`) also trigger 8-strip mode when hole >= MIN_HOLE.
+    let mut cont_out = Vec::new();
+    push_shadow(&mut cont_out, shadow([100.0, 104.0, 1000.0, 600.0], 4.0), [100.0, 100.0, 1000.0, 600.0], [-16.0; 4]);
+    assert_eq!(cont_out.len(), 8);
+    assert_disjoint(&windows(&cont_out, 13.0), "continuous 8-strip shadow");
+}
+
+#[test]
+fn rounded_eight_strip_shadow_fails_closed_when_hole_or_inputs_disallow_banding() {
+    let caster = [100.0, 100.0, 200.0, 200.0];
+    let base = shadow([100.0, 104.0, 200.0, 200.0], 4.0);
+
+    // Small corner inset `e <= 4.0` (radius 3 -> e = 4.0) stays on the 4-band path.
+    let mut small_r = Vec::new();
+    push_shadow(&mut small_r, base, caster, [3.0; 4]);
+    assert_eq!(small_r.len(), 4);
+    assert_disjoint(&windows(&small_r, 13.0), "4-band e=4.0 shadow");
+
+    // Large corner radius pushing hole below MIN_HOLE (96 px) fails closed to 1 whole quad.
+    let mut tiny_hole = Vec::new();
+    push_shadow(&mut tiny_hole, base, caster, [52.0; 4]);
+    assert_eq!(tiny_hole.len(), 1);
+    assert_eq!(tiny_hole[0].uv, [0.0; 4]);
+
+    // Pre-existing `uv`, non-zero `fade`, non-finite `clip`, and non-finite `params[2]` fail closed.
+    let bad_cases = [
+        ("non-zero uv", Instance { uv: [0.0, 0.0, 200.0, 200.0], ..base }),
+        ("non-zero fade", Instance { fade: [0, 0, 0, 8.0f32.to_bits()], ..base }),
+        ("NaN clip", Instance { clip: [f32::NAN, 0.0, 400.0, 400.0], ..base }),
+        ("NaN sigma", Instance { params: [0.0, KIND_SHADOW, f32::NAN, 1.0], ..base }),
+    ];
+    for (label, inst) in bad_cases {
+        let mut out = Vec::new();
+        push_shadow(&mut out, inst, caster, [16.0; 4]);
+        assert_eq!(out.len(), 1, "{label}: must fail closed to 1 quad");
+        assert_eq!(out[0].uv, inst.uv, "{label}: fallback must leave uv unchanged");
+    }
+
+    // Nudge guard: `0 < cx0 < 1` and `0 < ix0 < 1` keep all emitted `uv[2] <= -1.0`.
+    let mut nudged_cx0 = Vec::new();
+    push_shadow(
+        &mut nudged_cx0,
+        Instance { rect: [116.5, 100.0, 400.0, 400.0], ..base },
+        [100.0, 100.0, 400.0, 400.0],
+        [16.0; 4],
+    );
+    assert!(nudged_cx0.iter().all(|i| i.uv[2] <= -1.0));
+    assert_disjoint(&windows(&nudged_cx0, 13.0), "nudged cx0 8-strip shadow");
+
+    let mut nudged_ix0 = Vec::new();
+    push_shadow(
+        &mut nudged_ix0,
+        Instance { rect: [101.5, 100.0, 400.0, 400.0], ..base },
+        [100.0, 100.0, 400.0, 400.0],
+        [16.0; 4],
+    );
+    assert!(nudged_ix0.iter().all(|i| i.uv[2] <= -1.0));
+    assert_disjoint(&windows(&nudged_ix0, 13.0), "nudged ix0 8-strip shadow");
 }

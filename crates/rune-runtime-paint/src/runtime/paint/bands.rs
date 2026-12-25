@@ -38,6 +38,62 @@ const MIN_HOLE: f32 = 96.0;
     } else {
         1.0 + inst.params[2] * 2.0
     };
+    // For rounded opaque casters with large corner insets (`e > 4`), the straight middles stay
+    // opaque all the way to `2.0 px` from the box edges; emit 8 disjoint strips (4 outer strips +
+    // 4 corner flaps) instead of 4 thick corner-inset bands that shade hidden interior pixels.
+    let [qx0, qy0, qx1, qy1] = [-grow, -grow, inst.rect[2] + grow, inst.rect[3] + grow];
+    if e > 4.0
+        && inst.uv == [0.0; 4]
+        && grow.is_finite()
+        && grow >= 0.0
+        && [qx0, qy0, qx1, qy1].iter().all(|v| v.is_finite())
+        && qx1 >= 1.0
+        && qy1 > qy0
+        && qx1 > qx0
+        && [hx0, hy0, hx1, hy1].iter().all(|v| v.is_finite())
+    {
+        let s = 2.0_f32;
+        let sx0 = (x + s).max(inst.clip[0].ceil() - rx);
+        let sy0 = (y + s).max(inst.clip[1].ceil() - ry);
+        let sx1 = (x + w - s).min(inst.clip[2].floor() - rx);
+        let sy1 = (y + h - s).min(inst.clip[3].floor() - ry);
+        let mut cx0 = hx0.max(qx0);
+        let cy0 = hy0.max(qy0);
+        let cx1 = hx1.min(qx1);
+        let cy1 = hy1.min(qy1);
+        if cx0 > qx0 && cx0 < 1.0 {
+            cx0 = 1.0;
+        }
+        if cx1 - cx0 >= MIN_HOLE
+            && cy1 - cy0 >= MIN_HOLE
+            && [sx0, sy0, sx1, sy1].iter().all(|v| v.is_finite())
+        {
+            let mut ix0 = sx0.max(qx0).min(cx0);
+            let iy0 = sy0.max(qy0).min(cy0);
+            let ix1 = sx1.min(qx1).max(cx1);
+            let iy1 = sy1.min(qy1).max(cy1);
+            if ix0 > qx0 && ix0 < 1.0 {
+                ix0 = 1.0;
+            }
+            if ix0 < cx0 || iy0 < cy0 || ix1 > cx1 || iy1 > cy1 {
+                for [x0, y0, x1, y1] in [
+                    [qx0, qy0, qx1, iy0],
+                    [qx0, iy0, cx0, cy0],
+                    [cx1, iy0, qx1, cy0],
+                    [qx0, cy0, ix0, cy1],
+                    [ix1, cy0, qx1, cy1],
+                    [qx0, cy1, cx0, iy1],
+                    [cx1, cy1, qx1, iy1],
+                    [qx0, iy1, qx1, qy1],
+                ] {
+                    if x1 > x0 && y1 > y0 {
+                        out.push(Instance { uv: [x0, y0, -x1, y1], ..inst });
+                    }
+                }
+                return;
+            }
+        }
+    }
     push(out, inst, [hx0, hy0, hx1, hy1], grow);
 }
 
