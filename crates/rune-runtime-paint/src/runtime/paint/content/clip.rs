@@ -604,11 +604,13 @@ fn instance_draw_edges(inst: &Instance) -> Option<[f32; 4]> {
     let kind = inst.kind()?;
     let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = match kind {
         crate::render::Kind::Rect => {
+            if !inst.params[2].is_finite() { return None; }
             let pad = inst.params[2].max(0.0) * 2.0 + 1.0;
             if !pad.is_finite() { return None; }
             (x - pad, y - pad, x + w + pad, y + h + pad)
         }
         crate::render::Kind::Shadow => {
+            if !inst.params[2].is_finite() { return None; }
             let grow = inst.params[2].max(0.0) * 3.0 + 1.0;
             if !grow.is_finite() { return None; }
             (x - grow, y - grow, x + w + grow, y + h + grow)
@@ -621,6 +623,7 @@ fn instance_draw_edges(inst: &Instance) -> Option<[f32; 4]> {
         | crate::render::Kind::Radial
         | crate::render::Kind::Dashed
         | crate::render::Kind::Inset => {
+            if !inst.params[2].is_finite() { return None; }
             let pad = inst.params[2].max(0.0) * 2.0 + 1.0;
             if !pad.is_finite() { return None; }
             (x - pad, y - pad, x + w + pad, y + h + pad)
@@ -743,6 +746,10 @@ fn promote_flush_clip_radii(inst: &mut Instance, clip_radii: [f32; 4]) -> bool {
         return false;
     }
     let half_s = (w * 0.5).min(h * 0.5);
+    let cut_half_w = (cut[2] - cut[0]) * 0.5;
+    let cut_half_h = (cut[3] - cut[1]) * 0.5;
+    let same_x = shape_edges[0] == inst.clip[0] && shape_edges[2] == inst.clip[2];
+    let same_y = shape_edges[1] == inst.clip[1] && shape_edges[3] == inst.clip[3];
     let mut has_pos = inst.radii.iter().any(|&v| v > 0.0);
     let mut has_neg = inst.radii.iter().any(|&v| v < 0.0);
     let mut next = inst.radii;
@@ -759,7 +766,11 @@ fn promote_flush_clip_radii(inst: &mut Instance, clip_radii: [f32; 4]) -> bool {
             return false;
         }
         let (dx, dy) = corner_deltas(shape_edges, inst.clip, k);
-        if dx.abs() > 1e-4 || dy.abs() > 1e-4 || !corner_fits_cut(cut, inst.clip, rk) {
+        // For continuous corners (`corner_extent(rk) > |rk|`), keep the curve from crossing past
+        // `clip`'s midpoint into an adjacent corner when the rect extends beyond `clip` on that axis.
+        let e = crate::render::corner_extent(rk);
+        let fits_shape = (e + 1e-4 <= cut_half_w || same_x) && (e + 1e-4 <= cut_half_h || same_y);
+        if dx.abs() > 1e-4 || dy.abs() > 1e-4 || !corner_fits_cut(cut, inst.clip, rk) || !fits_shape {
             return false;
         }
         if rk > 0.0 { has_pos = true; } else { has_neg = true; }

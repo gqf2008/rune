@@ -193,7 +193,7 @@ fn dyadic_shadow_offsets_are_unchanged_and_hash_relative_is_position_invariant()
     };
     assert_eq!(hash_at(false, 584.0), hash_at(false, 427.0));
     assert_eq!(hash_at(true, 584.0), hash_at(true, 427.0));
-    assert_eq!(hash_at(true, 584.0).0, 4);
+    assert_eq!(hash_at(true, 584.0).0, 8);
 }
 
 #[test]

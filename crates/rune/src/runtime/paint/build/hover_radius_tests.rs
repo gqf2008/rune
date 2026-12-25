@@ -2,7 +2,7 @@
 use crate::runtime::paint::PaintSlotExt as _;
 use crate::color::{Color, hex};
 use crate::motion_gate::check::paint::S_RADIUS;
-use crate::render::{Instance, unpack_clip_radii};
+use crate::render::Instance;
 use crate::runtime::Node;
 use crate::runtime::commit::memo_reuse;
 use crate::{
@@ -389,7 +389,8 @@ fn explicit_descendant_clip_is_unaffected_by_hover_and_group_radius() {
     let rest_round = find_rect_at_all(&rt, 10.0, 10.0, 100.0);
     assert_eq!(rest_round.len(), 2);
     assert_eq!(rest_round[0].radii, [4.0; 4]);
-    assert_eq!(unpack_clip_radii(rest_round[1].fade[3]), [4.0; 4]);
+    assert_eq!(rest_round[1].fade[3], 0);
+    assert_eq!(rest_round[1].radii, [4.0; 4]);
 
     let rest_rect = find_rect_at_all(&rt, 130.0, 10.0, 100.0);
     assert_eq!(rest_rect.len(), 2);
@@ -405,8 +406,9 @@ fn explicit_descendant_clip_is_unaffected_by_hover_and_group_radius() {
     let hov_round = find_rect_at_all(&rt, 10.0, 10.0, 100.0);
     assert_eq!(hov_round.len(), 2);
     assert_eq!(hov_round[0].radii, [16.0; 4], "parent fill adopts hover_radius");
+    assert_eq!(hov_round[1].fade[3], 0, "flush explicit clip promotes into radii");
     assert_eq!(
-        unpack_clip_radii(hov_round[1].fade[3]),
+        hov_round[1].radii,
         [4.0; 4],
         "explicit clip_rounded on descendant must stay 4.0",
     );

@@ -271,6 +271,8 @@ pub mod runtime {
             pub use rune_runtime_paint::runtime::paint::content::shape;
             #[allow(unused_imports)]
             pub use rune_runtime_paint::runtime::paint::content::*;
+            #[path = "paint/content/clip_tests.rs"]
+            mod clip_tests;
             #[doc(hidden)]
             #[path = "."]
             pub mod shape_patch {
