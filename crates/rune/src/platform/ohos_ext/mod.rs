@@ -7,6 +7,7 @@ pub(crate) mod c_abi;
 pub(crate) mod haptics;
 pub(crate) mod input;
 pub(crate) mod links;
+pub(crate) mod network;
 pub(crate) mod picker;
 
 #[cfg(test)]

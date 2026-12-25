@@ -22,6 +22,8 @@
 //!    timeline cut boundaries.
 
 mod budget;
+#[cfg(any(target_env = "ohos", test))]
+pub(crate) mod ohos_pack;
 #[cfg(any(
     target_os = "linux",
     target_os = "android",

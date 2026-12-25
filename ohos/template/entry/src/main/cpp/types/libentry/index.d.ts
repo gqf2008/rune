@@ -50,6 +50,8 @@ export interface RuneNapiModule {
   completeNotificationPermission(enabled: boolean): void;
   /** Deliver microphone permission prompt result to Rust host bridge. */
   completeMicrophonePermission(enabled: boolean): void;
+  /** Deliver general runtime permission prompt result to `rune-core` permission bridge. */
+  completeOhosRuntimePermission(kind: number, requestId: number, granted: boolean): void;
   /** Deliver notification `WantAgent` tap payload JSON to `rune-notify`. */
   deliverNotificationClick(json: string): void;
 }

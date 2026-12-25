@@ -104,6 +104,7 @@ pub(crate) struct OhosLayerHost {
     _incoming: Option<crate::open_url::incoming::Listeners>,
     incoming_settled: bool,
     key_tracker: input::KeyTracker,
+    last_network_gen: u64,
 }
 
 impl OhosLayerHost {
@@ -200,6 +201,7 @@ impl OhosLayerHost {
             _incoming: incoming,
             incoming_settled: false,
             key_tracker: input::KeyTracker::default(),
+            last_network_gen: 0,
         })
     }
 
@@ -324,6 +326,18 @@ impl OhosLayerHost {
             self.frame_capture.receive_core(rt_core);
         }
         self.rt.drain_host_requests(self.system_dark);
+        if let Some((status, watch_gen)) =
+            crate::platform::ohos_ext::network::pending_network_change(self.last_network_gen)
+        {
+            self.last_network_gen = watch_gen;
+            self.rt.with_driver(
+                &mut |core: &mut RuntimeCore, app: &mut dyn AppDriver| {
+                    if !core.set_network_status(app, status) {
+                        core.notify_network_path_change_with_driver(app);
+                    }
+                },
+            );
+        }
         if !self.has_surface() || self.core.gpu.is_lost() {
             return EmbedFrame::default();
         }

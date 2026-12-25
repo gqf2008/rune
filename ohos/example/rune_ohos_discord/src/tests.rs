@@ -176,3 +176,21 @@ fn demo_notification_post_without_hooks_returns_false_cleanly() {
     // backend is host-native: the call must never panic and returns a boolean.
     let _ = crate::post_demo_notification();
 }
+
+
+#[test]
+fn periph_network_summary_and_frame_stats_format_cleanly() {
+    use crate::periph_diag::{frame_stats_text, network_summary_text, permission_state_text};
+    use rune::network_info::{NetworkKind, NetworkStatus, OhosNetworkDetails};
+    let d = OhosNetworkDetails {
+        iface_name: "wlan0".into(),
+        ipv4: vec!["192.168.1.20".parse().unwrap()],
+        validated: true,
+        ..Default::default()
+    };
+    let st = NetworkStatus::online_with(NetworkKind::Wifi);
+    let line = network_summary_text(st, &d);
+    assert!(line.contains("Wi-Fi") && line.contains("192.168.1.20") && line.contains("wlan0"));
+    assert_eq!(permission_state_text(rune::permission::PermissionState::Granted), "已授权");
+    assert_eq!(frame_stats_text("相机预览", 12, true), "相机预览：运行中 · 已收帧序号 12");
+}

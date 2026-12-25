@@ -22,6 +22,7 @@
 
 #[cfg(target_vendor = "apple")]
 #[doc(hidden)] pub mod apple;
+#[doc(hidden)] pub mod ohos;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]

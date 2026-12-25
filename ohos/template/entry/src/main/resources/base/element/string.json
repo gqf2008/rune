@@ -15,6 +15,18 @@
     {
       "name": "microphone_reason",
       "value": "用于语音通话、麦克风回听测试和发送语音消息"
+    },
+    {
+      "name": "camera_reason",
+      "value": "用于扫码、拍摄或视频通话时访问摄像头"
+    },
+    {
+      "name": "location_reason",
+      "value": "用于附近设备发现与位置相关功能"
+    },
+    {
+      "name": "bluetooth_reason",
+      "value": "用于连接蓝牙耳机与外设"
     }
   ]
 }

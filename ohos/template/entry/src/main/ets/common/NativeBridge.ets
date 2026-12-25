@@ -329,5 +329,17 @@ export class NativeBridge {
       console.error(`[NativeBridge] completeMicrophonePermission failed: ${JSON.stringify(err)}`);
     }
   }
+
+  /** Deliver general runtime permission prompt result to Rust. */
+  static completeOhosRuntimePermission(kind: number, requestId: number, granted: boolean): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.completeOhosRuntimePermission(kind, requestId, granted);
+    } catch (err) {
+      console.error(`[NativeBridge] completeOhosRuntimePermission failed: ${JSON.stringify(err)}`);
+    }
+  }
 }
 

@@ -26,6 +26,9 @@
 //!   capture via runtime-loaded (`dlopen`) GStreamer 1.0 (`v4l2src`, falling back to `pipewiresrc`
 //!   when no device ID is requested and no V4L2 capture node exists) pushing `memory:DMABuf` frames
 //!   into [`NativeSurface`] with a pooled CPU `NV12` / `BGRA` / `RGBA` fallback.
+//! - **OpenHarmony (`target_env = "ohos"`):** CameraKit NDK (`libohcamera`) enumeration and capture
+//!   into an `OH_ImageReceiverNative` YUV420 surface, packed to pooled NV12 frames on the receiver
+//!   callback thread. Runtime permission requests go through the shared OHOS permission bridge.
 //! - **Other targets / disabled features:** [`MediaPermission::Restricted`], an empty device list,
 //!   and [`CameraError::Unsupported`].
 //!
@@ -52,9 +55,12 @@
 )]
 mod apple;
 mod fake;
-#[cfg(any(target_os = "linux", test))]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+#[cfg_attr(not(all(target_os = "linux", not(target_env = "ohos"))), allow(dead_code))]
 mod linux;
+#[cfg(any(target_env = "ohos", test))]
+#[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
+mod ohos;
 #[cfg(test)]
 mod native_tests;
 #[cfg(test)]
@@ -64,7 +70,8 @@ mod types;
     all(target_os = "macos", feature = "macos-media"),
     all(target_os = "ios", feature = "ios-media"),
     all(target_os = "windows", feature = "windows-media"),
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
     all(
         target_arch = "wasm32",
         target_os = "unknown",
@@ -99,8 +106,10 @@ mod web;
 )]
 mod windows;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use self::linux as backend;
+#[cfg(target_env = "ohos")]
+use self::ohos as backend;
 #[cfg(all(
     target_arch = "wasm32",
     target_os = "unknown",
@@ -119,7 +128,8 @@ use apple as backend;
     all(target_os = "macos", feature = "macos-media"),
     all(target_os = "ios", feature = "ios-media"),
     all(target_os = "windows", feature = "windows-media"),
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
     all(
         target_arch = "wasm32",
         target_os = "unknown",
@@ -186,8 +196,10 @@ enum ActiveBackend {
     Apple(#[allow(dead_code)] apple::AppleSession),
     #[cfg(all(target_os = "windows", feature = "windows-media"))]
     Windows(#[allow(dead_code)] windows::WindowsSession),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Linux(#[allow(dead_code)] linux::LinuxSession),
+    #[cfg(target_env = "ohos")]
+    Ohos(#[allow(dead_code)] ohos::OhosSession),
     #[cfg(all(
         target_arch = "wasm32",
         target_os = "unknown",
@@ -258,7 +270,9 @@ impl fmt::Debug for Camera {
 /// Whether camera queries use the live platform backend: after [`crate::video::enable_playback`]
 /// on native hosts, and always in browser builds (which have no headless runtime mode).
 fn use_real_devices() -> bool {
-    cfg!(all(target_arch = "wasm32", target_os = "unknown")) || crate::video::playback_enabled()
+    cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+        || cfg!(target_env = "ohos")
+        || crate::video::playback_enabled()
 }
 
 #[cfg(any(
@@ -296,7 +310,7 @@ fn start_platform(
     windows::start(config, surface, state).map(ActiveBackend::Windows)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn start_platform(
     config: &CameraConfig,
     surface: &NativeSurface,
@@ -305,11 +319,21 @@ fn start_platform(
     linux::start(config, surface, state).map(ActiveBackend::Linux)
 }
 
+#[cfg(target_env = "ohos")]
+fn start_platform(
+    config: &CameraConfig,
+    surface: &NativeSurface,
+    state: Arc<CaptureState>,
+) -> Result<ActiveBackend, CameraError> {
+    ohos::start(config, surface, state).map(ActiveBackend::Ohos)
+}
+
 #[cfg(not(any(
     all(target_os = "macos", feature = "macos-media"),
     all(target_os = "ios", feature = "ios-media"),
     all(target_os = "windows", feature = "windows-media"),
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
     all(
         target_arch = "wasm32",
         target_os = "unknown",

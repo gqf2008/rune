@@ -1,7 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { abilityAccessCtrl, common, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, Permissions, wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from './NativeBridge';
@@ -556,6 +556,85 @@ export class HostServices {
       return true;
     } catch (err) {
       hilog.error(DOMAIN, TAG, `requestMicrophonePermission threw: ${JSON.stringify(err)}`);
+      return false;
+    }
+  }
+
+  private permissionNamesForKind(kind: number): Array<Permissions> {
+    switch (kind) {
+      case 1:
+        return ['ohos.permission.MICROPHONE'];
+      case 2:
+        return ['ohos.permission.CAMERA'];
+      case 3:
+        return ['ohos.permission.APPROXIMATELY_LOCATION'];
+      case 4:
+        return ['ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.LOCATION'];
+      case 5:
+        return ['ohos.permission.LOCATION_IN_BACKGROUND'];
+      case 6:
+        return ['ohos.permission.READ_IMAGEVIDEO'];
+      case 7:
+        return ['ohos.permission.WRITE_IMAGEVIDEO'];
+      case 8:
+        return ['ohos.permission.ACCESS_BLUETOOTH'];
+      default:
+        return [];
+    }
+  }
+
+  /** Tri-state check for Rust permission bridge: 1 granted, 2 denied, 0 unknown kind/error. */
+  checkRuntimePermission(kind: number): number {
+    const names = this.permissionNamesForKind(kind);
+    if (names.length === 0) {
+      return 0;
+    }
+    try {
+      const atManager = abilityAccessCtrl.createAtManager();
+      const tokenId = this.context.applicationInfo.accessTokenId;
+      for (const name of names) {
+        const st = atManager.checkAccessTokenSync(tokenId, name);
+        if (st !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+          return 2;
+        }
+      }
+      return 1;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `checkRuntimePermission failed: ${JSON.stringify(err)}`);
+      return 0;
+    }
+  }
+
+  /** Starts an async runtime permission prompt; result is delivered via NAPI completion callback. */
+  requestRuntimePermission(kind: number, requestId: number): boolean {
+    const names = this.permissionNamesForKind(kind);
+    if (names.length === 0) {
+      return false;
+    }
+    try {
+      if (this.checkRuntimePermission(kind) === 1) {
+        NativeBridge.completeOhosRuntimePermission(kind, requestId, true);
+        return true;
+      }
+      const atManager = abilityAccessCtrl.createAtManager();
+      atManager.requestPermissionsFromUser(this.context, names)
+        .then((res) => {
+          let granted = res.authResults.length === names.length;
+          for (const r of res.authResults) {
+            if (r !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+              granted = false;
+            }
+          }
+          hilog.info(DOMAIN, TAG, 'runtime permission result kind=%{public}d granted=%{public}s', kind, String(granted));
+          NativeBridge.completeOhosRuntimePermission(kind, requestId, granted);
+        })
+        .catch((err: Error) => {
+          hilog.error(DOMAIN, TAG, `runtime permission prompt failed: ${JSON.stringify(err)}`);
+          NativeBridge.completeOhosRuntimePermission(kind, requestId, false);
+        });
+      return true;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `requestRuntimePermission threw: ${JSON.stringify(err)}`);
       return false;
     }
   }

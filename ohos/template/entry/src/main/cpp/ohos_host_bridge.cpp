@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -53,6 +54,9 @@ __attribute__((weak)) void rune_notify_ohos_permission_result(int32_t enabled);
 __attribute__((weak)) void rune_notify_ohos_click_json(const uint8_t* utf8, size_t len);
 __attribute__((weak)) void rune_ohos_mic_set_permission_callback(uintptr_t cb);
 __attribute__((weak)) void rune_ohos_mic_permission_result(int32_t granted);
+__attribute__((weak)) void rune_ohos_permission_set_bridge(uintptr_t req_cb, uintptr_t check_cb, uintptr_t wake_cb);
+__attribute__((weak)) void rune_ohos_permission_result(int32_t kind, int64_t request_id, int32_t granted);
+void rune_ohos_bridge_wake_runtime_now();
 }
 
 namespace {
@@ -143,6 +147,22 @@ bool InvokeBoolService(const char* method, const std::vector<napi_value>& args) 
     if (vt != napi_boolean) return true; // methods without explicit boolean still dispatched
     bool ok = false;
     return napi_get_value_bool(g_servicesEnv, res, &ok) == napi_ok && ok;
+}
+
+bool InvokeIntService(const char* method, const std::vector<napi_value>& args, int32_t* out) {
+    if (std::this_thread::get_id() != g_mainThreadId || out == nullptr) return false;
+    napi_value obj = nullptr, fn = nullptr, res = nullptr;
+    if (!GetServicesMethod(method, &obj, &fn)) return false;
+    if (napi_call_function(g_servicesEnv, obj, fn, args.size(),
+                           args.empty() ? nullptr : args.data(), &res) != napi_ok || !res) {
+        ClearPendingException(g_servicesEnv);
+        return false;
+    }
+    ClearPendingException(g_servicesEnv);
+    napi_valuetype vt = napi_undefined;
+    napi_typeof(g_servicesEnv, res, &vt);
+    if (vt != napi_number) return false;
+    return napi_get_value_int32(g_servicesEnv, res, out) == napi_ok;
 }
 
 bool InvokeStringService(const char* method, std::string& out) {
@@ -376,9 +396,42 @@ void RunNotifyTaskOnUi(const std::shared_ptr<NotifyTask>& t) {
         t->rc = InvokeBoolService("requestNotificationEnable", {}) ? 1 : 0;
     } else if (t->kind == 5) {
         t->rc = InvokeBoolService("notificationEnabled", {}) ? 1 : 0;
-    } else {
-        // kind == 6: microphone permission prompt (non-blocking; result arrives via callback).
+    } else if (t->kind == 6) {
+        // Microphone permission prompt (non-blocking; result arrives via callback).
         t->rc = InvokeBoolService("requestMicrophonePermission", {}) ? 1 : 0;
+    } else if (t->kind == 7) {
+        // General permission prompt: payload is "<kind>:<requestId>"; result arrives via NAPI callback.
+        const char* s = t->payload.c_str();
+        char* end = nullptr;
+        long kind = std::strtol(s, &end, 10);
+        if (end == s || *end != ':') {
+            t->rc = 0;
+            return;
+        }
+        const char* rbegin = end + 1;
+        char* rend = nullptr;
+        long long reqId = std::strtoll(rbegin, &rend, 10);
+        if (rend == rbegin) {
+            t->rc = 0;
+            return;
+        }
+        napi_value kArg = nullptr, idArg = nullptr;
+        if (napi_create_int32(g_servicesEnv, static_cast<int32_t>(kind), &kArg) != napi_ok ||
+            napi_create_double(g_servicesEnv, static_cast<double>(reqId), &idArg) != napi_ok) {
+            t->rc = 0;
+            return;
+        }
+        t->rc = InvokeBoolService("requestRuntimePermission", {kArg, idArg}) ? 1 : 0;
+    } else {
+        // kind == 8: synchronous tri-state permission query (1 granted, 2 denied, 0 unknown).
+        int32_t kind = static_cast<int32_t>(std::strtol(t->payload.c_str(), nullptr, 10));
+        napi_value kArg = nullptr;
+        if (napi_create_int32(g_servicesEnv, kind, &kArg) != napi_ok) {
+            t->rc = 0;
+            return;
+        }
+        int32_t v = 0;
+        t->rc = InvokeIntService("checkRuntimePermission", {kArg}, &v) ? v : 0;
     }
 }
 
@@ -455,6 +508,29 @@ int32_t MicRequestPermissionCCallback() {
     return SubmitNotifyTask(6, "", nullptr) == 1 ? 1 : 0;
 }
 
+extern "C" {
+int32_t PermissionRequestCCallback(int32_t kind, int64_t request_id) {
+    std::string payload = std::to_string(kind) + ":" + std::to_string(request_id);
+    return SubmitNotifyTask(7, payload, nullptr) == 1 ? 1 : 0;
+}
+int32_t PermissionCheckCCallback(int32_t kind) {
+    int32_t rc = SubmitNotifyTask(8, std::to_string(kind), nullptr);
+    return (rc == 1 || rc == 2) ? rc : 0;
+}
+void PermissionWakeCCallback() {
+    rune_ohos_bridge_wake_runtime_now();
+}
+}
+
+void RegisterPermissionBridgeCbs() {
+    if (rune_ohos_permission_set_bridge != nullptr) {
+        rune_ohos_permission_set_bridge(
+            reinterpret_cast<uintptr_t>(&PermissionRequestCCallback),
+            reinterpret_cast<uintptr_t>(&PermissionCheckCCallback),
+            reinterpret_cast<uintptr_t>(&PermissionWakeCCallback));
+    }
+}
+
 const RuneNotifyCbs kNotifyCbs = {
     NotifyEnabledCCallback,
     NotifyPostCCallback,
@@ -497,6 +573,7 @@ void OhosHostBridge_InitUv(napi_env env, uv_loop_t* loop) {
     if (rune_ohos_mic_set_permission_callback != nullptr) {
         rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
     }
+    RegisterPermissionBridgeCbs();
 }
 
 napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info info) {
@@ -525,6 +602,7 @@ napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info i
     if (rune_ohos_mic_set_permission_callback != nullptr) {
         rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
     }
+    RegisterPermissionBridgeCbs();
     if (rune_ohos_clipboard_register_hooks != nullptr) {
         rune_ohos_clipboard_register_hooks(&kClipCbs);
     }
@@ -600,6 +678,26 @@ napi_value OhosHostBridge_NapiCompleteMicrophonePermission(napi_env env, napi_ca
     if (argc >= 1 && argv[0]) napi_get_value_bool(env, argv[0], &enabled);
     if (rune_ohos_mic_permission_result != nullptr) {
         rune_ohos_mic_permission_result(enabled ? 1 : 0);
+    }
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value OhosHostBridge_NapiCompleteOhosRuntimePermission(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 3 && argv[0] && argv[1] && argv[2]) {
+        int32_t kind = 0;
+        int64_t request_id = 0;
+        bool granted = false;
+        napi_get_value_int32(env, argv[0], &kind);
+        napi_get_value_int64(env, argv[1], &request_id);
+        napi_get_value_bool(env, argv[2], &granted);
+        if (rune_ohos_permission_result != nullptr) {
+            rune_ohos_permission_result(kind, request_id, granted ? 1 : 0);
+        }
     }
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);

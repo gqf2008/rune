@@ -222,6 +222,8 @@ pub fn sip_account_layer(s: &State, p: Palette, w: f32, h: f32, kb: f32) -> El {
         b = b.child(label(&s.sip.notice, 11.5, 500.0, p.red));
     }
 
+    b = b.child(crate::periph_diag::card(s, p));
+
     modal_shell(
         s, p, w, h, kb, "SIP 电话服务", "sip-account-back",
         el().w(1.0).h(1.0), b,

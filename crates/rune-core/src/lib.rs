@@ -51,6 +51,7 @@ pub mod marks;
 pub mod network;
 #[doc(hidden)]
 pub mod offscreen_latch;
+pub mod permission;
 pub mod prefs;
 pub mod process;
 #[doc(hidden)]

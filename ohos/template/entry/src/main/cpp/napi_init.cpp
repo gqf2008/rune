@@ -1101,6 +1101,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("completeNotificationPermission", OhosHostBridge_NapiCompleteNotificationPermission),
         Prop("deliverNotificationClick", OhosHostBridge_NapiDeliverNotificationClick),
         Prop("completeMicrophonePermission", OhosHostBridge_NapiCompleteMicrophonePermission),
+        Prop("completeOhosRuntimePermission", OhosHostBridge_NapiCompleteOhosRuntimePermission),
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 
@@ -1143,6 +1144,10 @@ EXTERN_C_END
 void RuneHostPumpFrameNow() {
     g_frameNeeded.store(true);
     PumpFrameOnUi(0);
+}
+
+extern "C" void rune_ohos_bridge_wake_runtime_now() {
+    RuneHostPumpFrameNow();
 }
 
 // Constant-initialized into .data so it is fully populated before any

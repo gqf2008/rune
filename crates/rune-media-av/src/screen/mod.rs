@@ -45,6 +45,10 @@
 //!   individual windows or this app's own windows, [`ScreenCaptureConfig::exclude_self`] is
 //!   ignored by the portal and a non-empty [`ScreenCaptureConfig::exclude_window_numbers`] fails
 //!   closed with [`ScreenCaptureError::Unsupported`].
+//! - **OpenHarmony (`target_env = "ohos"`):** [`ScreenPickerKind::SystemOwned`] via AVScreenCapture
+//!   NDK (`libnative_avscreen_capture`), `OH_ORIGINAL_STREAM` RGBA native buffers packed into
+//!   pooled BGRA frames. Microphone capture is always disabled; `exclude_window_numbers` are
+//!   applied through a `ContentFilter`; `exclude_self` is not applied.
 //! - **iOS / Android / disabled features:** [`MediaPermission::Restricted`], empty source list,
 //!   and [`ScreenCaptureError::Unsupported`].
 //!
@@ -64,16 +68,20 @@
 )]
 mod apple;
 mod fake;
-#[cfg(any(target_os = "linux", test))]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+#[cfg_attr(not(all(target_os = "linux", not(target_env = "ohos"))), allow(dead_code))]
 mod linux;
+#[cfg(any(target_env = "ohos", test))]
+#[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
+mod ohos;
 #[cfg(test)]
 mod linux_tests;
 #[cfg(test)]
 mod tests;
 mod types;
 #[cfg(not(any(
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
     all(target_os = "macos", feature = "macos-media"),
     all(target_os = "windows", feature = "windows-media"),
     all(
@@ -112,8 +120,10 @@ mod windows;
 #[cfg(test)]
 mod windows_tests;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use self::linux as backend;
+#[cfg(target_env = "ohos")]
+use self::ohos as backend;
 #[cfg(all(
     target_arch = "wasm32",
     target_os = "unknown",
@@ -126,7 +136,8 @@ use self::windows as backend;
 #[cfg(all(target_os = "macos", feature = "macos-media"))]
 use apple as backend;
 #[cfg(not(any(
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_env = "ohos",
     all(target_os = "macos", feature = "macos-media"),
     all(target_os = "windows", feature = "windows-media"),
     all(
@@ -169,7 +180,9 @@ pub struct ScreenSource {
 /// Whether live platform capture APIs may be called: after [`crate::video::enable_playback`] on
 /// native hosts, and always in browser builds.
 fn use_real_capture() -> bool {
-    cfg!(all(target_arch = "wasm32", target_os = "unknown")) || crate::video::playback_enabled()
+    cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+        || cfg!(target_env = "ohos")
+        || crate::video::playback_enabled()
 }
 
 impl ScreenSource {
@@ -258,8 +271,10 @@ impl CaptureState {
 
 enum ActiveBackend {
     Fake(#[allow(dead_code)] fake::FakeSessionHandle),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Linux(#[allow(dead_code)] linux::LinuxSession),
+    #[cfg(target_env = "ohos")]
+    Ohos(#[allow(dead_code)] ohos::OhosSession),
     #[cfg(all(target_os = "macos", feature = "macos-media"))]
     Apple(#[allow(dead_code)] apple::AppleSession),
     #[cfg(all(target_os = "windows", feature = "windows-media"))]

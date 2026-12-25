@@ -8,6 +8,7 @@ mod data;
 #[allow(dead_code)]
 mod icons;
 mod overlays;
+mod periph_diag;
 mod sip;
 mod sidebar;
 mod theme;
@@ -90,6 +91,7 @@ pub struct State {
     pub voice: Option<(usize, usize)>,
     pub voice_ui: voice::VoiceUi,
     pub sip: sip::SipUi,
+    pub periph: periph_diag::PeriphDiag,
     pub mic_muted: bool,
     pub deafened: bool,
     pub dark: bool,
@@ -148,6 +150,7 @@ impl Default for State {
             voice: None,
             voice_ui: voice::VoiceUi::default(),
             sip: sip::SipUi::default(),
+            periph: periph_diag::PeriphDiag::default(),
             mic_muted: false,
             deafened: false,
             dark: true,
@@ -394,6 +397,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= voice::poll_voice(s, now, tx);
     changed |= sip::poll_sip(s, now, tx);
+    changed |= s.periph.poll(tx);
     changed
 }
 

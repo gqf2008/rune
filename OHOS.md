@@ -48,6 +48,35 @@ Android-compatible APK runtime of older HarmonyOS releases.
   monospace to `NotoSansMono`, math to `DejaVuMathTeXGyre.ttf` and non-Latin
   scripts to their `NotoSans<Script>` files; `fontconfig` / `fontconfig_ffi` and
   direct `fontconfig::` calls are compiled out on OHOS.
+- **Peripherals: camera, screen capture, network state and runtime permissions.**
+  `rune-media-av`'s `Camera` and `ScreenCapture` route `target_env = "ohos"` to native
+  NDK backends instead of desktop Linux V4L2/GStreamer or PipeWire portals, and do
+  not require `video::enable_playback`. Camera capture (`crates/rune-media-av/src/camera/ohos/`)
+  uses CameraKit NDK (`libohcamera.so`) `CAMERA_FORMAT_YUV_420_SP` preview profiles into an
+  `OH_ImageReceiverNative` (`libimage_receiver.so`) and packs per-component Y/U/V planes into
+  pooled `NV12` frames on the receiver callback thread (`PlaneBufferPool`, zero steady-state
+  plane allocation). Screen capture (`crates/rune-media-av/src/screen/ohos/`) uses AVScreenCapture
+  NDK (`libnative_avscreen_capture.so`) with `ScreenPickerKind::SystemOwned` and HarmonyOS's
+  per-session consent dialog, `OH_VIDEO_SOURCE_SURFACE_RGBA` original-stream native buffers
+  mapped via `OH_NativeBuffer_MapPlanes` and packed into pooled `BGRA` frames, microphone capture
+  forced off (`OH_AVScreenCapture_SetMicrophoneEnabled(false)`), and `exclude_window_numbers`
+  applied through `ContentFilter` (`exclude_self` is not applied, same as Linux portal).
+  `rune::network_info` (`status()` / `details()` / `local_ipv4()` / `local_ipv6()`) reads a NetManager
+  (`libnet_connection.so`) default-network callback monitor whose dirty flag is also polled once
+  per host frame to call `set_network_status` and `notify_network_path_change_with_driver`
+  (feeding `Cx::network_status` and `App::on_network_change`); callbacks only set an atomic dirty
+  flag and wake the host. `rune::permission` (`rune_core::permission`, re-exported in `rune`) is a
+  general runtime permission state machine (`PermissionKind` microphone/camera/location/photo/
+  bluetooth codes `1..=8`) with coalesced in-flight prompts, stale-`request_id` rejection and
+  callbacks invoked outside the registry lock. It bridges over C++ `ohos_host_bridge.cpp`
+  (UI-thread `uv_async_t` task queue, tri-state check `1`/`2`/`0`) to ArkTS `HostServices`
+  `checkRuntimePermission` / `requestRuntimePermission` (`abilityAccessCtrl`) and back via
+  `NativeBridge.completeOhosRuntimePermission` → `rune_ohos_permission_result`, and wakes Rune
+  frames on completion. `module.json5` declares `GET_NETWORK_INFO` plus user-grant `CAMERA`,
+  `APPROXIMATELY_LOCATION`, `LOCATION`, `ACCESS_BLUETOOTH` with reason strings; restricted ACL
+  permissions (`LOCATION_IN_BACKGROUND`, `READ_IMAGEVIDEO`, `WRITE_IMAGEVIDEO`) are mapped in
+  ArkTS but not declared in the default manifest. Deliberately out of Rune core scope: Wi-Fi
+  hotspot/configuration and VPN profile creation (use system intents/companion crates).
 - **Host template & packaging**: `ohos/template/` supplies `AppScope/app.json5`,
   root `build-profile.json5` / `oh-package.json5` / `hvigorfile.ts`, `entry/`
   ArkTS + C++ NAPI + XComponent bridge, and `scripts/ohos-run.mjs` stages the
@@ -767,8 +796,9 @@ no linker) plus the script dry-run smoke test.
   Rune's virtual node tree into ArkUI accessibility node info requires an ArkTS
   node tree bridge that has not been built yet.
 - **Zero-copy video via `OH_NativeBuffer` / `VK_OHOS_external_memory`**:
-  `rune-media-surface` and `rune-media-av`'s video pipeline have no `target_env = "ohos"`
-  code (only `rune-media-av` audio input/output uses OHAudio) and no HarmonyOS `AVCodec`/`OH_VideoDecoder` backend producing
+  `rune-media-surface` and `rune-media-av`'s video decoding pipeline have no `target_env = "ohos"`
+  code (`rune-media-av` audio input/output uses OHAudio, and camera/screen capture now have OHOS
+  backends as described above) and no HarmonyOS `AVCodec`/`OH_VideoDecoder` backend producing
   `OH_NativeBuffer` frames. Importing external memory alone would have no buffer
   source to import; this needs an OHOS hardware decoder + `NativeBuffer` source
   implementation first, then `VK_OHOS_external_memory` import and display-path

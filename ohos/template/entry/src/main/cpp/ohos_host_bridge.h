@@ -17,3 +17,4 @@ napi_value OhosHostBridge_NapiNotifyClipboardChanged(napi_env env, napi_callback
 napi_value OhosHostBridge_NapiCompleteNotificationPermission(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiDeliverNotificationClick(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiCompleteMicrophonePermission(napi_env env, napi_callback_info info);
+napi_value OhosHostBridge_NapiCompleteOhosRuntimePermission(napi_env env, napi_callback_info info);
