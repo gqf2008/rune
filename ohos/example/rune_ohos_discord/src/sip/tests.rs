@@ -555,3 +555,35 @@ fn leave_and_answer_voice_stage_state_cleanup() {
     assert!(!s.sip.p2p_stage && !s.voice_ui.room_view);
     assert!(!s.sip.call.is_busy());
 }
+
+#[test]
+fn compact_voice_bar_suppresses_duplicate_active_pill() {
+    let env = rune::Env::default();
+    let make_voice_state = |room_view: bool| {
+        let mut s = State::default();
+        let mut tx = rune::Tx::at(0.0);
+        s.sip_join_voice_channel(0, &mut tx);
+        s.voice_ui.room_view = room_view;
+        assert!(s.voice.is_some() && s.sip.voice_room.is_some());
+        s
+    };
+
+    // Inside the voice room stage: full stage controls only, no floating pill.
+    let mut rt = rune::Runtime::new(make_voice_state(true), crate::view, (440.0, 744.0), env);
+    rt.frame(0.0);
+    assert!(rt.find("voice-stage-root").is_some());
+    assert!(rt.find("sip-active-pill").is_none());
+
+    // Back in text chat with a live voice room: compact bar only, no overlapping floating pill.
+    let mut rt2 = rune::Runtime::new(make_voice_state(false), crate::view, (440.0, 744.0), env);
+    rt2.frame(0.0);
+    assert!(rt2.find("compact-voice-bar").is_some(), "compact voice bar shown in text chat");
+    assert!(rt2.find("sip-active-pill").is_none(), "no duplicate floating pill over chat text");
+
+    // P2P calls (no voice room) still expose the minimized floating pill.
+    let mut p2p = State::default();
+    p2p.sip.call = SipCallState::Active { peer: "sip:1001@203.0.113.10:5060".into(), outgoing: true, early_media_only: false };
+    let mut rt3 = rune::Runtime::new(p2p, crate::view, (440.0, 744.0), env);
+    rt3.frame(0.0);
+    assert!(rt3.find("sip-active-pill").is_some());
+}

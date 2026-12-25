@@ -334,10 +334,10 @@ pub fn append_overlays(s: &State, mut root: El, p: Palette, w: f32, _h: f32, _kb
         return root.child(card.absolute(((w - cw) * 0.5).max(16.0), 108.0).on_press(|_: &mut State, _: &mut rune::Tx| {}));
     }
     if s.sip.call.is_busy() {
-        // Full-screen stages already carry the complete control bar; avoid stacking floating pills on top.
+        // Full-screen stages and the compact voice bar already carry voice status/controls; avoid stacking pills.
         let voice_stage_shown = s.sip.voice_room.is_some() && s.voice_ui.room_view;
         let p2p_stage_shown = s.sip.p2p_stage;
-        if voice_stage_shown || p2p_stage_shown {
+        if voice_stage_shown || p2p_stage_shown || s.voice.is_some() {
             return root;
         }
         let cw = (w - 32.0).min(360.0);
