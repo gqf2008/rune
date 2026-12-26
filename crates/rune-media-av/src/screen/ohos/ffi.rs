@@ -84,21 +84,6 @@ pub struct Rect {
     pub height: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Plane {
-    pub offset: u64,
-    pub row_stride: u32,
-    pub column_stride: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Planes {
-    pub plane_count: u32,
-    pub planes: [Plane; 4],
-}
-
 pub type OnError = extern "C" fn(*mut AVScreenCapture, i32);
 pub type OnAudioAvailable = extern "C" fn(*mut AVScreenCapture, bool, i32);
 pub type OnVideoAvailable = extern "C" fn(*mut AVScreenCapture, bool);
@@ -121,8 +106,6 @@ const _: () = {
     assert!(std::mem::size_of::<RecorderInfo>() == 16);
     assert!(std::mem::size_of::<AVScreenCaptureConfig>() == 104);
     assert!(std::mem::size_of::<Rect>() == 16);
-    assert!(std::mem::size_of::<Plane>() == 16);
-    assert!(std::mem::size_of::<Planes>() == 72);
     assert!(std::mem::size_of::<AVScreenCaptureCallback>() == 24);
 };
 
@@ -174,11 +157,7 @@ unsafe extern "C" {
 #[link(name = "native_buffer")]
 unsafe extern "C" {
     pub fn OH_NativeBuffer_GetConfig(buffer: *mut NativeBuffer, config: *mut NativeBufferConfig);
-    pub fn OH_NativeBuffer_MapPlanes(
-        buffer: *mut NativeBuffer,
-        vir_addr: *mut *mut c_void,
-        out_planes: *mut Planes,
-    ) -> i32;
+    pub fn OH_NativeBuffer_Map(buffer: *mut NativeBuffer, vir_addr: *mut *mut c_void) -> i32;
     pub fn OH_NativeBuffer_Unmap(buffer: *mut NativeBuffer) -> i32;
 }
 

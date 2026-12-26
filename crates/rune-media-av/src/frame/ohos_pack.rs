@@ -82,6 +82,59 @@ pub(crate) fn pack_yuv420_nv12_into(
     true
 }
 
+/// Packs one mapped semi-planar 4:2:0 YUV buffer (NV12 `v_first=false` or NV21 `v_first=true`)
+/// into tightly packed NV12 (`Y` plane + `[U, V]` chroma plane), given its byte row stride.
+pub(crate) fn pack_semiplanar_yuv_into(
+    y_out: &mut [u8],
+    uv_out: &mut [u8],
+    width: u32,
+    height: u32,
+    row_stride: usize,
+    src: &[u8],
+    v_first: bool,
+) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || row_stride < w {
+        return false;
+    }
+    if y_out.len() < w * h || uv_out.len() < (w / 2) * (h / 2) * 2 {
+        return false;
+    }
+    let chroma_off = match row_stride.checked_mul(h) {
+        Some(v) => v,
+        None => return false,
+    };
+    let chroma_bytes = match (w / 2).checked_mul(2).and_then(|r| r.checked_mul(h / 2)) {
+        Some(v) => v,
+        None => return false,
+    };
+    if chroma_off.checked_add(chroma_bytes).is_none_or(|end| end > src.len()) {
+        return false;
+    }
+
+    for (row, dst) in y_out[..w * h].chunks_exact_mut(w).enumerate() {
+        let base = row * row_stride;
+        dst.copy_from_slice(&src[base..base + w]);
+    }
+    let chroma = &src[chroma_off..chroma_off + chroma_bytes];
+    for (src_row, dst_row) in chroma
+        .chunks_exact(w)
+        .zip(uv_out[..(w / 2) * (h / 2) * 2].chunks_exact_mut(w))
+    {
+        for (s_pair, d_pair) in src_row.chunks_exact(2).zip(dst_row.chunks_exact_mut(2)) {
+            if v_first {
+                d_pair[0] = s_pair[1];
+                d_pair[1] = s_pair[0];
+            } else {
+                d_pair[0] = s_pair[0];
+                d_pair[1] = s_pair[1];
+            }
+        }
+    }
+    true
+}
+
 /// Packs 4-byte pixels into opaque `BGRA`, swapping R/B when `is_bgra == false`.
 pub(crate) fn pack_opaque_bgra_into(
     out: &mut [u8],

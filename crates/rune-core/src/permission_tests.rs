@@ -50,8 +50,8 @@ extern "C" fn test_check_cb(_code: i32) -> i32 {
 
 fn install_bridge(dispatch_fn: extern "C" fn(i32, i64) -> i32) {
     rune_ohos_permission_set_bridge(
-        dispatch_fn as usize,
-        test_check_cb as usize,
+        dispatch_fn as *const () as usize,
+        test_check_cb as *const () as usize,
         0,
     );
 }

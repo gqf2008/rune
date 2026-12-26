@@ -2,7 +2,7 @@
 
 use super::ffi::{
     AVScreenCapture, AVScreenCaptureCallback, AVScreenCaptureConfig, ContentFilter, NativeBuffer,
-    NativeBufferConfig, Planes, Rect,
+    NativeBufferConfig, Rect,
 };
 use super::mapping::{
     ERR_OK, StateAction, bgra_swap_flag, map_err_code, plan_window_exclusions, resolve_mode,
@@ -96,64 +96,53 @@ impl OhosScreenStream {
                 if nb.is_null() {
                     break;
                 }
-                let mut mapped = false;
                 let mut base_addr: *mut c_void = std::ptr::null_mut();
-                let mut planes = Planes {
-                    plane_count: 0,
-                    planes: [super::ffi::Plane { offset: 0, row_stride: 0, column_stride: 0 }; 4],
-                };
-                if ffi::OH_NativeBuffer_MapPlanes(nb, &mut base_addr, &mut planes) == 0
-                    && !base_addr.is_null()
-                {
-                    mapped = true;
-                }
-
+                let map_rc = ffi::OH_NativeBuffer_Map(nb, &mut base_addr);
+                let mapped = map_rc == 0 && !base_addr.is_null();
                 let acquired = AcquiredVideo { capture, buffer: nb, mapped };
-                if !mapped || planes.plane_count == 0 {
+                if !mapped {
                     drop(acquired);
                     continue;
                 }
 
                 let mut cfg = NativeBufferConfig::default();
                 ffi::OH_NativeBuffer_GetConfig(nb, &mut cfg);
-                let w = if region.width > 0 { region.width as u32 } else { cfg.width.max(0) as u32 };
-                let h =
-                    if region.height > 0 { region.height as u32 } else { cfg.height.max(0) as u32 };
                 let Some(is_bgra) = bgra_swap_flag(cfg.format) else {
                     drop(acquired);
                     continue;
                 };
+                let w = cfg.width.max(0) as u32;
+                let h = cfg.height.max(0) as u32;
                 if w == 0 || h == 0 || w > 16_384 || h > 16_384 {
                     drop(acquired);
                     continue;
                 }
-                let p0 = planes.planes[0];
-                let row_stride = p0.row_stride as usize;
-                let pixel_stride = if p0.column_stride > 0 {
-                    p0.column_stride as usize
-                } else {
-                    4
-                };
+                let row_stride = cfg.stride.max(0) as usize;
+                let pixel_stride = 4usize;
                 let w_usize = w as usize;
                 let h_usize = h as usize;
-                // Prove the tight-span slice lies inside `row_stride * h` allocated pitch bytes.
                 if row_stride < w_usize * pixel_stride {
                     drop(acquired);
                     continue;
                 }
-                let span = (h_usize - 1) * row_stride + (w_usize - 1) * pixel_stride + 4;
-                let data_ptr = (base_addr as *const u8).add(p0.offset as usize);
-                let data = std::slice::from_raw_parts(data_ptr, span);
+                let span = (h_usize - 1) * row_stride + w_usize * pixel_stride;
+                let data = std::slice::from_raw_parts(base_addr as *const u8, span);
 
                 let key = FramePoolKey { width: w, height: h, format: Format::Bgra };
                 let out_bytes = w_usize * h_usize * 4;
                 let ([mut out, empty], recycler) = self.pool.acquire_frame(key, [out_bytes, 0]);
+                out.clear();
                 out.resize(out_bytes, 0);
                 if pack_opaque_bgra_into(&mut out, data, w, h, row_stride, pixel_stride, is_bgra) {
                     let frame = ByteFrame::new(w, h, Format::Bgra, ColorInfo::default(), [out, empty]);
                     let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
-                    let _ =
-                        PooledByteFrame::new(frame, recycler).push_to(&self.surface, frame_id);
+                    if let Err(err) =
+                        PooledByteFrame::new(frame, recycler).push_to(&self.surface, frame_id)
+                    {
+                        self.state.fail(ScreenCaptureError::Backend(format!(
+                            "publish screen frame: {err}"
+                        )));
+                    }
                 }
                 drop(acquired);
             }
@@ -298,13 +287,6 @@ pub(in crate::screen) fn start(
             Err(err)
         };
 
-        let rc = ffi::OH_AVScreenCapture_Init(capture, cfg);
-        if rc != ERR_OK {
-            return fail_with(session, map_err_code(rc, "init"));
-        }
-        // Never capture microphone: screen capture is video-only and must not prompt for mic access.
-        let _ = ffi::OH_AVScreenCapture_SetMicrophoneEnabled(capture, false);
-
         let cb = AVScreenCaptureCallback {
             on_error: on_error,
             on_audio_available: on_audio_available,
@@ -314,6 +296,13 @@ pub(in crate::screen) fn start(
         if rc != ERR_OK {
             return fail_with(session, map_err_code(rc, "set callback"));
         }
+        let rc = ffi::OH_AVScreenCapture_Init(capture, cfg);
+        if rc != ERR_OK {
+            return fail_with(session, map_err_code(rc, "init"));
+        }
+        // Never capture microphone: screen capture is video-only and must not prompt for mic access.
+        let _ = ffi::OH_AVScreenCapture_SetMicrophoneEnabled(capture, false);
+
         let rc = ffi::OH_AVScreenCapture_SetStateCallback(capture, on_state_change, std::ptr::null_mut());
         if rc != ERR_OK {
             return fail_with(session, map_err_code(rc, "set state callback"));

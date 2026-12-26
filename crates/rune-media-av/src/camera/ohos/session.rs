@@ -14,7 +14,7 @@ use super::ffi::{
 use super::super::{
     CameraConfig, CameraDevice, CameraError, CameraPosition, CaptureState, MediaPermission,
 };
-use crate::frame::ohos_pack::{PlaneView, pack_yuv420_nv12_into};
+use crate::frame::ohos_pack::{PlaneView, pack_semiplanar_yuv_into, pack_yuv420_nv12_into};
 use crate::frame::plane_pool::{FramePoolKey, PlaneBufferPool, PooledByteFrame};
 use crate::lock::lock;
 use crate::native_surface::{ByteFrame, ColorInfo, Format, Matrix, NativeSurface};
@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub(in crate::camera) const IS_SUPPORTED: bool = true;
+/// `NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP` (NV21) from `native_buffer.h`.
+const NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP: i32 = 25;
 
 /// Active streams keyed by receiver pointer address (`usize` keeps the map `Send + Sync` without
 /// trusting raw pointer lifetimes: each entry holds a `Weak`, upgraded before touching anything).
@@ -95,6 +97,42 @@ impl Drop for MappedPlane {
     }
 }
 
+struct SingleBufferMap {
+    buffer: *mut NativeBuffer,
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl SingleBufferMap {
+    /// Maps `buffer` without taking ownership of the reference (unmapped on Drop, never unreffed).
+    unsafe fn map(buffer: *mut NativeBuffer, len: usize) -> Option<Self> {
+        if buffer.is_null() || len == 0 {
+            return None;
+        }
+        let mut addr: *mut c_void = std::ptr::null_mut();
+        if unsafe { ffi::OH_NativeBuffer_Map(buffer, &mut addr) } != 0 || addr.is_null() {
+            return None;
+        }
+        Some(Self {
+            buffer,
+            ptr: addr as *mut u8,
+            len,
+        })
+    }
+
+    fn slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for SingleBufferMap {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::OH_NativeBuffer_Unmap(self.buffer);
+        }
+    }
+}
+
 struct ImageGuard(*mut ImageNative);
 
 impl Drop for ImageGuard {
@@ -138,32 +176,85 @@ impl OhosStream {
         }
         let (w, h) = (size.width, size.height);
 
-        let Some(y_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_Y, 1) }) else {
+        let mut nb_y: *mut NativeBuffer = std::ptr::null_mut();
+        if unsafe { ffi::OH_ImageNative_GetByteBuffer(image, ffi::IMAGE_COMPONENT_Y, &mut nb_y) }
+            != ffi::IMAGE_SUCCESS
+            || nb_y.is_null()
+        {
             return;
-        };
-        let Some(u_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_U, 1) }) else {
+        }
+        let mut buf_len: usize = 0;
+        if unsafe { ffi::OH_ImageNative_GetBufferSize(image, ffi::IMAGE_COMPONENT_Y, &mut buf_len) }
+            != ffi::IMAGE_SUCCESS
+            || buf_len == 0
+        {
             return;
-        };
-        let Some(v_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_V, 1) }) else {
-            return;
-        };
+        }
+        let mut nb_u: *mut NativeBuffer = std::ptr::null_mut();
+        let _ =
+            unsafe { ffi::OH_ImageNative_GetByteBuffer(image, ffi::IMAGE_COMPONENT_U, &mut nb_u) };
+        let mut nb_v: *mut NativeBuffer = std::ptr::null_mut();
+        let _ =
+            unsafe { ffi::OH_ImageNative_GetByteBuffer(image, ffi::IMAGE_COMPONENT_V, &mut nb_v) };
 
         let y_bytes = (w as usize).saturating_mul(h as usize);
         let uv_bytes = ((w / 2) as usize).saturating_mul((h / 2) as usize).saturating_mul(2);
         let key = FramePoolKey { width: w, height: h, format: Format::Nv12Video };
         let ([mut y_out, mut uv_out], recycler) = self.pool.acquire_frame(key, [y_bytes, uv_bytes]);
+        y_out.clear();
+        uv_out.clear();
         y_out.resize(y_bytes, 0);
         uv_out.resize(uv_bytes, 0);
 
-        if !pack_yuv420_nv12_into(
-            &mut y_out,
-            &mut uv_out,
-            w,
-            h,
-            &y_plane.view(),
-            &u_plane.view(),
-            &v_plane.view(),
-        ) {
+        let packed_ok = if !nb_u.is_null() && (nb_u == nb_y || nb_v.is_null()) {
+            // Single-buffer semi-planar layout (NV12 fmt 24 / NV21 fmt 25 in NATIVEBUFFER_PIXEL_FMT).
+            let Some(mapped) = (unsafe { SingleBufferMap::map(nb_y, buf_len) }) else {
+                return;
+            };
+            let mut cfg = ffi::NativeBufferConfig::default();
+            unsafe { ffi::OH_NativeBuffer_GetConfig(nb_y, &mut cfg) };
+            let mut row_stride = cfg.stride as usize;
+            if row_stride < w as usize {
+                let mut rs: i32 = 0;
+                if unsafe { ffi::OH_ImageNative_GetRowStride(image, ffi::IMAGE_COMPONENT_Y, &mut rs) }
+                    == ffi::IMAGE_SUCCESS
+                    && rs > 0
+                {
+                    row_stride = rs as usize;
+                }
+            }
+            let v_first = cfg.format == NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP;
+            pack_semiplanar_yuv_into(
+                &mut y_out,
+                &mut uv_out,
+                w,
+                h,
+                row_stride,
+                mapped.slice(),
+                v_first,
+            )
+        } else {
+            // Distinct component NativeBuffers (planar I420 or separate U/V allocations).
+            let Some(y_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_Y, 1) }) else {
+                return;
+            };
+            let Some(u_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_U, 1) }) else {
+                return;
+            };
+            let Some(v_plane) = (unsafe { MappedPlane::map(image, ffi::IMAGE_COMPONENT_V, 1) }) else {
+                return;
+            };
+            pack_yuv420_nv12_into(
+                &mut y_out,
+                &mut uv_out,
+                w,
+                h,
+                &y_plane.view(),
+                &u_plane.view(),
+                &v_plane.view(),
+            )
+        };
+        if !packed_ok {
             return;
         }
 
@@ -175,7 +266,11 @@ impl OhosStream {
             [y_out, uv_out],
         );
         let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
-        let _ = PooledByteFrame::new(frame, recycler).push_to(&self.surface, frame_id);
+        if let Err(err) = PooledByteFrame::new(frame, recycler).push_to(&self.surface, frame_id) {
+            self.state.fail(CameraError::Backend(format!(
+                "publish camera frame: {err}"
+            )));
+        }
     }
 }
 

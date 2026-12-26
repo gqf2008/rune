@@ -11,10 +11,15 @@
 
 #![allow(unsafe_code)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
+#[cfg(target_env = "ohos")]
+use std::net::Ipv6Addr;
+#[cfg(target_env = "ohos")]
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-pub use rune_core::network::{NetworkKind, NetworkStatus};
+#[cfg(target_env = "ohos")]
+pub use rune_core::network::NetworkKind;
+pub use rune_core::network::NetworkStatus;
 
 pub use rune_host::platform::network::ohos::OhosNetworkDetails;
 
@@ -385,11 +390,6 @@ pub fn details() -> OhosNetworkDetails {
 #[cfg(target_env = "ohos")]
 pub(crate) fn pending_network_change(last_gen: u64) -> Option<(NetworkStatus, u64)> {
     imp::pending_change(last_gen)
-}
-
-#[cfg(not(target_env = "ohos"))]
-pub(crate) fn pending_network_change(_last_gen: u64) -> Option<(NetworkStatus, u64)> {
-    None
 }
 
 #[cfg(test)]

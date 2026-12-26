@@ -6,6 +6,7 @@
 //! outside the registry mutex so re-entrant permission queries from callbacks cannot deadlock.
 
 #![allow(unsafe_code)]
+#![cfg_attr(not(any(target_env = "ohos", test)), allow(dead_code, unused_variables))]
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};

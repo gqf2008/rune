@@ -201,6 +201,7 @@ unsafe extern "C" {
 #[link(name = "native_buffer")]
 unsafe extern "C" {
     pub fn OH_NativeBuffer_Map(buffer: *mut NativeBuffer, vir_addr: *mut *mut c_void) -> i32;
+    pub fn OH_NativeBuffer_GetConfig(buffer: *mut NativeBuffer, config: *mut CameraNbConfig);
     pub fn OH_NativeBuffer_Unmap(buffer: *mut NativeBuffer) -> i32;
 }
 
@@ -212,3 +213,15 @@ unsafe extern "C" {
         max_fps: i32,
     ) -> i32;
 }
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct NativeBufferConfig {
+    pub width: i32,
+    pub height: i32,
+    pub format: i32,
+    pub usage: i32,
+    pub stride: i32,
+}
+
+const _: () = assert!(std::mem::size_of::<CameraNbConfig>() == 20);

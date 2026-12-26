@@ -60,3 +60,44 @@ fn pack_bgra_from_rgba_and_bgra_rows() {
     // Too-short input returns false without panic.
     assert!(!pack_opaque_bgra_into(&mut out, &[0u8; 7], 2, 1, 8, 4, false));
 }
+
+#[test]
+fn semiplanar_nv12_and_nv21_pack_into_nv12_with_stride_and_alignment() {
+    let (w, h, stride) = (4usize, 4usize, 6usize);
+    let total = stride * h + (w / 2) * 2 * (h / 2);
+    let mut src = vec![0u8; total + 512];
+    for row in 0..h {
+        for x in 0..w {
+            src[row * stride + x] = (row * 10 + x + 1) as u8;
+        }
+    }
+    // NV21 chroma at offset stride*h: V,U pairs
+    let chroma_off = stride * h;
+    let vu: [u8; 8] = [90, 80, 91, 81, 92, 82, 93, 83];
+    src[chroma_off..chroma_off + 8].copy_from_slice(&vu);
+    let mut y = vec![0u8; w * h];
+    let mut uv = vec![0u8; (w / 2) * (h / 2) * 2];
+    assert!(pack_semiplanar_yuv_into(
+        &mut y,
+        &mut uv,
+        w as u32,
+        h as u32,
+        stride,
+        &src,
+        true,
+    ));
+    assert_eq!(y[0..4], [1, 2, 3, 4]);
+    assert_eq!(y[12..16], [31, 32, 33, 34]);
+    assert_eq!(uv[0..4], [80, 90, 81, 91]);
+    assert_eq!(uv[4..8], [82, 92, 83, 93]);
+    // Too-small backing buffer must refuse without panicking.
+    assert!(!pack_semiplanar_yuv_into(
+        &mut y,
+        &mut uv,
+        w as u32,
+        h as u32,
+        stride,
+        &src[..chroma_off + 3],
+        false,
+    ));
+}
