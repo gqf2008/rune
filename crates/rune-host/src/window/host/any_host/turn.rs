@@ -498,8 +498,18 @@ impl Host {
         }
         self.drain_frame_presented();
         // Another window switched the font families (`Tx::set_font_families`) or mutated shared state.
+        // A covered window never commits (`covered_frame` keeps the view for the frame that shows
+        // it again), so once the text epoch moved past the last commit `follow_font_families`
+        // stays true and every redraw asked for here only turned the loop: the window then
+        // polled non-stop at 100% of a core for as long as it stayed covered (a locked or
+        // sleeping display). The relayout it scheduled stays pending on the runtime and the
+        // first frame after the uncover transition applies it. Shared state syncs as before,
+        // on every turn where `fonts_changed` is false.
         let fonts_changed = self.app.rt_mut().follow_font_families();
-        if (fonts_changed || self.app.sync_shared_state()) && let Some(w) = &mut self.win {
+        if (fonts_changed || self.app.sync_shared_state())
+            && !self.life.covered()
+            && let Some(w) = &mut self.win
+        {
             #[cfg(target_os = "windows")]
             crate::window::win32::handover::waiting::note_turn_fonts_changed(
                 &mut w.native.font_redraw_pending,
