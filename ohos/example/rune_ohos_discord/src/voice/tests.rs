@@ -317,3 +317,78 @@ fn first_voice_join_without_cached_permission_keeps_stage_view_until_granted() {
     assert!(s.voice.is_none());
     assert!(!s.voice_ui.room_view);
 }
+
+#[test]
+fn network_feedback_helpers_classify_transitions_and_labels() {
+    use rune::network_info::{NetworkKind, NetworkStatus};
+    let wifi = NetworkStatus::new(true, false, false, NetworkKind::Wifi);
+    let cell = NetworkStatus::new(true, true, false, NetworkKind::Cellular);
+    let wifi_constrained = NetworkStatus::new(true, false, true, NetworkKind::Wifi);
+    let offline = NetworkStatus::OFFLINE;
+    assert_eq!(network_kind_label(NetworkKind::Wifi), "Wi-Fi");
+    assert_eq!(voice_network_summary(wifi), "Wi-Fi");
+    assert_eq!(voice_network_summary(cell), "蜂窝网络");
+    assert_eq!(voice_network_summary(wifi_constrained), "Wi-Fi · 省流");
+    assert_eq!(voice_network_summary(offline), "离线");
+    assert_eq!(voice_network_notice(wifi, offline, false), None, "inactive call does not toast");
+    assert_eq!(voice_network_notice(wifi, offline, true), Some("网络已断开，语音连接可能中断"));
+    assert_eq!(voice_network_notice(offline, cell, true), Some("网络已恢复，语音连接继续"));
+    assert_eq!(voice_network_notice(wifi, cell, true), Some("网络已切换至蜂窝网络"));
+    assert_eq!(voice_network_notice(cell, wifi, true), Some("网络已切换至 Wi-Fi"));
+    assert_eq!(voice_network_notice(wifi, wifi_constrained, true), Some("网络进入省流模式，语音质量可能下降"));
+    assert_eq!(voice_network_notice(wifi, wifi, true), None);
+}
+
+#[test]
+fn played_note_marks_and_voice_bubble_states_render() {
+    let env = rune::Env { system_dark: true, scale: 2.0 };
+    let mut s = State::default();
+    let voice_id = s
+        .cur_channel()
+        .msgs
+        .iter()
+        .find_map(|m| matches!(m.attachment, Some(Attachment::Voice { .. })).then_some(m.id))
+        .expect("seeded demo voice note");
+    assert!(!s.voice_ui.is_note_played(voice_id));
+    s.voice_ui.mark_note_played(voice_id);
+    s.voice_ui.mark_note_played(voice_id);
+    assert!(s.voice_ui.is_note_played(voice_id));
+    assert_eq!(s.voice_ui.played_notes.len(), 1, "repeat marks stay deduplicated");
+
+    let mut rt = rune::Runtime::new(s, crate::view, (440.0, 900.0), env);
+    rt.frame(0.0);
+    assert!(rt.find(&format!("voice-note-heard-{voice_id}")).is_some(), "completed note shows heard badge");
+    assert!(rt.find(&format!("voice-note-unplayed-{voice_id}")).is_none());
+    for id in rt.state.cur_channel().msgs.iter().filter_map(|m| matches!(m.attachment, Some(Attachment::Voice { .. })).then_some(m.id)) {
+        if id != voice_id {
+            assert!(rt.find(&format!("voice-note-unplayed-{id}")).is_some(), "unheard note keeps play prompt");
+        }
+    }
+}
+
+#[test]
+fn voice_stage_narrow_hides_duplicate_loopback_chip_and_shows_network_status() {
+    let env = rune::Env { system_dark: true, scale: 2.0 };
+    let stage_state = || {
+        let mut s = State::default();
+        let vci = s.cur_server().channels.iter().position(|c| c.kind == ChanKind::Voice).unwrap();
+        s.voice = Some((0, vci));
+        s.voice_ui.call = CallState::MicTest { loopback: true };
+        s.voice_ui.room_view = true;
+        s
+    };
+
+    // Phone-width stage: bottom control bar owns loopback; preferences drop the duplicate chip.
+    let mut rt = rune::Runtime::new(stage_state(), crate::view, (440.0, 744.0), env);
+    rt.frame(0.0);
+    assert!(rt.find("voice-stage-root").is_some());
+    assert!(rt.find("voice-conn-chip").is_some());
+    assert!(rt.find("voice-net-status").is_some());
+    assert!(rt.find("voice-loopback-btn").is_some());
+    assert!(rt.find("voice-loopback-chip").is_none(), "narrow stage hides duplicate loopback chip");
+
+    // Wide stage keeps the full preferences chip set including loopback.
+    let mut wide = rune::Runtime::new(stage_state(), crate::view, (1100.0, 744.0), env);
+    wide.frame(0.0);
+    assert!(wide.find("voice-loopback-chip").is_some());
+}

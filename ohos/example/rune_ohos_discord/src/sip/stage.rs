@@ -166,6 +166,7 @@ pub fn voice_stage_view(s: &State, p: Palette, narrow: bool, kb: f32) -> El {
         .unwrap_or_else(|| "3000".to_string());
     let is_conf = target == "3000";
     let (status_txt, status_col) = call_status_line(s);
+    let net = rune::network_info::status();
 
     let mut hdr = row().w_full().h(50.0).px(if narrow { 8.0 } else { 14.0 }).center_y().gap(8.0)
         .fill(p.bg_chat).border_sides([0.0, 0.0, 1.0, 0.0], p.border);
@@ -179,8 +180,19 @@ pub fn voice_stage_view(s: &State, p: Palette, narrow: bool, kb: f32) -> El {
     hdr = hdr.child(icon_tint(&icons::VOLUME, 20.0, p.green))
         .child(label(&channel_name, 15.5, 700.0, p.text).max_lines(1))
         .child(
-            el().h(20.0).px(6.0).radius(4.0).fill(mix_alpha(35, 165, 89, 0.16)).center()
-                .child(label(if matches!(s.sip.call, SipCallState::Active { early_media_only: false, .. }) { "语音已连接" } else { "连接中" }, 10.0, 700.0, status_col)),
+            el().h(20.0).px(6.0).radius(4.0).key("voice-conn-chip")
+                .fill(if net.online { mix_alpha(35, 165, 89, 0.16) } else { mix_alpha(242, 63, 67, 0.18) }).center()
+                .child(label(
+                    if !net.online {
+                        "网络断开"
+                    } else if matches!(s.sip.call, SipCallState::Active { early_media_only: false, .. }) {
+                        "语音已连接"
+                    } else {
+                        "连接中"
+                    },
+                    10.0, 700.0,
+                    if net.online { status_col } else { p.red },
+                )),
         )
         .child(rune::spacer())
         .child(
@@ -227,12 +239,24 @@ pub fn voice_stage_view(s: &State, p: Palette, narrow: bool, kb: f32) -> El {
         .child(icon_tint(&icons::VOLUME, 15.0, if s.sip.deafened { p.red } else { p.blurp }));
 
     let mut body = col().w_full().px(if narrow { 12.0 } else { 22.0 }).pt(14.0).pb(14.0).gap(14.0);
+    if !net.online {
+        body = body.child(
+            row().w_full().px(12.0).py(8.0).center_y().gap(10.0).radius(8.0).fill(mix_alpha(240, 178, 50, 0.16)).key("voice-offline-banner")
+                .child(icon_tint(&icons::SIGNAL, 18.0, p.yellow))
+                .child(label("网络已断开，语音连接可能中断", 13.0, 700.0, p.text).grow(1.0)),
+        );
+    }
     body = body.child(
         col().w_full().radius(10.0).fill(p.bg_sidebar).border(1.0, p.divider).padding(12.0).gap(4.0)
             .child(
                 row().w_full().center_y()
                     .child(label(status_txt, 13.5, 700.0, status_col).grow(1.0))
                     .child(label(if s.sip.speaker_on { "外放扬声器" } else { "听筒模式" }, 11.0, 500.0, p.text_dim)),
+            )
+            .child(
+                row().center_y().gap(6.0).key("voice-net-status")
+                    .child(icon_tint(&icons::SIGNAL, 13.0, if net.online { p.green } else { p.red }))
+                    .child(label(format!("网络：{}", crate::voice::machine::voice_network_summary(net)), 11.5, 600.0, if net.online { p.text_dim } else { p.red })),
             )
             .child(label(if is_conf { "FreeSWITCH 会议室混音接入（单路混音流，不展示逐人名单）" } else { "SIP 点对点语音 · 对称 RTP" }, 11.0, 400.0, p.text_muted)),
     )

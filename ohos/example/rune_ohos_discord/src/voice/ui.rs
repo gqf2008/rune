@@ -1,13 +1,14 @@
 //! Declarative Rune views for RuneCord voice: room stage, recording composer bar, voice-note
 //! waveform bubbles and voice settings controls.
 
+use rune::network_info;
 use rune::{Color, Cx, El, Phase, TextStyle, col, el, row, text};
 
 use crate::icons;
 use crate::theme::{Palette, mix_alpha};
 use crate::{Drawer, ME, State, avatar, icon_tint};
 
-use super::machine::{PlaybackState, WAVE_BARS, format_duration_ms};
+use super::machine::{PlaybackState, WAVE_BARS, format_duration_ms, voice_network_summary};
 
 const REMOTE_ROOM_MEMBERS: [usize; 3] = [2, 3, 5];
 
@@ -84,6 +85,7 @@ pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: 
         format!("🔊 {}", s.voice_channel_name())
     };
     let signal_c = if s.mic_muted || v.ptt_mode && !v.ptt_held { p.yellow } else { p.green };
+    let net = network_info::status();
 
     let mut hdr = row().w_full().h(50.0).px(if narrow { 8.0 } else { 14.0 }).center_y().gap(8.0)
         .fill(p.bg_chat).border_sides([0.0, 0.0, 1.0, 0.0], p.border);
@@ -97,8 +99,13 @@ pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: 
     hdr = hdr.child(icon_tint(&icons::VOLUME, 20.0, p.green))
         .child(label(title, 15.5, 700.0, p.text).max_lines(1))
         .child(
-            el().h(20.0).px(6.0).radius(4.0).fill(mix_alpha(35, 165, 89, 0.16)).center()
-                .child(label(if in_mic_test { "回听测试" } else { "语音已连接" }, 10.0, 700.0, signal_c)),
+            el().h(20.0).px(6.0).radius(4.0).key("voice-conn-chip")
+                .fill(if net.online { mix_alpha(35, 165, 89, 0.16) } else { mix_alpha(242, 63, 67, 0.18) }).center()
+                .child(label(
+                    if !net.online { "网络断开" } else if in_mic_test { "回听测试" } else { "语音已连接" },
+                    10.0, 700.0,
+                    if net.online { signal_c } else { p.red },
+                )),
         )
         .child(rune::spacer());
     if !in_mic_test {
@@ -145,6 +152,18 @@ pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: 
         );
     }
 
+    if !net.online {
+        root = root.child(
+            row().w_full().px(12.0).py(8.0).center_y().gap(10.0).fill(mix_alpha(240, 178, 50, 0.16)).key("voice-offline-banner")
+                .child(icon_tint(&icons::SIGNAL, 18.0, p.yellow))
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(label("网络已断开，语音连接可能中断", 13.0, 700.0, p.text))
+                        .child(label("恢复 Wi-Fi 或蜂窝数据后会自动继续", 11.5, 400.0, p.text_dim)),
+                ),
+        );
+    }
+
     let mut body = col().w_full().px(if narrow { 12.0 } else { 22.0 }).pt(14.0).pb(14.0).gap(12.0);
 
     // Status & honesty note card.
@@ -152,12 +171,20 @@ pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: 
         col().w_full().radius(10.0).fill(p.bg_sidebar).border(1.0, p.divider).padding(12.0).gap(6.0)
             .child(
                 row().center_y().gap(7.0)
-                    .child(icon_tint(&icons::SIGNAL, 16.0, p.green))
+                    .child(icon_tint(&icons::SIGNAL, 16.0, if net.online { p.green } else { p.red }))
                     .child(label(v.engine.backend_label(), 12.5, 700.0, p.text))
                     .child(label(format!("48 kHz · 增益 {}%", v.gain_pct), 11.5, 500.0, p.text_dim)),
             )
+            .child(
+                row().center_y().gap(6.0).key("voice-net-status")
+                    .child(label(format!("网络：{}", voice_network_summary(net)), 11.5, 600.0, if net.online { p.text_dim } else { p.red })),
+            )
             .child(label(
-                "本机麦克风为真实采集：绿色说话圈、音量条与按键发言都随你的真实声音变化。房间内的其他成员与远端通话链路为界面演示。",
+                if narrow {
+                    "真实麦克风采集 · 48 kHz；房间内其他成员为演示。"
+                } else {
+                    "本机麦克风为真实采集：绿色说话圈、音量条与按键发言都随你的真实声音变化。房间内的其他成员与远端通话链路为界面演示。"
+                },
                 11.5, 400.0, p.text_dim,
             ).wrap().w_full()),
     );
@@ -183,7 +210,7 @@ pub fn stage_view(s: &State, _cx: &mut Cx<State>, p: Palette, narrow: bool, kb: 
     body = body.child(grid);
 
     // Voice preferences card.
-    body = body.child(prefs_card(s, p));
+    body = body.child(prefs_card_inner(s, p, !narrow));
 
     let bottom_pad = if kb > 0.0 { kb + 8.0 } else { if narrow { 10.0 } else { 14.0 } };
     root = root.child(
@@ -308,9 +335,28 @@ fn meter_hot(s: &State) -> bool {
 }
 
 pub fn prefs_card(s: &State, p: Palette) -> El {
+    prefs_card_inner(s, p, true)
+}
+
+fn prefs_card_inner(s: &State, p: Palette, show_loopback_chip: bool) -> El {
     let v = &s.voice_ui;
     let gain_frac = (v.gain_pct.saturating_sub(10)) as f32 / 190.0;
     let sens_frac = v.sens_pct as f32 / 100.0;
+    let mut chips = row().w_full().pt(6.0).gap(8.0)
+        .child(chip_button("voice-ptt-mode-btn", if v.ptt_mode { "PTT 开" } else { "按键发言" }, None, v.ptt_mode, p, |s, tx| {
+            let next = !s.voice_ui.ptt_mode;
+            s.set_ptt_mode(next);
+            tx.wake_at(tx.clock + 0.05);
+        }));
+    if show_loopback_chip {
+        chips = chips.child(chip_button("voice-loopback-chip", "麦克风回听", None, v.call_loopback(), p, |s, tx| s.toggle_loopback(tx)));
+    }
+    chips = chips
+        .child(chip_button("voice-mic-test-chip", if v.is_mic_test() { "结束测试" } else { "麦克风测试" }, None, v.is_mic_test(), p, |s, tx| s.toggle_mic_test(tx)))
+        .child(chip_button("voice-perm-req-btn", "权限", None, false, p, |s, tx| {
+            rune::mic_permission::request();
+            s.show_toast(&format!("麦克风权限：{}", s.voice_ui.permission_label()), tx);
+        }));
     col().w_full().radius(12.0).fill(p.bg_sidebar).border(1.0, p.divider).padding(14.0).gap(4.0)
         .child(
             row().w_full().center_y().justify_between()
@@ -323,20 +369,7 @@ pub fn prefs_card(s: &State, p: Palette) -> El {
         .child(slider_row("voice-sens", "输入灵敏度（VAD 说话门限）", format!("{}%", v.sens_pct), sens_frac, p, |s, f, _tx| {
             s.set_sens_pct((f * 100.0).round() as u32);
         }))
-        .child(
-            row().w_full().pt(6.0).gap(8.0)
-                .child(chip_button("voice-ptt-mode-btn", if v.ptt_mode { "PTT 开" } else { "按键发言" }, None, v.ptt_mode, p, |s, tx| {
-                    let next = !s.voice_ui.ptt_mode;
-                    s.set_ptt_mode(next);
-                    tx.wake_at(tx.clock + 0.05);
-                }))
-                .child(chip_button("voice-loopback-chip", "麦克风回听", None, v.call_loopback(), p, |s, tx| s.toggle_loopback(tx)))
-                .child(chip_button("voice-mic-test-chip", if v.is_mic_test() { "结束测试" } else { "麦克风测试" }, None, v.is_mic_test(), p, |s, tx| s.toggle_mic_test(tx)))
-                .child(chip_button("voice-perm-req-btn", "权限", None, false, p, |s, tx| {
-                    rune::mic_permission::request();
-                    s.show_toast(&format!("麦克风权限：{}", s.voice_ui.permission_label()), tx);
-                })),
-        )
+        .child(chips)
 
         .child(
             row().w_full().pt(6.0).gap(8.0)
@@ -397,6 +430,16 @@ pub fn voice_bubble(s: &State, p: Palette, note_id: u64, duration_ms: u64, peaks
     let pos_ratio = if total_dur > 0 { (pos_ms as f32 / total_dur as f32).clamp(0.0, 1.0) } else { 0.0 };
     let lit_bars = (pos_ratio * peaks.len() as f32).round() as usize;
     let active_row = matches!(s.voice_ui.playback, PlaybackState::Playing { note_id: n, .. } | PlaybackState::Paused { note_id: n, .. } if n == note_id);
+    let played = s.voice_ui.is_note_played(note_id);
+    let (state_txt, state_col, state_key) = if active_row && is_playing {
+        ("正在播放", p.blurp, format!("voice-note-playing-{note_id}"))
+    } else if active_row {
+        ("已暂停", p.blurp, format!("voice-note-paused-{note_id}"))
+    } else if played {
+        ("✓ 已听", p.green, format!("voice-note-heard-{note_id}"))
+    } else {
+        ("点击播放", p.text_dim, format!("voice-note-unplayed-{note_id}"))
+    };
 
     let play_icon: &'static rune::Icon = if is_playing { &icons::PAUSE } else { &icons::PLAY };
     let mut wave_row = row().w_full().h(34.0).center_y().gap(2.0);
@@ -417,7 +460,7 @@ pub fn voice_bubble(s: &State, p: Palette, note_id: u64, duration_ms: u64, peaks
             row().w_full().center_y().gap(8.0)
                 .child(label(if demo { "🎵 语音消息" } else { "🎙️ 语音消息" }, 13.0, 700.0, p.text))
                 .child(rune::spacer())
-                .child(label(if active_row && is_playing { "正在播放" } else if active_row { "已暂停" } else { "点击播放" }, 11.0, 600.0, if active_row { p.blurp } else { p.text_dim })),
+                .child(label(state_txt, 11.0, 600.0, state_col).key(state_key)),
         )
         .child(
             row().w_full().center_y().gap(12.0)
@@ -434,7 +477,7 @@ pub fn voice_bubble(s: &State, p: Palette, note_id: u64, duration_ms: u64, peaks
                         .child(
                             el().w_full().h(34.0).key(format!("voice-wave-{note_id}")).child(wave_row)
                                 .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
-                                    if d.w > 0.0 && d.phase == Phase::Down {
+                                    if d.w > 0.0 && matches!(d.phase, Phase::Down | Phase::Move | Phase::Up) {
                                         s.seek_voice_note(note_id, duration_ms, d.x / d.w, tx);
                                     }
                                 }),

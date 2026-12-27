@@ -459,7 +459,10 @@ fn typing_indicator(s: &State, p: Palette, ta: usize) -> El {
 /// staying connected to a voice channel). Tap the label to return to the voice stage.
 fn connected_voice_bar(s: &State, p: Palette) -> El {
     let speaking = s.voice_ui.speaking;
-    let bar_color = if s.mic_muted { p.yellow } else { p.green };
+    let net = rune::network_info::status();
+    let bar_color = if !net.online { p.yellow } else if s.mic_muted { p.yellow } else { p.green };
+    let title = if net.online { "语音已连接".to_string() } else { "语音连接 · 网络断开".to_string() };
+    let subtitle = format!("{} · {}", s.voice_channel_name(), crate::voice::machine::voice_network_summary(net));
     row().w_full().key("compact-voice-bar").h(42.0).px(12.0).center_y().gap(10.0)
         .fill(p.bg_sidebar).border_sides([1.0, 0.0, 0.0, 0.0], p.divider)
         .child(
@@ -468,8 +471,8 @@ fn connected_voice_bar(s: &State, p: Palette) -> El {
                 .child(icon_tint(&icons::VOLUME, 17.0, bar_color))
                 .child(
                     col().gap(1.0).min_w(0.0)
-                        .child(text("语音已连接").font(TextStyle::new(12.5, 700.0)).color(bar_color))
-                        .child(text(s.voice_channel_name()).font(TextStyle::new(11.0, 500.0)).color(p.text_dim).max_lines(1)),
+                        .child(text(title).font(TextStyle::new(12.5, 700.0)).color(bar_color))
+                        .child(text(subtitle).font(TextStyle::new(11.0, 500.0)).color(if net.online { p.text_dim } else { p.red }).max_lines(1)),
                 )
                 .child(el().size(6.0, 6.0).radius(3.0).fill(if speaking { p.green } else { p.text_dim })),
         )

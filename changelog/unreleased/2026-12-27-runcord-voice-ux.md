@@ -1,0 +1,1 @@
+- **RuneCord voice experience polish.** Voice-note bubbles drag-seek smoothly across the waveform and mark completed notes with a heard badge; voice room stage, compact bar and sidebar show the live network transport and toast offline/reconnect/transport changes during active calls; the narrow voice stage trims duplicated controls and verbose copy.

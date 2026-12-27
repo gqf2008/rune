@@ -198,6 +198,8 @@ fn channel_row(s: &State, p: Palette, ci: usize, ch: &ChannelRt, _is_drawer: boo
 
 fn voice_panel(s: &State, p: Palette, ch_name: String) -> El {
     let speaking = s.voice_ui.speaking;
+    let net = rune::network_info::status();
+    let net_line = format!("{ch_name} · {}", crate::voice::machine::voice_network_summary(net));
     col().w_full().px(8.0).pt(8.0).pb(6.0).gap(6.0).fill(p.bg_user)
         .child(
             row().w_full().center_y().gap(8.0).px(4.0).key("voice-open-stage").hover_fill(p.bg_hover).radius(6.0)
@@ -209,7 +211,7 @@ fn voice_panel(s: &State, p: Palette, ch_name: String) -> El {
                                 .child(icon_tint(&icons::VOLUME, 14.0, p.green))
                                 .child(text("语音已连接 · 点进语音房").font(TextStyle::new(12.0, 700.0)).color(p.green).max_lines(1)),
                         )
-                        .child(text(ch_name).font(TextStyle::new(11.5, 500.0)).color(p.text_dim).max_lines(1)),
+                        .child(text(net_line).font(TextStyle::new(11.5, 500.0)).color(if net.online { p.text_dim } else { p.red }).max_lines(1)),
                 )
                 .child(
                     el().key("sidebar-disconnect-voice").size(32.0, 32.0).radius(6.0).center()

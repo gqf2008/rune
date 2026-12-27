@@ -12,6 +12,7 @@ pub mod wav;
 mod tests;
 
 use rune::machine::Seq;
+use rune::network_info::NetworkStatus;
 use rune::{Tx, mic_permission};
 use mic_permission::MicPermission;
 
@@ -36,6 +37,8 @@ pub struct VoiceUi {
     pub speak_hold_until: f64,
     pub mic_level: f32,
     pub engine: AudioEngine,
+    pub played_notes: Vec<u64>,
+    net_seen: Option<NetworkStatus>,
     last_poll_now: f64,
     last_meter_key: u32,
 }
@@ -56,6 +59,8 @@ impl Default for VoiceUi {
             speak_hold_until: 0.0,
             mic_level: 0.0,
             engine: AudioEngine::default(),
+            played_notes: Vec::new(),
+            net_seen: None,
             last_poll_now: 0.0,
             last_meter_key: 0,
         }
@@ -80,6 +85,19 @@ impl VoiceUi {
 
     pub fn is_recording(&self) -> bool {
         matches!(self.recorder, RecorderState::Recording { .. })
+    }
+
+    pub fn mark_note_played(&mut self, note_id: u64) {
+        if !self.played_notes.contains(&note_id) {
+            self.played_notes.push(note_id);
+            if self.played_notes.len() > 128 {
+                self.played_notes.remove(0);
+            }
+        }
+    }
+
+    pub fn is_note_played(&self, note_id: u64) -> bool {
+        self.played_notes.contains(&note_id)
     }
 
     pub fn mic_busy(&self) -> bool {
@@ -400,6 +418,19 @@ fn log_perm_state() {
 pub fn poll_voice(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
+    // Surface network path transitions (offline / reconnect / Wi-Fi<->cellular) while a voice
+    // session is active so the stage and compact bar never look connected after connectivity loss.
+    let net = rune::network_info::status();
+    let call_active_now = matches!(s.voice_ui.call, CallState::InRoom { .. } | CallState::MicTest { .. })
+        || s.sip.call.is_busy();
+    if let Some(prev) = s.voice_ui.net_seen
+        && let Some(notice) = machine::voice_network_notice(prev, net, call_active_now)
+    {
+        s.show_toast(notice, tx);
+        changed = true;
+    }
+    s.voice_ui.net_seen = Some(net);
+
     // Resolve microphone permission outcomes (asynchronous system dialog on OHOS).
     let perm = mic_permission::state();
     match perm {
@@ -507,6 +538,7 @@ pub fn poll_voice(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let (pos, finished) = s.voice_ui.engine.pump_playback(note_id, duration_ms);
         s.run_playback_event(PlaybackEvent::Progress { note_id, position_ms: pos }, tx);
         if finished {
+            s.voice_ui.mark_note_played(note_id);
             changed = true;
         } else {
             let old_bucket = (position_ms * 88 / duration_ms.max(1), position_ms / 500);

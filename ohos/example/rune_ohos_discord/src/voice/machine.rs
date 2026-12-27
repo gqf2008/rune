@@ -3,6 +3,7 @@
 //! hardware, timers or permissions directly.
 
 use rune::machine::{Attempt, Effects, Seq};
+use rune::network_info::{NetworkKind, NetworkStatus};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MAX_VOICE_NOTE_MS: u64 = 60_000;
@@ -358,4 +359,58 @@ pub fn local_speaking(
 pub fn format_duration_ms(ms: u64) -> String {
     let total_s = ms / 1000;
     format!("{:02}:{:02}", total_s / 60, total_s % 60)
+}
+
+/// Short transport label for voice status chips and bars.
+pub fn network_kind_label(kind: NetworkKind) -> &'static str {
+    match kind {
+        NetworkKind::Wifi => "Wi-Fi",
+        NetworkKind::Cellular => "蜂窝网络",
+        NetworkKind::Wired => "有线网络",
+        NetworkKind::Other => "其他网络",
+        NetworkKind::Offline => "离线",
+        _ => "网络正常",
+    }
+}
+
+/// One-line description of the active voice connection's network path.
+pub fn voice_network_summary(status: NetworkStatus) -> String {
+    if !status.online {
+        "离线".to_string()
+    } else if status.constrained {
+        format!("{} · 省流", network_kind_label(status.kind))
+    } else {
+        network_kind_label(status.kind).to_string()
+    }
+}
+
+/// Transition notice shown when the network path changes during an active voice session.
+pub fn voice_network_notice(
+    prev: NetworkStatus,
+    next: NetworkStatus,
+    call_active: bool,
+) -> Option<&'static str> {
+    if !call_active || prev == next {
+        return None;
+    }
+    if prev.online && !next.online {
+        return Some("网络已断开，语音连接可能中断");
+    }
+    if !prev.online && next.online {
+        return Some("网络已恢复，语音连接继续");
+    }
+    if prev.online && next.online {
+        if prev.kind != next.kind {
+            return match next.kind {
+                NetworkKind::Cellular => Some("网络已切换至蜂窝网络"),
+                NetworkKind::Wifi => Some("网络已切换至 Wi-Fi"),
+                NetworkKind::Wired => Some("网络已切换至有线网络"),
+                _ => Some("网络已切换"),
+            };
+        }
+        if next.constrained && !prev.constrained {
+            return Some("网络进入省流模式，语音质量可能下降");
+        }
+    }
+    None
 }
