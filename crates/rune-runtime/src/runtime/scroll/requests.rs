@@ -53,6 +53,7 @@ use crate::machine::{Attempt, Effects};
     #[doc(hidden)] pub drag_edge: super::drag_edge::DragEdgeScroll,
     /// Synthesize trackpad rubber-band and release coasting for hosts without OS momentum.
     trackpad_momentum: bool,
+    pub(crate) physics: super::physics::PhysicsState,
     /// Whole notches of a mouse wheel ease where the platform's browsers do (`Runtime::set_wheel_glide`).
     wheel_glide: bool,
     /// Easing curve used for whole mouse-wheel notches (`App::wheel_curve` / `Tx::set_wheel_curve`).
@@ -66,6 +67,8 @@ use crate::machine::{Attempt, Effects};
     /// Per-gesture web wheel claim latched on the first non-zero delta of a wheel gesture.
     #[cfg_attr(not(any(target_arch = "wasm32", any(test, feature = "test-helpers"))), allow(dead_code))]
     web_wheel_claim: Option<(Attempt, WebWheelClaim)>,
+    /// Opt-in gesture-phase inference for unphased precise browser wheel events.
+    pub(crate) web_wheel_phase: super::trackpad::web_phase::WebWheelPhase,
     /// Reusable scratch buffers for `SnapPhase` sampling and pinned-reflow row matching.
     #[doc(hidden)] pub snap_scratch: super::drawn::SnapScratch,
     /// `(viewport_id, stop_offset)` pairs for `El::stick_bottom_stop_at` pre-paint re-anchoring.
@@ -95,11 +98,13 @@ impl ScrollTables {
             trackpad: super::trackpad::State::Idle,
             drag_edge: Default::default(),
             trackpad_momentum: false,
+            physics: Default::default(),
             wheel_glide: true,
             wheel_curve: crate::WheelCurve::Chromium,
             wheel_line: None,
             wheel_forward: None,
             web_wheel_claim: None,
+            web_wheel_phase: Default::default(),
             snap_scratch: Default::default(),
             stop_reanchor: Vec::new(),
             scroll_motion_frame: 0,
@@ -124,10 +129,7 @@ impl ScrollTables {
         self.wheel_glide = on;
     }
 
-    #[inline]
-    #[doc(hidden)] pub fn trackpad_momentum(&self) -> bool {
-        self.trackpad_momentum
-    }
+    #[inline] #[doc(hidden)] pub fn trackpad_momentum(&self) -> bool { self.trackpad_momentum }
 
     #[inline]
     #[doc(hidden)] pub fn set_trackpad_momentum(&mut self, on: bool) {

@@ -155,6 +155,12 @@ impl OverlayCore {
                     rt.sync_windows_tablet_mode_if_changed();
                     rt.sync_windows_languages_if_changed();
                     rt.sync_windows_hour_cycle_if_changed();
+                    if rt.sync_system_font_smoothing_if_changed()
+                        && rt.text.respect_user_font_smoothing()
+                        && rt.text.atlas.lcd_wanted
+                    {
+                        rt.set_detected_subpixel_order(crate::text::subpixel::system_order());
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -195,7 +201,7 @@ impl OverlayCore {
             WindowEvent::CaptureLost => {
                 core.dispatch_pointer(app, super::super::pointer_inject::InputSource::Native, crate::PointerInput::Cancel);
             }
-            WindowEvent::MouseWheel { delta, phase, source, .. } if input_enabled => {
+            WindowEvent::MouseWheel { delta, phase, source, inverted, .. } if input_enabled => {
                 #[cfg(target_os = "macos")]
                 if matches!(delta, winit::event::MouseScrollDelta::PixelDelta(_))
                     && let Some(pacing) = core.surface.live_mut().and_then(|l| l.pacing.as_mut())
@@ -203,7 +209,7 @@ impl OverlayCore {
                     let active = matches!(phase, winit::event::TouchPhase::Started | winit::event::TouchPhase::Moved);
                     pacing.note_precise_scroll(crate::time::now(), active);
                 }
-                core.native_mouse_wheel(app, delta, phase, source);
+                core.native_mouse_wheel(app, delta, phase, source, inverted);
             }
             WindowEvent::PinchGesture { delta, phase, .. } if input_enabled => {
                 let (phase, cancelled) = host_events::gesture_step(phase);

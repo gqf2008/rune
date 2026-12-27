@@ -207,6 +207,7 @@ fn same_visual_rare_extra(
         brightness_motion,
         color_matrix,
         ignores_invert_colors,
+        font_smoothing,
         blend_mode,
         layer_filter,
         layer_mips,
@@ -296,7 +297,7 @@ fn same_visual_rare_extra(
         && a.hover_scale == *hover_scale && a.group_scale == *group_scale
         && a.hover_radius == *hover_radius && a.group_radius == *group_radius
         && opt_box_eq(&a.brightness_motion, brightness_motion)
-        && opt_box_eq(&a.color_matrix, color_matrix) && a.ignores_invert_colors == *ignores_invert_colors && a.blend_mode == *blend_mode && a.layer_filter == *layer_filter && a.layer_mips == *layer_mips && a.layer_isolated == *layer_isolated
+        && opt_box_eq(&a.color_matrix, color_matrix) && a.ignores_invert_colors == *ignores_invert_colors && a.font_smoothing == *font_smoothing && a.blend_mode == *blend_mode && a.layer_filter == *layer_filter && a.layer_mips == *layer_mips && a.layer_isolated == *layer_isolated
         && a.paint_contain == *paint_contain && a.motion_snaps == *motion_snaps && a.reflow_motion == *reflow_motion && opt_box_eq(&a.reflow_turn, reflow_turn) && a.glide_wrap == *glide_wrap && a.hairline == *hairline && a.growth_card == *growth_card
         && a.paint_alpha == *paint_alpha
         && (opt_rc_eq(&a.shader, shader) || a.shader == *shader)
@@ -434,6 +435,7 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         stick_bottom_stop,
         maintain_visible,
         scroll_snap,
+        scroll_physics,
         on_path,
         data,
         expanded_memo: _,
@@ -538,6 +540,7 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         && a.stick_bottom_stop == *stick_bottom_stop
         && a.maintain_visible == *maintain_visible
         && a.scroll_snap == *scroll_snap
+        && a.scroll_physics == *scroll_physics
         && opt_rc_eq(&a.on_path, on_path)
         && crate::el::data::same_el_data(&a.data, data)
 }

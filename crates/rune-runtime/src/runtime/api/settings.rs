@@ -74,6 +74,8 @@ impl<S: 'static> Runtime<S> {
         /// default). Contrast with [`Self::reduced_motion`], which returns the effective committed
         /// value after any per-commit [`Cx::reduced_motion`](crate::Cx::reduced_motion) override.
         pub fn system_reduced_motion() -> bool;
+        /// Host natural scrolling preference ([`Cx::natural_scrolling`]; `None` by default).
+        pub fn natural_scrolling() -> Option<bool>;
         /// Effective reduced-motion flag from the last commit (`false` by default).
         ///
         /// Each commit seeds this from [`Self::system_reduced_motion`], applies any
@@ -155,6 +157,9 @@ impl<S: 'static> Runtime<S> {
         pub fn reveal_fps() -> f32;
         pub fn fade_stops() -> [f32; 2];
         pub fn font_smoothing() -> crate::FontSmoothing;
+        /// Active numeric text raster tuning overrides layered on top of
+        /// [`Self::font_smoothing`].
+        pub fn text_tuning() -> crate::text::TextTuning;
         /// Whether fixed-scale translation/scroll glides may switch Windfoil text to per-pixel
         /// outlines (`true` by default; `false` on low-fill-rate GPUs).
         pub fn outline_gliding() -> bool;
@@ -424,6 +429,8 @@ impl<S: 'static> Runtime<S> {
         /// [`Self::frame`] (unless the view overrides it with
         /// [`Cx::reduced_motion`](crate::Cx::reduced_motion)).
         pub fn set_system_reduced_motion(reduced: bool);
+        /// Sets what [`Cx::natural_scrolling`] reports, marking the view and its memos dirty when it changes.
+        pub fn set_natural_scrolling(enabled: Option<bool>);
         pub fn set_system_text_scale(scale: f32);
         /// Overrides the 12/24-hour clock preference reported by [`Cx::system_hour_cycle`] and
         /// [`Cx::uses_24_hour_time`], marking the view and its memos dirty when it changes.
@@ -563,6 +570,9 @@ impl<S: 'static> Runtime<S> {
         /// ```
         pub fn set_reveal_fps(fps: f32);
         pub fn set_font_smoothing(mode: crate::FontSmoothing);
+        /// Overrides numeric text raster tuning (dilation weight, coverage gamma, and DirectWrite
+        /// contrast) layered on top of [`Self::font_smoothing`] from the next frame.
+        pub fn set_text_tuning(tuning: crate::text::TextTuning);
         /// Controls whether fixed-scale translation/scroll glides may switch Windfoil text to
         /// per-pixel outlines (`true` by default). Setting this to `false` keeps fixed-scale glides
         /// on cached atlas quads while actual scale animations still emit per-pixel outlines.

@@ -115,6 +115,7 @@ impl RuntimeCore {
             text_drag_and_drop,
             srgb_blend,
             font_smoothing,
+            text_tuning,
             respect_user_font_smoothing,
             emoji_family,
             script_fallbacks,
@@ -127,6 +128,8 @@ impl RuntimeCore {
             wheel_curve,
             wheel_line,
             trackpad_momentum,
+            scroll_physics,
+            web_trackpad_bounce,
             test_id_attribute,
             dev_stats,
             scene_setup,
@@ -147,6 +150,7 @@ impl RuntimeCore {
         self.set_srgb_blend(srgb_blend);
         self.set_respect_user_font_smoothing(respect_user_font_smoothing);
         self.set_font_smoothing(font_smoothing);
+        self.set_text_tuning(text_tuning);
         if let Some(emoji) = emoji_family {
             self.set_emoji_family(Some(&emoji));
         }
@@ -168,6 +172,8 @@ impl RuntimeCore {
         if let Some(on) = trackpad_momentum {
             self.set_trackpad_momentum(on);
         }
+        self.set_scroll_physics(scroll_physics);
+        self.scroll.web_wheel_phase.set_requested(web_trackpad_bounce);
         self.host.test_id_attribute = test_id_attribute;
         self.host.set_app_stats(dev_stats);
         if let Some(setup) = scene_setup {
