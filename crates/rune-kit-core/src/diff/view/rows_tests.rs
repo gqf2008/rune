@@ -6,7 +6,7 @@ use rune::{Cx, El, ElementInfo, Env, Runtime, col};
 
 use super::{MAX_SHAPED_LINE_BYTES, shaped_unwrapped_line, truncate_shaped_line};
 use crate::Kit;
-use crate::diff::{DiffLabel, DiffLine, DiffMode, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side};
+use crate::diff::{DiffLabel, DiffLine, DiffMode, DiffNumbers, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side};
 
 #[test]
 fn truncate_shaped_line_respects_limit_and_multibyte_utf8_boundaries() {
@@ -426,4 +426,220 @@ fn split_hover_tracking_distinguishes_sides_and_rows_with_compact_keys() {
     assert!(!st.hover_text(Side::Old, k5, false));
     assert!(st.hover_text(Side::New, k6, true));
     assert_eq!(st.copy_side(), Side::New);
+}
+
+#[test]
+fn line_numbers_yield_vertical_touch_and_respect_select_by_numbers() {
+    struct App {
+        diff: DiffState,
+        selectable: bool,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
+            .select_by_numbers(s.selectable)
+            .build(s, &k)
+    }
+
+    let diff = DiffState::new(vec![FileDiff::from_texts("a.rs", "old\n", "new\n")]);
+    let mut rt = Runtime::new(App { diff, selectable: true }, view, (800.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+
+    let drag_axes: Vec<Option<bool>> = rt
+        .core()
+        .tree
+        .iter_nodes()
+        .filter(|n| n.path.contains("/gutter/") && n.handlers.on_drag.is_some())
+        .map(|n| n.handlers.touch_drag_axis)
+        .collect();
+    assert!(!drag_axes.is_empty(), "expected line-number drag handlers by default");
+    assert!(drag_axes.iter().all(|&a| a == Some(true)), "line numbers must yield vertical touch swipes");
+
+    rt.update(|s, _| s.selectable = false);
+    rt.frame(0.0);
+    settle(&mut rt);
+    let any_drag = rt
+        .core()
+        .tree
+        .iter_nodes()
+        .any(|n| n.path.contains("/gutter/") && n.handlers.on_drag.is_some());
+    assert!(!any_drag, "select_by_numbers(false) must omit line-number drag handlers");
+}
+
+#[test]
+fn diff_view_inside_stale_memo_does_not_panic_after_collapse_and_scroll() {
+    struct App {
+        diff: DiffState,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let kit = Kit::neutral(true);
+        col().w_full().h_full().child(rune::memo("panel", 1u32, || {
+            DiffView::new(|a: &App| &a.diff, |a: &mut App| &mut a.diff).build(s, &kit)
+        }))
+    }
+
+    let body: String = (1..=80).map(|i| format!("line {i}\n")).collect();
+    let files = vec![
+        FileDiff::from_texts("first.txt", "", &body),
+        FileDiff::from_texts("second.txt", "", &body),
+    ];
+    let mut rt = Runtime::new(
+        App { diff: DiffState::new(files) },
+        view,
+        (600.0, 240.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+
+    let before = rt.state.diff.rows.len();
+    rt.update(|s, _| s.diff.set_collapsed(0, true));
+    let after = rt.state.diff.rows.len();
+    assert!(after < before);
+
+    let key_fn = super::super::keys(Rc::new(|a: &App| &a.diff));
+    let mut emitted = Vec::new();
+    key_fn(&rt.state, after, &mut |k| emitted.push(k.to_owned()));
+    key_fn(&rt.state, before, &mut |k| emitted.push(k.to_owned()));
+    assert!(emitted.is_empty(), "out-of-bounds row keys must not emit or panic");
+    key_fn(&rt.state, 0, &mut |k| emitted.push(k.to_owned()));
+    assert_eq!(emitted.len(), 1);
+
+    for _ in 0..40 {
+        rt.wheel(300.0, 120.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn diff_numbers_new_narrows_unified_gutter_and_keeps_removed_lines_selectable() {
+    struct App {
+        diff: DiffState,
+        numbers: DiffNumbers,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
+            .line_numbers(s.numbers)
+            .build(s, &k)
+    }
+
+    let mut diff = DiffState::new(vec![FileDiff::from_texts("a.rs", "old\n", "new\n")]);
+    let dv_both = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff);
+    let dv_new = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff).line_numbers(DiffNumbers::New);
+    let unified_both = dv_both.annotation_gutter_w(&diff, 0);
+    let unified_new = dv_new.annotation_gutter_w(&diff, 0);
+    diff.set_mode(DiffMode::Split);
+    let split_w = dv_both.annotation_gutter_w(&diff, 0);
+    assert_eq!(unified_new, split_w, "DiffNumbers::New matches single-column split gutter width");
+    assert!(unified_both > unified_new, "DiffNumbers::Both is wider than DiffNumbers::New");
+    diff.set_mode(DiffMode::Unified);
+
+    let mut rt = Runtime::new(App { diff, numbers: DiffNumbers::New }, view, (600.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+
+    let has_old_col = rt.core().tree.iter_nodes().any(|n| n.path.ends_with("/gutter/no"));
+    assert!(!has_old_col, "DiffNumbers::New must omit the old line-number column");
+    let new_col_drags: Vec<bool> = rt
+        .core()
+        .tree
+        .iter_nodes()
+        .filter(|n| n.path.ends_with("/gutter/nn"))
+        .map(|n| n.handlers.on_drag.is_some())
+        .collect();
+    assert_eq!(new_col_drags.len(), 2, "expected removed and added row number cells");
+    assert!(new_col_drags.iter().all(|&d| d), "empty removed-line cell must remain selectable");
+
+    // Toggling back to Both invalidates memoized rows and restores the old column.
+    rt.update(|s, _| s.numbers = DiffNumbers::Both);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert!(rt.core().tree.iter_nodes().any(|n| n.path.ends_with("/gutter/no")));
+}
+
+#[test]
+fn wrap_indent_indents_wrapped_continuation_lines_across_row_memos() {
+    struct App {
+        diff: DiffState,
+        indent: Option<usize>,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        let mut dv = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
+            .line_numbers(DiffNumbers::New);
+        if let Some(chars) = s.indent {
+            dv = dv.wrap_indent(chars);
+        }
+        col().w_full().h_full().child(dv.build(s, &k))
+    }
+
+    let line = format!("                {}\n", "word ".repeat(30));
+    let mut diff = DiffState::new(vec![FileDiff::from_texts("a.rs", "", &line)]);
+    diff.set_wrap(true);
+
+    let mut rt = Runtime::new(App { diff, indent: None }, view, (260.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+    let plain_h = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.ends_with("/code/text"))
+        .expect("rendered code text")
+        .rect[3];
+
+    rt.update(|s, _| s.indent = Some(2));
+    rt.frame(0.0);
+    settle(&mut rt);
+    let indented_h = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.ends_with("/code/text"))
+        .expect("rendered code text")
+        .rect[3];
+
+    assert!(
+        indented_h > plain_h,
+        "hanging indent should wrap deeply indented text onto more lines: plain={plain_h}, indented={indented_h}"
+    );
+}
+
+#[test]
+fn word_break_reflows_wrapped_hangul_lines_across_row_memos() {
+    struct App {
+        diff: DiffState,
+        mode: rune::WordBreak,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        let dv = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
+            .line_numbers(DiffNumbers::New)
+            .word_break(s.mode);
+        col().w_full().h_full().child(dv.build(s, &k))
+    }
+
+    let line = format!("{}\n", "가나다라마바사아자차카타파하".repeat(4));
+    let mut diff = DiffState::new(vec![FileDiff::from_texts("a.md", "", &line)]);
+    diff.set_wrap(true);
+
+    let mut rt = Runtime::new(App { diff, mode: rune::WordBreak::Normal }, view, (220.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+    let text_h = |rt: &Runtime<App>| {
+        rt.elements().into_iter().find(|e| e.path.ends_with("/code/text")).expect("rendered code text").rect[3]
+    };
+    let normal_h = text_h(&rt);
+
+    rt.update(|s, _| s.mode = rune::WordBreak::KeepHangul);
+    rt.frame(0.0);
+    settle(&mut rt);
+    let keep_h = text_h(&rt);
+    assert!(keep_h * 1.5 < normal_h, "KeepHangul must keep Hangul word on one line: normal={normal_h}, keep={keep_h}");
+
+    rt.update(|s, _| s.mode = rune::WordBreak::Normal);
+    rt.frame(0.0);
+    settle(&mut rt);
+    let back_h = text_h(&rt);
+    assert!((back_h - normal_h).abs() < 0.5, "toggling back to Normal must restore height: {normal_h} vs {back_h}");
 }

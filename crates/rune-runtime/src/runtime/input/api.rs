@@ -361,6 +361,7 @@ impl<S: 'static> Runtime<S> {
         core pub fn focused_preedit(&self) -> Option<(&str, Option<(usize, usize)>)>;
         core pub fn has_secure_focus(&self) -> bool;
         core pub fn has_focus(&self) -> bool;
+        core #[doc(hidden)] pub fn focus_claims_menu_keys(&self) -> bool;
         core_mut pub fn set_modifier_keys(&mut self, enabled: bool);
         core pub fn modifier_keys(&self) -> bool;
         core_mut #[doc(hidden)] pub fn seed_held_modifiers(&mut self, keys: &[(crate::PhysicalKeyCode, Option<crate::Modifier>)]);
@@ -442,6 +443,28 @@ impl<S: 'static> Runtime<S> {
             consumed_mods: Default::default(),
         };
         self.physical_key_input(input, event, base);
+    }
+
+    /// Queue a dead-key press together with the IME preedit it starts, matching how macOS offers
+    /// an Option dead key (such as Option+E or Option+N on a US layout) to key handlers before
+    /// applying its composition.
+    ///
+    /// When a composition is already open, `preedit` is applied directly and `event` is not
+    /// offered to key handlers. Otherwise `event` routes through the normal key handlers with
+    /// [`Tx::physical_key`](crate::Tx::physical_key) and [`Tx::key_base`](crate::Tx::key_base)
+    /// set: if a handler claims it, `preedit` is dropped and the runtime requests an IME reset so
+    /// the host discards its marked text; if none claims it, `preedit` is applied like
+    /// [`Self::ime`].
+    #[inline]
+    pub fn dead_key(
+        &mut self,
+        event: KeyEvent,
+        physical: crate::PhysicalKeyCode,
+        base: Option<char>,
+        preedit: Ime,
+    ) {
+        crate::runtime::hooks::register_edit();
+        self.core_mut().dead_key(event, Some(physical), base, preedit);
     }
     forward_runtime! {
         core_mut pub fn physical_input(&mut self, event: PhysicalInput);

@@ -134,12 +134,16 @@ impl std::ops::DerefMut for ElCold {
     #[doc(hidden)] pub transition_opacity_motion: Option<Box<(Anim, Anim)>>,
     /// `El::enter_in_instant`: play this element's entrance transition in a `Tx::instant` commit.
     #[doc(hidden)] pub enter_in_instant: bool,
+    /// `El::opacity_in_unprompted`: animate `opacity_motion` in a `Commit::Unprompted` commit.
+    #[doc(hidden)] pub opacity_in_unprompted: bool,
     pub matched: Option<Rc<str>>,
     #[doc(hidden)] pub matched_motion: Option<Box<Anim>>,
     /// `El::wheel_scrolls`: the viewport a wheel over this element scrolls.
     #[doc(hidden)] pub wheel_scrolls: Option<Box<str>>,
     /// `El::stick_bottom_stop_at`: `(target_key, top_offset)` guard for `stick_bottom`.
     #[doc(hidden)] pub stick_bottom_stop: Option<(Rc<str>, f32)>,
+    /// `El::maintain_visible_content_position` configuration.
+    #[doc(hidden)] pub maintain_visible: Option<crate::el::MaintainVisibleContentPosition>,
     /// Cold CSS Scroll Snap viewport and/or child configuration (`El::scroll_snap_*`, `scroll_padding*`).
     #[doc(hidden)] pub scroll_snap: Option<Box<crate::el::ScrollSnapSpec>>,
     /// `El::bind_path`: runs during flattening once this element's full tree path is known.

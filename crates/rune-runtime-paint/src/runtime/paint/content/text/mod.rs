@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use crate::runtime::paint::paint_ext::*;
+pub(crate) mod caret_shape;
 #[doc(hidden)] pub mod deco;
 #[doc(hidden)] pub mod effects;
 #[doc(hidden)] pub mod field;
@@ -164,14 +165,22 @@ impl PaintLeafTextInner for RuntimeCore {
         };
         let any_rigid_gliding = rigid_gliding[0] || rigid_gliding[1];
         let aligning = opening.as_ref().is_some_and(|o| o.gain[0] != 0.0);
-        let can_subpx_glide = cover.is_none() && scale_motion == ScaleMotion::Still && !rotated && (gliding || any_rigid_gliding || aligning);
+        // Honor `El::pixel_snap(false)` on this leaf or an ancestor so text an app moves frame by
+        // frame at sub-pixel offsets glides through the sub-pixel text path instead of stepping
+        // whole device pixels (#11913).
+        let snap_off = !snaps && {
+            let n = self.tree.node(i);
+            n.vis_flags.no_pixel_snap()
+                || n.parent().is_some_and(|p| self.paint.inh_scratch.get(p).is_some_and(|h| h.snap_off()))
+        };
+        let can_subpx_glide = cover.is_none() && scale_motion == ScaleMotion::Still && !rotated && (gliding || any_rigid_gliding || aligning || snap_off);
         let (glide, off) = if can_subpx_glide {
             // Resolve the moving alignment together with the box. Quantizing
             // its contribution into every resting pen would make the line wobble.
             // The fractional resting bearing belongs to the font, not the spring.
             let x = if opening.is_some() { origin[0] - exact_off[0] } else { r[0] };
-            let ox = if gliding || rigid_gliding[0] || aligning { x - x.round() } else { 0.0 };
-            let oy = if gliding || rigid_gliding[1] { r[1] - r[1].round() } else { 0.0 };
+            let ox = if gliding || rigid_gliding[0] || aligning || snap_off { x - x.round() } else { 0.0 };
+            let oy = if gliding || rigid_gliding[1] || snap_off { r[1] - r[1].round() } else { 0.0 };
             let eps = if !has_grad && !has_path && self.text.draws_outline_glides() {
                 1.0 / 256.0
             } else {
@@ -289,6 +298,7 @@ impl PaintLeafTextInner for RuntimeCore {
                 super::SelRanges::Unsorted(r) => self.paint_selectable_text(&mut leaf, r, mark_ranges),
                 super::SelRanges::Sorted(r) => self.paint_selectable_text_sorted(&mut leaf, r, mark_ranges),
             }
+            caret_shape::paint_block_caret_underlay(self, &mut leaf);
             self.paint_text_glyphs(&leaf, &link_fx, opening.as_mut(), glyph_count);
             if let (Some(base), Some(open)) = (deco, &opening) {
                 // Only the glyph pass knows each word's ink. Keep the foreground

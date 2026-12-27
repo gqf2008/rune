@@ -147,7 +147,7 @@ rune-svg = { workspace = true, optional = true }
 rune-text-fonts = { workspace = true, optional = true }
 rune-text-raster = { workspace = true, optional = true }
 rune-text-types = { workspace = true, optional = true }
-# Unified Unicode 17.0.0 properties, canonical normalization, and UAX #29 / UAX #14 segmentation.
+# Unified Unicode 18.0.0 properties, canonical normalization, and UAX #29 / UAX #14 segmentation.
 rune-unicode = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
@@ -163,7 +163,7 @@ rune-objc = { workspace = true, optional = true, features = ["core-graphics", "c
 rune-win32 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
+libc = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 rune-json = { workspace = true }
@@ -192,6 +192,10 @@ required-features = ["text-full"]
 
 [[test]]
 name = "shaper_hit_alloc"
+required-features = ["text-full"]
+
+[[test]]
+name = "unicode_line_breaks"
 required-features = ["text-full"]
 
 [lints]

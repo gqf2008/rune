@@ -150,6 +150,17 @@ impl Backend {
             && self.clip_el.as_ref().is_some_and(|el| el.parent_element().is_some())
     }
 
+    #[doc(hidden)] pub fn set_passes_scroll(&self, passes_scroll: bool) {
+        let Some(clip) = self.clip_el.as_ref() else {
+            return;
+        };
+        if passes_scroll {
+            clip.set_attribute("data-rune-passes-scroll", "").ok();
+        } else {
+            clip.remove_attribute("data-rune-passes-scroll").ok();
+        }
+    }
+
     #[inline]
     #[doc(hidden)] pub fn set_attached_host(&self, host_id: u64) {
         self.attached_host.set(host_id);

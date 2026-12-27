@@ -96,6 +96,9 @@ impl X11State {
             &aux,
         )
         .ok()?;
+        if owned_kind == SelectionKind::Clipboard {
+            crate::clipboard::watch::set_own_x11_window(window);
+        }
         let intern = |name: &[u8]| conn.intern_atom(false, name).ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
         let atoms = Atoms {
             clipboard: intern(b"CLIPBOARD")?,
@@ -230,6 +233,9 @@ impl X11State {
         }
         self.clear_all_incrs();
         let selection = self.owned_selection();
+        if selection == self.atoms.clipboard {
+            crate::clipboard::watch::note_own_formats(offer.format_names());
+        }
         let ts = self.acquire_timestamp();
         self.conn
             .set_selection_owner(self.window, selection, ts)
@@ -263,6 +269,25 @@ impl X11State {
             .map_err(|e| e.to_string())?;
         self.conn.flush().ok();
         Ok(())
+    }
+
+    /// Releases the owned non-secret selection using `owned.timestamp` so the X server atomically
+    /// ignores the clear if another client took ownership at a later timestamp.
+    pub(super) fn clear_if_owned(&mut self) -> Result<bool, String> {
+        if self.owned.as_ref().is_none_or(|o| o.secret) {
+            return Ok(false);
+        }
+        let Some(owned) = self.owned.take() else {
+            return Ok(false);
+        };
+        let ts = owned.timestamp;
+        owned.offer.fire_lost();
+        self.clear_all_incrs();
+        self.conn
+            .set_selection_owner(x11::NONE, self.owned_selection(), ts)
+            .map_err(|e| e.to_string())?;
+        self.conn.flush().ok();
+        Ok(true)
     }
 
     /// Hands every form of a non-secret owned `CLIPBOARD` offer to `CLIPBOARD_MANAGER` via

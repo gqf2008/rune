@@ -348,7 +348,7 @@ fn estimate_block_content_height(
                 }
                 (Block::Quote(inner), map) => {
                     let inner_maps = match map {
-                        BlockMap::Quote(m) => m.as_slice(),
+                        BlockMap::Quote(m, _) => m.as_slice(),
                         _ => &[],
                     };
                     let inner_w = (avail_w - style.quote.width - style.quote.pad).max(40.0);
@@ -450,6 +450,7 @@ pub(in crate::markdown) fn style_estimates_digest(cfg: &Markdown, style: &Markdo
     let mut h = PairHasher::new();
     (
         cfg.wrap_anywhere,
+        cfg.word_break,
         cfg.scroll_wide,
         cfg.wrap_code,
         cfg.missing_image,
@@ -480,6 +481,7 @@ pub(in crate::markdown) fn style_estimates_digest(cfg: &Markdown, style: &Markdo
         style.table_margin.map(f32_bits),
         style.code_margin.map(f32_bits),
         style.block_margin.map(|m| m.map(f32_bits)),
+        style.list_nested_margin.map(f32_bits),
     )
         .hash(&mut h);
     (

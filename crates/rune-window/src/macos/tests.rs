@@ -380,6 +380,7 @@ fn direct_commit_rules_distinguish_ime_substitution_from_raw_keys() {
         option_as_alt: false,
         commit: None,
         replacement: None,
+        defer_dead_key_preedit: false, deferred_preedit: None,
     };
     assert!(should_direct_commit(&comma, false, "，", false));
     assert!(!should_direct_commit(&comma, false, ",", false));
@@ -396,6 +397,7 @@ fn direct_commit_rules_distinguish_ime_substitution_from_raw_keys() {
         option_as_alt: true,
         commit: None,
         replacement: None,
+        defer_dead_key_preedit: false, deferred_preedit: None,
     };
     assert!(!should_direct_commit(&alt_shortcut, false, "å", false));
 
@@ -409,6 +411,7 @@ fn direct_commit_rules_distinguish_ime_substitution_from_raw_keys() {
             option_as_alt,
             commit: None,
             replacement: None,
+            defer_dead_key_preedit: false, deferred_preedit: None,
         }
     };
     // Russian layout Ctrl+Option+, / . and Ctrl+, emit layout punctuation differing from base key.
@@ -496,11 +499,13 @@ fn deferred_keyboard_metadata_queue_preserves_fifo_order_without_overwriting() {
         key_commands: vec!["moveLeft:".into()],
         direct_commit: Some("，".into()),
         direct_commit_replacement: Some(None),
+        dead_key_preedit: None,
     });
     q.push_deferred(KeyEventMetadata {
         key_commands: vec!["moveRight:".into()],
         direct_commit: None,
         direct_commit_replacement: None,
+        dead_key_preedit: None,
     });
 
     let prev1 = q.activate_deferred();
@@ -518,11 +523,13 @@ fn deferred_keyboard_metadata_queue_preserves_fifo_order_without_overwriting() {
         key_commands: vec!["outer:".into()],
         direct_commit: None,
         direct_commit_replacement: None,
+        dead_key_preedit: None,
     });
     let inner = q.activate_immediate(KeyEventMetadata {
         key_commands: vec!["inner:".into()],
         direct_commit: Some("。".into()),
         direct_commit_replacement: Some(None),
+        dead_key_preedit: None,
     });
     assert_eq!(q.take_key_commands(), vec!["inner:".to_owned()]);
     assert_eq!(q.take_direct_commit().as_deref(), Some("。"));
@@ -665,6 +672,31 @@ fn a11y_handler_token_clear_preserves_newer_registration() {
     assert_eq!(slot, Some((2, "second")));
     assert_eq!(clear_slot_if_token(&mut slot, 2), Some("second"));
     assert_eq!(slot, None);
+}
+
+#[test]
+fn a11y_native_hit_test_guard_scopes_and_resets_on_unwind() {
+    use super::a11y::{enter_native_hit_test, in_native_hit_test};
+
+    assert!(!in_native_hit_test());
+    {
+        let _outer = enter_native_hit_test();
+        assert!(in_native_hit_test());
+        {
+            let _inner = enter_native_hit_test();
+            assert!(in_native_hit_test());
+        }
+        assert!(in_native_hit_test(), "dropping a nested guard must keep the outer guard active");
+    }
+    assert!(!in_native_hit_test());
+
+    let res = std::panic::catch_unwind(|| {
+        let _guard = enter_native_hit_test();
+        assert!(in_native_hit_test());
+        panic!("boom");
+    });
+    assert!(res.is_err());
+    assert!(!in_native_hit_test(), "guard must clear when unwinding");
 }
 
 #[test]
@@ -830,6 +862,7 @@ fn macos_ime_suppresses_silently_handled_key_down_and_tracks_marked_ranges() {
         option_as_alt: false,
         commit: None,
         replacement: None,
+        defer_dead_key_preedit: false, deferred_preedit: None,
     };
     assert!(!should_direct_commit(&e_kd, false, "e", false));
     assert!(should_direct_commit(&e_kd, false, "e", true));
@@ -843,6 +876,7 @@ fn macos_ime_suppresses_silently_handled_key_down_and_tracks_marked_ranges() {
         key_commands: Vec::new(),
         direct_commit: Some("é".into()),
         direct_commit_replacement: Some(Some(3..4)),
+        dead_key_preedit: None,
     });
     let prev = q.activate_deferred();
     assert_eq!(q.take_direct_commit().as_deref(), Some("é"));
@@ -900,11 +934,13 @@ fn macos_ime_nested_key_down_restores_outer_state_and_isolates_direct_replacemen
         key_commands: Vec::new(),
         direct_commit: Some("，".into()),
         direct_commit_replacement: Some(None),
+        dead_key_preedit: None,
     });
     q.push_deferred(KeyEventMetadata {
         key_commands: Vec::new(),
         direct_commit: Some("é".into()),
         direct_commit_replacement: Some(Some(3..4)),
+        dead_key_preedit: None,
     });
 
     let prev1 = q.activate_deferred();

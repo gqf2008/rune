@@ -6,7 +6,7 @@ use crate::el::ElFlags;
 #[cfg(not(any(feature = "virtual-list", any(test, feature = "test-helpers"))))]
 #[doc(hidden)] pub use crate::runtime::virtual_list::measure_stub as virtuals;
 #[doc(hidden)] pub use virtuals::{collect_virtual_focus, collect_virtual_inputs, resize_proportion::ResizeProportions};
-pub(super) mod scratch;
+pub(crate) mod scratch;
 
 /// Which measurement pass a commit is on. The first pass trusts the last commit's geometry; a
 /// retry measures again because a virtual window fell short; past eight retries the pass is
@@ -432,6 +432,7 @@ impl Measurement<'_> {
         self.memo_reuse.parked.rollback_spliced(self.committing.then_some(&mut taffy), self.committing.then_some(&*self.tree));
         pending.clear();
         self.memo_reuse.pending_scratch = pending;
+        if self.committing && self.rehydrated_layout { self.rehydrated_layout = false; taffy = LayoutEngine::with_capacity(0); }
         self.return_layout(taffy);
     }
 
@@ -527,7 +528,7 @@ impl Measurement<'_> {
         Measured {
             kind: relayout::CommitKind::Rebuild,
             layout,
-            owns_layout: self.committing,
+            owns_layout: self.committing, rehydrated_layout: self.rehydrated_layout,
             delta: self.delta, undo: self.undo,
             commit_phase: measurement::LayoutCommitPhase::Full,
             probe_tree: self.tree.into_owned(),
@@ -760,7 +761,7 @@ impl Measurement<'_> {
     #[doc(hidden)] pub kind: relayout::CommitKind,
     #[doc(hidden)] pub layout: LayoutEngine,
     /// Whether `layout` was moved out of `CommitState::layout` and must be restored on discard.
-    #[doc(hidden)] pub owns_layout: bool,
+    #[doc(hidden)] pub owns_layout: bool, #[doc(hidden)] pub rehydrated_layout: bool,
     #[doc(hidden)] pub delta: types::CommitDelta,
     #[doc(hidden)] pub undo: types::CommitUndo,
     #[doc(hidden)] pub commit_phase: measurement::LayoutCommitPhase,

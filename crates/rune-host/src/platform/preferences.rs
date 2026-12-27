@@ -35,8 +35,8 @@ use linux_fallback::{parse_kdeglobals_double_click_ms, parse_kdeglobals_reduced_
 #[doc(hidden)] pub use windows_dark::{WindowsSystemDarkCache, apps_use_light_theme_is_dark};
 #[cfg(any(test, feature = "test-hooks", target_os = "android"))]
 #[doc(hidden)] pub use android::{
-    android_animator_scale_is_reduced, android_contrast_is_increased,
-    set_android_increased_contrast, set_android_reduced_motion,
+    android_animator_scale_is_reduced, android_contrast_is_increased, read_android_screen_reader,
+    set_android_increased_contrast, set_android_reduced_motion, set_android_screen_reader,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)] pub use android::{
@@ -46,10 +46,6 @@ use linux_fallback::{parse_kdeglobals_double_click_ms, parse_kdeglobals_reduced_
 #[doc(hidden)] pub use transparency::android_cross_window_blur_is_reduced;
 #[cfg(target_os = "android")]
 #[doc(hidden)] pub use transparency::set_android_reduced_transparency;
-#[cfg(any(test, feature = "test-hooks"))]
-#[doc(hidden)] pub use transparency::parse_kwinrc_reduced_transparency;
-#[cfg(all(target_os = "linux", any(feature = "dbus", test, feature = "test-hooks")))]
-#[doc(hidden)] pub use transparency::read_reduced_transparency_fallback;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)] pub use transparency::windows_enable_transparency_is_reduced;
 #[cfg(any(test, feature = "test-hooks", all(target_os = "linux", not(feature = "dbus"))))]
@@ -80,6 +76,8 @@ pub fn leave_preferences_to_app() {
     #[cfg(any(test, feature = "test-hooks", target_os = "linux"))]
     LEAVE_TO_APP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+
+pub use rune_core::runtime_pods::caret_blink::set_caret_blink_timeout;
 
 /// Whether the app called [`leave_preferences_to_app`] (or set the thread-local test override).
 #[cfg(any(test, feature = "test-hooks", target_os = "linux"))]
@@ -287,9 +285,9 @@ unsafe extern "C" {
 
 /// Whether the system asks apps to reduce transparency: macOS/iOS Reduce Transparency
 /// (Accessibility > Display), Windows' Transparency effects turned off, Linux's XDG Settings
-/// portal `org.freedesktop.appearance` `reduced-transparency` (with off-portal KDE `kwinrc`
-/// `[Plugins] blurEnabled=false` fallback), or Android's `WindowManager.isCrossWindowBlurEnabled`
-/// (API 31+). `RUNE_REDUCE_TRANSPARENCY=1` reports it on, for captures and checks.
+/// portal `org.freedesktop.appearance` `reduced-transparency`, or Android's
+/// `WindowManager.isCrossWindowBlurEnabled` (API 31+). `RUNE_REDUCE_TRANSPARENCY=1` reports it on,
+/// for captures and checks.
 #[doc(hidden)] pub fn reduced_transparency() -> bool {
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(v) = test_overrides::reduced_transparency() { return v; }
@@ -308,7 +306,7 @@ unsafe extern "C" {
     #[cfg(all(target_os = "linux", feature = "dbus"))]
     { crate::platform::portal_appearance::reduced_transparency() }
     #[cfg(all(target_os = "linux", not(feature = "dbus")))]
-    { transparency::read_linux_no_dbus() }
+    { false }
     #[cfg(target_os = "android")]
     { transparency::read_android() }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "linux", target_os = "android")))]

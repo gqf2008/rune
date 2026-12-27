@@ -190,6 +190,9 @@ tx_cold_fields! {
             scroll_offsets: Vec<crate::runtime::ScrollRequest>,
             /// Scroll viewports to release into decaying momentum (`Tx::fling` / `Tx::fling_with`): (key, velocity, options).
             scroll_flings: Vec<(String, [f32; 2], crate::el::ScrollFling)>,
+            /// Scroll viewports whose offset and active smooth-scroll target to shift (`Tx::shift_scroll_ends`):
+            /// `(key, offset_delta, target_delta, defer_upper_clamp)`.
+            scroll_shifts: Vec<(String, [f32; 2], [f32; 2], bool)>,
             /// Scroll viewports to halt where they stand (`Tx::stop_scroll`).
             scroll_stops: Vec<String>,
             /// `stick_bottom` viewports whose bottom-follow to release without scrolling (`Tx::release_stick_bottom`).
@@ -233,6 +236,8 @@ tx_cold_fields! {
             keys: Vec<crate::KeyEvent>,
             /// `Tx::dispatch_action`, in order.
             dispatch_actions: Vec<String>,
+            /// `Tx::point_in`, `Tx::press_in`, and `Tx::drag_in`, in order.
+            scoped_pointers: Vec<super::ScopedPointer>,
             playground: Vec<crate::playground::Request>,
             open_urls: Vec<crate::open_url::Link>,
             /// `Tx::push_url` / `Tx::replace_url`, in call order.
@@ -315,6 +320,8 @@ tx_cold_fields! {
         replace {
             /// `Tx::offer_primary_selection`.
             primary_selection: Option<crate::clipboard::tx::PrimaryProvider>,
+            /// `Tx::copy_find`: plain text for the macOS shared Find pasteboard (last call wins).
+            find_copy: Option<String>,
             /// `Tx::toggle_full_screen` and `Tx::set_full_screen`; the last call in a turn wins.
             full_screen: Option<FullScreenRequest>,
             title: Option<String>,
@@ -338,6 +345,8 @@ tx_cold_fields! {
             represented_file: Option<Option<std::path::PathBuf>>,
             /// `Tx::set_document_edited`.
             document_edited: Option<bool>,
+            /// `Tx::set_standard_undo_state`: `Some(Some(state))` sets, `Some(None)` clears.
+            standard_undo_state: Option<Option<super::StandardUndoState>>,
             /// `Tx::set_confirm_leave`: opts in or out of the web `beforeunload` dirty guard.
             confirm_leave: Option<bool>,
             font_families: Option<(String, String)>,
@@ -361,6 +370,8 @@ tx_cold_fields! {
             keymap_op: Option<super::KeymapTxOp>,
             /// `Tx::handoff_drag_out`: explicitly hand off the active in-app payload drag to an OS `drag_out` session.
             handoff_drag_out: Option<crate::DragItem>,
+            /// `Tx::start_drag_out`: promote a held primary `on_drag` press to an OS `drag_out` session.
+            start_drag_out: Option<crate::DragItem>,
         }
 
         custom {
@@ -390,6 +401,7 @@ tx_cold_fields! {
             /// Number of `Tx::history_back` calls queued in this transaction (saturating).
             history_backs: u32,
             clear_secret: bool,
+            clear_offer: bool,
             copy: Option<crate::ClipboardWrite>,
             copy_image_callback: Option<CopyImageCallback>,
             shell: Option<Shell>,
@@ -436,8 +448,6 @@ tx_cold_fields! {
             /// Window-local pointer coordinates during an active in-app payload drag, for [`Tx::active_app_drag`](super::Tx::active_app_drag).
             app_drag_pointer: Option<[f32; 2]>,
             shortcut_activation_token: Option<String>,
-            /// Focused mounted text field's layout snapshot during key dispatch, for [`Tx::input_visual_line`](super::Tx::input_visual_line) and [`Tx::input_at_visual_edge`](super::Tx::input_at_visual_edge).
-            input_visual: Option<Rc<super::InputVisualSnapshot>>,
             /// Logical endpoints (and lazy `TextSelection` materializer when covered by
             /// `El::virtual_document_copy`) for `Tx::virtual_document_selection` and
             /// `Tx::text_selection`.
@@ -446,6 +456,9 @@ tx_cold_fields! {
             keymap_snapshot: Option<Rc<super::KeymapSnapshot>>,
             /// `Tx::retained_only`: this handler only mutated state read by queued retained regions.
             retained_only: bool,
+            /// `Tx::defer_to_menu`: release an unclaimed key straight to the menu bar, skipping
+            /// outer `El::on_key` and `App::on_key` handlers.
+            defer_to_menu: bool,
             /// Number of clipboard writes queued on this `Tx` via `Tx::set_copy`.
             copy_writes: u32,
         }
@@ -486,6 +499,7 @@ impl TxCold {
             || !self.scroll_pages.is_empty()
             || !self.scroll_offsets.is_empty()
             || !self.scroll_flings.is_empty()
+            || !self.scroll_shifts.is_empty()
     }
 
     /// Whether a stop, a stick-bottom release, a reveal or a destination waits for `finish_scroll_requests`.
@@ -528,6 +542,7 @@ impl TxCold {
                 }
             })
             || self.scroll_flings.iter().any(|(k, ..)| scroll_selector_targets(scroll_path, k))
+            || self.scroll_shifts.iter().any(|(k, ..)| scroll_selector_targets(scroll_path, k))
             || self.scroll_stops.iter().any(|k| scroll_selector_targets(scroll_path, k))
             || self.scroll_releases.iter().any(|k| scroll_selector_targets(scroll_path, k))
     }
@@ -538,6 +553,7 @@ impl TxCold {
             || !self.scroll_pages.is_empty()
             || !self.scroll_offsets.is_empty()
             || !self.scroll_flings.is_empty()
+            || !self.scroll_shifts.is_empty()
             || !self.scroll_stops.is_empty()
             || !self.scroll_releases.is_empty()
     }

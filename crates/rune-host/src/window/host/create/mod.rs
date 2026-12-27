@@ -189,7 +189,7 @@ impl Host {
             let until = crate::time::now() + win::READY_FALLBACK;
             if open_as.full_screens() { cloak.hold_fullscreen(&window, until, focus); } else if self.recreating_for_transparency { cloak.hold_without_transitions(&window, until, focus); } else { cloak.hold(&window, until, focus); }
             window.set_visible(true);
-            chrome::open_as(&window, open_as);
+            chrome::open_as_on(&window, open_as, self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None)));
             if open_as != crate::windows::OpenAs::Normal {
                 crate::platform::win32::apply_window_styles(&window, &self.windows_window);
             } else {
@@ -275,7 +275,7 @@ impl Host {
                 window.set_maximized(true);
             }
             if open_as.full_screens() {
-                window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None)))));
             }
             if visible {
                 crate::platform::macos::order_front(&window, focus);
@@ -289,6 +289,9 @@ impl Host {
             let rt = self.app.rt_mut();
             rt.host.represented_file.mark_applied();
             rt.host.document_edited.mark_applied();
+            rt.host.standard_undo_state.mark_applied();
+            let win_undo = rt.host.standard_undo_state.current().and_then(Option::as_ref);
+            crate::platform::macos::document::sync_standard_undo_state(&window, None, win_undo);
         }
         window.set_ime_allowed(false);
         self.ime.clear();
@@ -331,6 +334,9 @@ impl Host {
         let (wayland_transient, transient_outcome) = if let Some(parent) = self.transient.parent.as_ref() {
             if self.wayland {
                 let (guard, outcome) = crate::platform::wayland::transient::attach(&window, parent, self.transient.is_modal());
+                if let (Some(g), Some(cb)) = (guard.as_ref(), self.transient.on_parent_lost.clone()) {
+                    g.on_parent_lost(move || (cb.0)());
+                }
                 (guard, Some(outcome))
             } else {
                 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
@@ -375,7 +381,7 @@ impl Host {
                     window.set_maximized(true);
                 }
                 if open_as.full_screens() {
-                    window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                    window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None)))));
                 }
                 if open_as.maximizes() && !maximize_first {
                     window.set_maximized(true);
@@ -527,6 +533,7 @@ impl Host {
         #[cfg(target_os = "windows")]
         self.native_handle.set_win32_hwnd(&window);
         *crate::sync::lock_unpoisoned(&self.native_handle.native.window) = Arc::downgrade(&window);
+        self.native_handle.clear_vanish_snapshot();
         self.native_handle.set_shown(visible);
         #[cfg(target_os = "macos")]
         let miniaturize_observer = self

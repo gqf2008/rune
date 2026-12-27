@@ -15,7 +15,7 @@ use rune_paint::atlas::FillDriftSource;
 use super::atlas::{Atlas, GlyphQuad};
 use super::dynicon::DynamicIconCache;
 use super::engine::BrokenParagraph;
-use super::fonts::{FamilyFeatureMap, ScriptFallbackMap, ScriptTag};
+use super::fonts::{FamilyFeatureMap, ScriptFallbackMap, ScriptTag, TextEmojiFallback};
 use super::layout::{CachedElision, LayoutId};
 use super::locales::Language;
 use super::measurer::TextMeasurer;
@@ -113,6 +113,7 @@ pub struct TextSystem {
     #[cfg(feature = "text-system-core")]
     pub(super) ink_spans: Vec<(u32, u32, u32)>,
     emoji: Option<String>,
+    text_emoji_fallback: TextEmojiFallback,
     language: Option<Language>,
     script_fallbacks: ScriptFallbackMap,
     family_features: FamilyFeatureMap,
@@ -120,6 +121,7 @@ pub struct TextSystem {
     apple_pipeline: ApplePipeline,
     outline_gliding: bool,
     respect_user_smoothing: bool,
+    per_glyph_letter_spacing: bool,
     emit: Emit,
     isolated: bool,
     system_fonts: Option<bool>,
@@ -149,6 +151,7 @@ impl TextSystem {
             #[cfg(feature = "text-system-core")]
             ink_spans: Vec::new(),
             emoji: None,
+            text_emoji_fallback: TextEmojiFallback::Text,
             language: None,
             script_fallbacks: ScriptFallbackMap::new(),
             family_features: FamilyFeatureMap::new(),
@@ -156,6 +159,7 @@ impl TextSystem {
             apple_pipeline: ApplePipeline::UNSMOOTHED,
             outline_gliding: false,
             respect_user_smoothing: false,
+            per_glyph_letter_spacing: false,
             emit: Emit::Atlas,
             isolated: false,
             system_fonts: None,
@@ -207,6 +211,20 @@ impl TextSystem {
         self.sans.push_str(sans);
         self.mono.clear();
         self.mono.push_str(mono);
+        self.epoch = self.epoch.wrapping_add(1);
+        true
+    }
+    pub fn per_glyph_letter_spacing(&self) -> bool { self.per_glyph_letter_spacing }
+    pub fn set_per_glyph_letter_spacing(&mut self, enabled: bool) -> bool {
+        if self.per_glyph_letter_spacing == enabled { return false; }
+        self.per_glyph_letter_spacing = enabled;
+        self.epoch = self.epoch.wrapping_add(1);
+        true
+    }
+    pub fn text_emoji_fallback(&self) -> TextEmojiFallback { self.text_emoji_fallback }
+    pub fn set_text_emoji_fallback(&mut self, mode: TextEmojiFallback) -> bool {
+        if self.text_emoji_fallback == mode { return false; }
+        self.text_emoji_fallback = mode;
         self.epoch = self.epoch.wrapping_add(1);
         true
     }

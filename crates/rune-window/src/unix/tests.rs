@@ -302,8 +302,8 @@ mod wayland_tests {
             source: Some(AxisSource::Finger),
         };
         let (delta, out_phase, source) = translate_axis_frame(finger, 2.0, true, &mut phase).unwrap();
-        // -2.0 * 12.0 * scale(2.0) = -48.0 physical px
-        assert_eq!(delta, MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -48.0)));
+        // -2.0 * 2.5 * scale(2.0) = -10.0 physical px
+        assert_eq!(delta, MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -10.0)));
         assert_eq!((out_phase, source), (TouchPhase::Started, MouseScrollSource::Touchpad));
         assert_eq!(phase, TouchPhase::Started);
 
@@ -368,9 +368,10 @@ mod x11_tests {
                 PathBuf::from("/nonexistent/rune-dnd/c.txt"),
             ]
         );
-        assert_eq!(Dnd::status_state(None), DndState::Accepted);
+        use crate::platform::x11::X11DndAction;
+        assert_eq!(Dnd::status_state(None), DndState::Accepted(X11DndAction::Private));
         assert_eq!(Dnd::finish_state(None), DndState::Rejected);
-        assert_eq!(Dnd::finish_state(Some(&Ok(parsed))), DndState::Accepted);
+        assert_eq!(Dnd::finish_state(Some(&Ok(parsed))), DndState::Accepted(X11DndAction::Private));
 
         let mixed = b"https://example.com/a\r\nfile://remote/b\r\nfile:///nonexistent/ok.txt\r\n";
         assert_eq!(Dnd::parse_data(mixed).unwrap(), vec![PathBuf::from("/nonexistent/ok.txt")]);

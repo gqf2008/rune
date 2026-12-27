@@ -616,6 +616,12 @@ use super::topo::FIT_MASK;
                     };
                     if fits { k.scan_flags[i] |= SCAN_FITS; } else { k.scan_flags[i] &= !SCAN_FITS; }
                     if node.vis.screen_box() { k.prev_any_screen_box = true; }
+                    let slot = i as u32;
+                    match (node.virtual_list(), k.virtual_list_nodes.binary_search(&slot)) {
+                        (true, Err(pos)) => k.virtual_list_nodes.insert(pos, slot),
+                        (false, Ok(pos)) => { k.virtual_list_nodes.remove(pos); }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -639,6 +645,8 @@ use super::topo::FIT_MASK;
         k.virtual_list_nodes.clear();
         k.prev_any_screen_box = false;
         for i in crate::runtime::paint::helpers::iter_all_slots(tree) { update_node(k, i); }
+        // `iter_all_slots` walks preorder when synced; `clamp_clean_chunk_end` requires slot order.
+        if k.virtual_list_nodes.len() > 1 { rune_core::sort::sort_u32(&mut k.virtual_list_nodes); }
     }
     k.subtree_unfit.clear();
     let mut rev = crate::runtime::paint::helpers::RevAllSlots::new(tree);
@@ -820,7 +828,7 @@ fn dynamic_ok_with(rt: &RuntimeCore, ctx: &ScanCtx, i: usize) -> bool {
 /// What a node's own fields say: paint reads nothing for it that changes without a new epoch
 /// or a scene value.
 #[inline]
-#[doc(hidden)] pub fn static_ok(n: &Node) -> bool { n.live.is_empty() && static_ok_ignoring_live(n) }
+#[doc(hidden)] pub fn static_ok(n: &Node) -> bool { invalidation::live_bindings_static_ok(n) && static_ok_ignoring_live(n) }
 /// Like [`static_ok`], omitting `n.live.is_empty()` for direct `live_fill` patch validation.
 #[doc(hidden)] pub fn static_ok_ignoring_live(n: &Node) -> bool {
     let node_cold_ok = n.cold.get().is_none_or(|c| {

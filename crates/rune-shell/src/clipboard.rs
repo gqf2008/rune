@@ -34,7 +34,7 @@ pub use rune_transfer::clipboard::decode_utf16_nul;
 #[doc(hidden)]
 pub use rune_transfer::clipboard::valid_image_size;
 pub use rune_transfer::clipboard::{
-    ClipboardContent, ClipboardImage, ClipboardOffer, ClipboardSubscription, ClipboardWrite,
+    ClipboardChange, ClipboardContent, ClipboardImage, ClipboardOffer, ClipboardOwner, ClipboardReadCancel, ClipboardReadError, ClipboardReadOptions, ClipboardSubscription, ClipboardWrite,
     CopyError, CopyImageError, MAX_FORMAT_BYTES, MAX_IMAGE_BYTES, MAX_WEB_FILES, MemoryClipboard,
     SecretCopy, SecretState, WebFile, is_valid_mime, sanitize_html,
 };
@@ -51,12 +51,13 @@ pub use rune_transfer::clipboard::{
 #[allow(unused_imports)]
 #[doc(hidden)]
 pub use rune_transfer::clipboard::{mime, uri_list};
-pub use watch::on_changed;
+pub use watch::{on_changed, on_changed_detail};
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
-    clipboard_read_primary_format, clipboard_write_formats, set_keep_alive,
+    clipboard_available_formats, clipboard_read_find, clipboard_read_format,
+    clipboard_read_primary, clipboard_read_primary_format, clipboard_write_find,
+    clipboard_write_formats, set_keep_alive,
 };
 
 /// Registers host-owned platform callbacks in `rune-transfer` once.
@@ -284,6 +285,27 @@ pub fn clipboard_read_primary_format(mime: &str) -> Option<Vec<u8>> {
     rune_transfer::clipboard::clipboard_read_primary_format(mime)
 }
 
+/// Reads plain UTF-8 text from the macOS shared Find pasteboard (`NSPasteboardNameFind`) through
+/// the shared clipboard worker. Returns `None` when empty or on non-macOS platforms. Prefer
+/// [`Tx::read_find`](crate::Tx::read_find) inside UI handlers so the event thread never waits on
+/// OS pasteboard I/O.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clipboard_read_find() -> Option<String> {
+    register_clipboard();
+    ensure_host_hooks();
+    rune_transfer::clipboard::clipboard_read_find()
+}
+
+/// Writes plain UTF-8 text to the macOS shared Find pasteboard (`NSPasteboardNameFind`) through
+/// the shared clipboard worker. No-op on non-macOS platforms. Prefer
+/// [`Tx::copy_find`](crate::Tx::copy_find) inside UI handlers.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clipboard_write_find(text: &str) {
+    register_clipboard();
+    ensure_host_hooks();
+    rune_transfer::clipboard::clipboard_write_find(text);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)] pub fn set_keep_alive_impl(keep_alive: Option<Duration>) {
     ensure_host_hooks();
@@ -488,6 +510,10 @@ impl Client {
         if pending.clear_secret {
             rune_transfer::clipboard::native::send_if_running(Request::Clear(None));
         }
+        if pending.clear_offer {
+            rune_transfer::clipboard::native::clear_wayland_focused_offer();
+            rune_transfer::clipboard::native::send_if_running(Request::ClearOffer);
+        }
         if let Some(mut copy) = rt.copy_request.take() {
             if rune_transfer::clipboard::native::try_write_wayland_focused(&copy) {
                 #[cfg(all(
@@ -523,6 +549,12 @@ impl Client {
                 );
             }
         }
+        if let Some(text) = pending.find_copy {
+            #[cfg(target_os = "macos")]
+            rune_transfer::clipboard::native::send_request(Request::WriteFind { text });
+            #[cfg(not(target_os = "macos"))]
+            let _ = text;
+        }
         for paste in pending.pastes {
             self.read_for(paste_queued_purpose(rt, paste));
         }
@@ -539,12 +571,22 @@ impl Client {
                 }
                 ClipboardReadKind::Format { mime } => {
                     let inner = self.inner();
-                    rune_transfer::clipboard::native::send_request(Request::ReadFormat {
-                        id: req.id,
-                        mime,
-                        reply: inner.sender.clone(),
-                        wake: self.wake_clone(),
-                    });
+                    let msg = match req.options {
+                        Some(options) => Request::ReadFormatWith {
+                            id: req.id,
+                            mime,
+                            options,
+                            reply: inner.sender.clone(),
+                            wake: self.wake_clone(),
+                        },
+                        None => Request::ReadFormat {
+                            id: req.id,
+                            mime,
+                            reply: inner.sender.clone(),
+                            wake: self.wake_clone(),
+                        },
+                    };
+                    rune_transfer::clipboard::native::send_request(msg);
                 }
                 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 ClipboardReadKind::PrimarySelection => {
@@ -584,14 +626,22 @@ impl Client {
                             self.fire_wake();
                         }
                     } else {
-                        rune_transfer::clipboard::native::send_request(
-                            Request::ReadPrimaryFormat {
+                        let msg = match req.options {
+                            Some(options) => Request::ReadPrimaryFormatWith {
+                                id: req.id,
+                                mime,
+                                options,
+                                reply: inner.sender.clone(),
+                                wake: self.wake_clone(),
+                            },
+                            None => Request::ReadPrimaryFormat {
                                 id: req.id,
                                 mime,
                                 reply: inner.sender.clone(),
                                 wake: self.wake_clone(),
                             },
-                        );
+                        };
+                        rune_transfer::clipboard::native::send_request(msg);
                     }
                 }
                 #[cfg(not(target_os = "linux"))]
@@ -602,6 +652,29 @@ impl Client {
                         .send(Reply::FormatData {
                             id: req.id,
                             data: None,
+                        })
+                        .is_ok()
+                    {
+                        self.fire_wake();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                ClipboardReadKind::Find => {
+                    let inner = self.inner();
+                    rune_transfer::clipboard::native::send_request(Request::ReadFind {
+                        id: req.id,
+                        reply: inner.sender.clone(),
+                        wake: self.wake_clone(),
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                ClipboardReadKind::Find => {
+                    if self
+                        .inner()
+                        .sender
+                        .send(Reply::PrimaryText {
+                            id: req.id,
+                            text: None,
                         })
                         .is_ok()
                     {

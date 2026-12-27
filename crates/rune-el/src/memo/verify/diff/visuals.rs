@@ -169,6 +169,7 @@ fn diff_visual_rare_extra(
         group_motion,
         cache_key,
         scale_motion,
+        text_color_motion,
         rotate_motion,
         rotate_y_motion,
         rotate_x_motion,
@@ -199,6 +200,7 @@ fn diff_visual_rare_extra(
         blend_mode,
         layer_filter,
         layer_mips,
+        layer_isolated,
         paint_contain,
         motion_snaps,
         reflow_motion,
@@ -212,6 +214,7 @@ fn diff_visual_rare_extra(
         rotate_y,
         rotate_x,
         perspective,
+        perspective_origin,
         slant,
         affine,
         transform_3d,
@@ -298,6 +301,7 @@ fn diff_visual_rare_extra(
     cmp_opt_rc_eq!(a.group_motion, group_motion, "group_motion");
     cmp_opt_eq!(a.cache_key, cache_key, "cache_key", is_secure);
     cmp_opt_box!(a.scale_motion, scale_motion, "scale_motion");
+    cmp_opt_box!(a.text_color_motion, text_color_motion, "text_color_motion");
     cmp_opt_box!(a.rotate_motion, rotate_motion, "rotate_motion");
     cmp_opt_box!(a.rotate_y_motion, rotate_y_motion, "rotate_y_motion");
     cmp_opt_box!(a.rotate_x_motion, rotate_x_motion, "rotate_x_motion");
@@ -332,6 +336,7 @@ fn diff_visual_rare_extra(
     cmp_eq!(a.blend_mode, blend_mode, "blend_mode");
     cmp_eq!(a.layer_filter, layer_filter, "layer_filter");
     cmp_eq!(a.layer_mips, layer_mips, "layer_mips");
+    cmp_eq!(a.layer_isolated, layer_isolated, "layer_isolated");
     cmp_opt_eq!(a.paint_contain, paint_contain, "paint_contain");
     cmp_eq!(a.motion_snaps, motion_snaps, "motion_snaps");
     cmp_eq!(a.reflow_motion, reflow_motion, "reflow_motion");
@@ -345,6 +350,7 @@ fn diff_visual_rare_extra(
     cmp_f32!(a.rotate_y, rotate_y, "rotate_y");
     cmp_f32!(a.rotate_x, rotate_x, "rotate_x");
     cmp_f32!(a.perspective, perspective, "perspective");
+    cmp_opt_eq!(a.perspective_origin, perspective_origin, "perspective_origin");
     cmp_f32!(a.slant, slant, "slant");
     cmp_opt_box!(a.affine, affine, "affine");
     cmp_opt_box!(a.transform_3d, transform_3d, "transform_3d");

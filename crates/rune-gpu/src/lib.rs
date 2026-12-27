@@ -8,6 +8,8 @@
 mod facade_parity_tests;
 pub mod backend;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
+mod bind_check;
+#[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod builtin_lib;
 pub mod builtin_dxbc;
 pub mod builtin_spv;
@@ -20,6 +22,9 @@ pub mod d3d11_interop;
 pub mod direct;
 #[cfg(target_os = "windows")]
 pub mod dx12;
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "dx12/blob.rs"]
+mod dx12_blob;
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
 pub use rune_win_com as win_com;
@@ -41,11 +46,25 @@ pub mod limits;
 pub mod memory;
 #[cfg(all(target_vendor = "apple", feature = "metal-backend"))]
 pub mod metal;
+#[cfg(all(test, not(all(target_vendor = "apple", feature = "metal-backend"))))]
+#[path = "metal/pipeline_check.rs"]
+mod metal_pipeline_check;
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    not(all(target_vendor = "apple", feature = "metal-backend")),
+))]
+#[path = "metal/cache_temp.rs"]
+mod metal_cache_temp;
 pub mod mipmap;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod msl_version;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod pace_state;
+#[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
+mod pass_check;
+#[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
+mod pass_validate;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 pub(crate) mod present_gate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,6 +74,8 @@ pub mod present_policy;
 pub mod purgeable;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod query_check;
+#[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
+mod render_pass_check;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android", all(target_vendor = "apple", feature = "metal-backend")))]
 mod retire;
 pub mod selector;
@@ -145,6 +166,10 @@ pub use dx12::exports::*;
 pub use vulkan::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};
 #[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop")))]
 pub use vulkan::exports::*;
+#[cfg(all(any(target_os = "linux", target_os = "android"), feature = "test-gpu-noop"))]
+pub use vulkan::exports::{
+    ExternalBarrierOp, ExternalQueueFamily, VkExternalSignal, VkExternalWait, VkSubmitError,
+};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use webgpu::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -254,6 +279,21 @@ pub fn register_wgsl_compiler() {
     #[cfg(all(target_os = "windows", feature = "wgsl-compiler"))]
     if wgsl_hooks::get().is_some() {
         let _installed = dx12::shader::install_hook_bridge();
+    }
+}
+
+/// Whether `device` must bypass Rune's offline precompiled `builtin_spv` archive and compile WGSL
+/// per stage at runtime (for example ARM Mali-G51 `r18p0` on Android, `#12032`).
+#[doc(hidden)]
+pub fn needs_runtime_wgsl_compiler(device: &crate::Device) -> bool {
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop")))]
+    {
+        device.needs_builtin_spv_bypass()
+    }
+    #[cfg(not(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"))))]
+    {
+        let _ = device;
+        false
     }
 }
 
@@ -540,7 +580,7 @@ pub fn skip_test_without_gpu(error: &str) -> bool {
 #[doc(hidden)]
 pub fn skip_test_without_gpu_with(allow: bool, error: &str) -> bool {
     if allow && is_missing_adapter_error(error) {
-        eprintln!("skipped: {error} ({ALLOW_NO_GPU_ENV}=1)");
+        rune_core::eprintln_lossy!("skipped: {error} ({ALLOW_NO_GPU_ENV}=1)");
         return true;
     }
     panic!("{error}");

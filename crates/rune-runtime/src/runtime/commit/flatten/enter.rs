@@ -289,6 +289,10 @@ pub(super) fn enter_node_prefix(
     let slot = t.taffy.alloc_slot_for_key(id.0);
     let me = slot.0 as usize;
     t.tree.ensure_slot_len(t.taffy.slot_len());
+    #[cfg(debug_assertions)]
+    if t.memo_ctx.committing {
+        t.tree.key_index.record_source(id.0, el_ref.key.source());
+    }
     debug_assert!(old_slot.is_none_or(|os| os == me));
     let had_old = old_slot.is_some();
     let motion = el_ref
@@ -407,6 +411,10 @@ pub(super) fn enter_node_prefix(
     let window_drag = el_ref.window_drag_mode();
     let virtual_list = el_ref.cold.virtual_estimate.is_some();
     let virtual_items = el_ref.cold.virtual_items.is_some();
+    #[cfg(not(any(feature = "virtual-list", test, feature = "test-helpers")))]
+    if virtual_list || virtual_items {
+        crate::runtime::virtual_list::warn_feature_disabled(path.as_str(), el_ref, virtual_items);
+    }
     let mut focus = el_ref.cold.focus.clone();
     if (focus.disabled || focus.opt_out) && (focus.enabled || !focus.opt_out) {
         let f = &mut *focus;

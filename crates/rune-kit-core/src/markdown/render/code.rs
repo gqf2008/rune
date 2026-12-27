@@ -116,16 +116,17 @@ fn prepare_code_spans<'a>(
 /// as one space, so each tab is padded with uncopied spaces to the next stop: lines line up and a
 /// copy still gets the tab.
 fn tabbed(
+    renderer: &Renderer<'_>,
     code: &str,
     spans: rune::text::CertifiedSpans,
     highlights: Vec<TextHighlight>,
     style: TextStyle,
 ) -> El {
     let (shown, spans, highlights, uncopied) = prepare_code_spans(code, spans, highlights, style);
-    uncopied.into_iter().fold(
-        El::rich_certified(shown, spans).text_highlights(highlights),
-        |el, (start, end)| el.uncopied(start..end),
-    )
+    let base = renderer
+        .apply_highlight_strikes_and_links(El::rich_certified(shown, spans), &highlights, false)
+        .text_highlights(highlights);
+    uncopied.into_iter().fold(base, |el, (start, end)| el.uncopied(start..end))
 }
 
 /// Returns `source`'s non-empty trimmed fence language tag, if any.
@@ -175,16 +176,17 @@ impl Renderer<'_> {
         let verified = self.verified_syntax_stream(code, source, map);
         let needs_tab_pad = !matches!(s.code_block.family, Family::Mono | Family::SystemMono) && code.contains('\t');
         let body = if shell.is_some() {
-            tabbed(code, rune::text::CertifiedSpans::new(), highlights, s.code_block)
+            tabbed(self, code, rune::text::CertifiedSpans::new(), highlights, s.code_block)
         } else if !needs_tab_pad && let Some(spans) = self.shared_syntax_spans(code, source, verified) {
-            spans.apply_to_el(rich(code, Vec::new())).text_highlights(highlights)
+            self.apply_highlight_strikes_and_links(spans.apply_to_el(rich(code, Vec::new())), &highlights, false).text_highlights(highlights)
         } else {
             let spans = self.certified_syntax_spans_with(code, source, verified);
-            tabbed(code, spans, highlights, s.code_block)
+            tabbed(self, code, spans, highlights, s.code_block)
         }
         .font(s.code_block)
         .color(ink)
         .mono_tab_columns(self.mono_tab_columns)
+        .word_break(self.word_break)
         .by_line();
         // Under `scroll_wide`, unwrapped code sits inside `scroll_x()` with unconstrained width
         // (`max_width = None`), so `wrap_anywhere().wrap_greedy()` has zero effect while unwrapped
@@ -274,13 +276,20 @@ impl Renderer<'_> {
         if e.out_start != 0 || e.out_end as usize != code.len() || e.src_len() != e.out_len() {
             return None;
         }
-        let Dialect { autolink, autolink_code, hard_breaks, html_as_text, math_allow_suffix } = stream.dialect;
-        let flags = u8::from(autolink)
-            | (u8::from(autolink_code) << 1)
-            | (u8::from(hard_breaks) << 2)
-            | (u8::from(html_as_text) << 3)
-            | (u8::from(math_allow_suffix) << 4)
-            | (u8::from(stream.streaming) << 5);
+        let Dialect {
+            autolink, autolink_code, hard_breaks, html_as_text, html_breaks,
+            math_allow_suffix, alerts, details, footnotes,
+        } = stream.dialect;
+        let flags = u16::from(autolink)
+            | (u16::from(autolink_code) << 1)
+            | (u16::from(hard_breaks) << 2)
+            | (u16::from(html_as_text) << 3)
+            | (u16::from(math_allow_suffix) << 4)
+            | (u16::from(stream.streaming) << 5)
+            | (u16::from(alerts) << 6)
+            | (u16::from(details) << 7)
+            | (u16::from(html_breaks) << 8)
+            | (u16::from(footnotes) << 9);
         Some(crate::syntax::VerifiedSyntaxStream {
             source_id: stream.source_id,
             epoch: stream.epoch,
@@ -455,7 +464,7 @@ impl Renderer<'_> {
                     _ => context_style,
                 };
                 let shown = if line.is_empty() { " " } else { line };
-                let mut line_text = tabbed(shown, rune::text::CertifiedSpans::new(), line_hl, s.code_block).font(s.code_block).color(color).wrap().wrap_greedy();
+                let mut line_text = tabbed(self, shown, rune::text::CertifiedSpans::new(), line_hl, s.code_block).font(s.code_block).color(color).wrap().wrap_greedy().word_break(self.word_break);
                 if self.wrap_anywhere {
                     line_text = line_text.wrap_anywhere();
                 }
@@ -635,7 +644,7 @@ impl Renderer<'_> {
                 })
                 .collect();
             let is_last = end >= full.len();
-            let mut chunk_text = tabbed(slice, rune::text::CertifiedSpans::new(), chunk_hl, s.code_block).font(s.code_block).color(ink).wrap().wrap_greedy();
+            let mut chunk_text = tabbed(self, slice, rune::text::CertifiedSpans::new(), chunk_hl, s.code_block).font(s.code_block).color(ink).wrap().wrap_greedy().word_break(self.word_break);
             if self.wrap_anywhere {
                 chunk_text = chunk_text.wrap_anywhere();
             }

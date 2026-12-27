@@ -381,6 +381,11 @@ impl TypeSelect {
         }
     }
 
+    /// Whether a typed prefix is still active at `now` (has not timed out).
+    #[doc(hidden)] pub fn is_active(&self, now: f64) -> bool {
+        matches!(self, Self::Typing { at, .. } if now - at <= TYPE_SELECT_PAUSE)
+    }
+
     /// A key that moves by position (an arrow, Home, End) ends the prefix.
     #[doc(hidden)] pub fn reset(&mut self) {
         *self = Self::Idle;
@@ -596,6 +601,8 @@ impl ArmedSpace {
     /// Active [`KeyPlatform`](crate::KeyPlatform) for chords, keymaps, and built-in editing
     /// shortcuts (`Runtime::set_key_platform`, defaulting to `KeyPlatform::current()`).
     #[doc(hidden)] pub key_platform: crate::KeyPlatform,
+    /// Whether `Shift+Insert` triggers built-in paste off macOS (`Runtime::set_shift_insert_pastes`).
+    #[doc(hidden)] pub shift_insert_pastes: bool,
     /// This commit's focus is a `Tx::return_focus` hand-back, which a modal opening in it
     /// doesn't take as where focus was.
     focus_returned: bool,
@@ -648,6 +655,7 @@ impl KeyboardState {
             tab_visits_controls: false,
             media_keys: false,
             key_platform: crate::KeyPlatform::current(),
+            shift_insert_pastes: true,
             modal_focus: crate::runtime::modal_focus::ModalFocus::Closed,
             focus_before_commit: None,
             focus_request: None,

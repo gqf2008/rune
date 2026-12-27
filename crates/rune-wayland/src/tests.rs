@@ -73,8 +73,10 @@ fn wl_argument_and_array_abi_layout() {
 
 #[test]
 fn all_static_wl_interface_tables_are_consistent() {
-    #[cfg(feature = "wayland")]
+    #[cfg(all(feature = "wayland", feature = "kde-blur"))]
     assert_eq!(ALL_INTERFACES.len(), 93);
+    #[cfg(all(feature = "wayland", not(feature = "kde-blur")))]
+    assert_eq!(ALL_INTERFACES.len(), 91);
     #[cfg(not(feature = "wayland"))]
     assert_eq!(ALL_INTERFACES.len(), 38);
     for iface in ALL_INTERFACES {
@@ -605,6 +607,92 @@ fn event_queue_drop_breaks_cycle_and_releases_pending_fds() {
 }
 
 #[test]
+fn install_child_data_and_destroy_if_known_reject_stale_proxy_reuse() {
+    struct TagData(u32);
+
+    impl ObjectData for TagData {
+        fn event(self: Arc<Self>, _: &Backend, _: RawMessage) -> Option<Arc<dyn ObjectData>> {
+            None
+        }
+
+        fn data_as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+
+    if WaylandLib::get().is_none() {
+        return;
+    }
+    let Ok((client, _server)) = UnixStream::pair() else {
+        return;
+    };
+    let Ok(conn) = Connection::from_socket(client) else {
+        return;
+    };
+    let backend = conn.backend();
+    let display_id = backend.display_id();
+    let cb_id = backend
+        .send_request(
+            &display_id,
+            0,
+            &[super::types::SendArg::NewId],
+            Some(Arc::new(TagData(1))),
+            None,
+        )
+        .expect("wl_display.sync");
+    let tag_of = |data: &Arc<dyn ObjectData>| {
+        data.data_as_any().downcast_ref::<TagData>().map(|t| t.0)
+    };
+
+    // Dead liveness flag must prevent dereferencing `child_udata` even when `cb_id.ptr` is known.
+    let dead_alive = AtomicBool::new(false);
+    // SAFETY: `dead_alive` is false, so `install_child_data` must return without dereferencing.
+    unsafe {
+        backend.install_child_data(cb_id.ptr, ptr::null_mut(), &dead_alive, Arc::new(TagData(2)));
+    }
+    assert_eq!(tag_of(&backend.get_data(&cb_id).expect("live data")), Some(1));
+
+    // Mismatched `ProxyUserData` must be rejected even when `child_alive` is true.
+    let mut other_udata = super::backend::ProxyUserData {
+        alive: Arc::new(AtomicBool::new(true)),
+        data: Arc::new(TagData(9)),
+        interface: WlCallback::interface(),
+        version: 1,
+    };
+    let other_alive = AtomicBool::new(true);
+    // SAFETY: `other_udata` is valid and distinct from `cb_id`'s attached `ProxyUserData`.
+    unsafe {
+        backend.install_child_data(cb_id.ptr, &mut other_udata, &other_alive, Arc::new(TagData(3)));
+    }
+    assert_eq!(tag_of(&other_udata.data), Some(9));
+    assert_eq!(tag_of(&backend.get_data(&cb_id).expect("live data")), Some(1));
+
+    // A stale `ObjectId` reusing the same `wl_proxy*` address must not destroy the live proxy.
+    let stale_id = ObjectId {
+        id: cb_id.id,
+        ptr: cb_id.ptr,
+        version: cb_id.version,
+        alive: Some(Arc::new(AtomicBool::new(false))),
+        interface: cb_id.interface,
+    };
+    backend.destroy_if_known(cb_id.ptr, &stale_id);
+    assert!(cb_id.is_alive());
+    assert_eq!(tag_of(&backend.get_data(&cb_id).expect("still live")), Some(1));
+
+    // Matching live `child_alive` and `ProxyUserData` updates the proxy's handler.
+    // SAFETY: `cb_id.ptr` is a live proxy owned by `backend` on this thread.
+    let real_udata = unsafe { (backend.lib().wl_proxy_get_user_data)(cb_id.ptr) }
+        .cast::<super::backend::ProxyUserData>();
+    assert!(!real_udata.is_null());
+    let live = cb_id.alive.as_ref().expect("alive flag");
+    // SAFETY: `real_udata` is the `ProxyUserData` attached to `cb_id.ptr` with `live`.
+    unsafe {
+        backend.install_child_data(cb_id.ptr, real_udata, live, Arc::new(TagData(4)));
+    }
+    assert_eq!(tag_of(&backend.get_data(&cb_id).expect("updated data")), Some(4));
+}
+
+#[test]
 fn owned_display_alive_flag_clears_on_disconnect() {
     if WaylandLib::get().is_none() {
         return;
@@ -676,4 +764,123 @@ fn dispatch_pending_drains_queued_events_and_propagates_inner_error() {
     let res = queue.dispatch_pending(&mut state);
     assert!(state.0, "already-queued event must be drained before returning error");
     assert!(matches!(res, Err(DispatchError::Backend(_))));
+}
+
+struct RecordingData(Arc<AtomicBool>);
+impl ObjectData for RecordingData {
+    fn event(self: Arc<Self>, _backend: &Backend, _msg: RawMessage) -> Option<Arc<dyn ObjectData>> {
+        self.0.store(true, Ordering::SeqCst);
+        None
+    }
+    fn data_as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+#[test]
+fn raw_dispatcher_rejects_negative_fd_without_panicking_or_dispatching() {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+
+    use super::dispatch::with_active_backend;
+    use super::protocol::{wl_display, wl_keyboard, wl_registry, wl_seat};
+    use super::types::{DumbObjectData, SendArg, to_cstring};
+
+    if WaylandLib::get().is_none() {
+        return;
+    }
+    let Ok((client, _server)) = UnixStream::pair() else {
+        return;
+    };
+    let Ok(conn) = Connection::from_socket(client) else {
+        return;
+    };
+    let backend = conn.backend();
+    let display_id = backend.display_id();
+    let reg_id = backend
+        .send_request(
+            &display_id,
+            wl_display::REQ_GET_REGISTRY_OPCODE,
+            &[SendArg::NewId],
+            Some(Arc::new(DumbObjectData)),
+            None,
+        )
+        .expect("wl_display.get_registry");
+    let seat_id = backend
+        .send_request(
+            &reg_id,
+            wl_registry::REQ_BIND_OPCODE,
+            &[
+                SendArg::Uint(1),
+                SendArg::Str(Some(to_cstring("wl_seat".into()))),
+                SendArg::Uint(1),
+                SendArg::NewId,
+            ],
+            Some(Arc::new(DumbObjectData)),
+            Some((wl_seat::WlSeat::interface(), 1)),
+        )
+        .expect("wl_registry.bind wl_seat");
+    let called = Arc::new(AtomicBool::new(false));
+    let kbd_id = backend
+        .send_request(
+            &seat_id,
+            wl_seat::REQ_GET_KEYBOARD_OPCODE,
+            &[SendArg::NewId],
+            Some(Arc::new(RecordingData(called.clone()))),
+            None,
+        )
+        .expect("wl_seat.get_keyboard");
+
+    for bad_fd in [-1i32, -42i32] {
+        let mut args = [WlArgument { u: 1 }, WlArgument { h: bad_fd }, WlArgument { u: 64 }];
+        let (rc, panicked) = with_active_backend(&backend, || {
+            invoke_raw_dispatcher_for_test(
+                kbd_id.as_ptr().cast(),
+                u32::from(wl_keyboard::EVT_KEYMAP_OPCODE),
+                args.as_mut_ptr(),
+            )
+        });
+        assert_eq!(rc, -1, "negative fd {bad_fd} must be rejected");
+        assert!(!panicked, "negative fd {bad_fd} must not panic or unwind");
+        assert!(!called.load(Ordering::SeqCst), "event callback must not run for fd {bad_fd}");
+    }
+
+    // Positive control: a valid FD is accepted, delivered, and closed when dropped.
+    let (read_end, write_end) = make_pipe();
+    let mut ok_args = [
+        WlArgument { u: 1 },
+        WlArgument { h: write_end.into_raw_fd() },
+        WlArgument { u: 64 },
+    ];
+    let (rc, panicked) = with_active_backend(&backend, || {
+        invoke_raw_dispatcher_for_test(
+            kbd_id.as_ptr().cast(),
+            u32::from(wl_keyboard::EVT_KEYMAP_OPCODE),
+            ok_args.as_mut_ptr(),
+        )
+    });
+    assert_eq!(rc, 0);
+    assert!(!panicked);
+    assert!(called.load(Ordering::SeqCst));
+    let mut byte = [0u8; 1];
+    // SAFETY: `read_end` is a valid pipe read end; `RecordingData::event` dropped the received write end.
+    assert_eq!(unsafe { libc::read(read_end.as_raw_fd(), byte.as_mut_ptr().cast(), 1) }, 0);
+}
+
+#[test]
+fn close_remaining_fds_closes_valid_trailing_fds_and_skips_negative() {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+
+    let (read_end, write_end) = make_pipe();
+    let sig = [ArgType::Fd, ArgType::Uint, ArgType::Fd];
+    let args = [
+        WlArgument { h: -1 },
+        WlArgument { u: 7 },
+        WlArgument { h: write_end.into_raw_fd() },
+    ];
+    // SAFETY: `args` has `sig.len()` entries matching `sig`, and owns `write_end`.
+    unsafe { super::dispatch::close_remaining_fds(&sig, args.as_ptr()) };
+
+    let mut byte = [0u8; 1];
+    // SAFETY: `read_end` is a valid pipe read end; closing `write_end` yields immediate EOF (0).
+    assert_eq!(unsafe { libc::read(read_end.as_raw_fd(), byte.as_mut_ptr().cast(), 1) }, 0);
 }

@@ -59,6 +59,7 @@ use crate::runtime::layout_read::LayoutRects;
 
 #[doc(hidden)] pub mod built;
 mod cached;
+mod pair_hasher;
 #[doc(hidden)] pub mod cold_age;
 #[doc(hidden)] pub mod deferred;
 pub mod provided;
@@ -421,7 +422,7 @@ rune_core::tls::thread_local! {
         retained_region: 0,
         path: Vec::new(),
         nested: Vec::new(),
-        reads: Vec::new(),
+        reads: reads::dep_scratch::take_scope_reads(),
         seen: Seen { caret, layout, window_size, viewport_metrics, window_focused, a11y_active },
         replayed: Replayed::default(),
     };
@@ -609,7 +610,8 @@ impl Guard {
     #[track_caller]
     #[doc(hidden)] pub fn finish(mut self) -> (MemoCache, Replayed) {
         self.0 = false;
-        let Scope { cache, replayed, prev_virtual_row, .. } = SCOPES.with_borrow_mut(|s| s.pop()).expect("memo scope");
+        let Scope { cache, replayed, prev_virtual_row, reads, .. } = SCOPES.with_borrow_mut(|s| s.pop()).expect("memo scope");
+        reads::dep_scratch::recycle_scope_reads(reads);
         cached::restore_active_virtual_row(prev_virtual_row);
         (cache, replayed)
     }

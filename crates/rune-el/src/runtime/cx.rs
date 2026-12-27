@@ -34,7 +34,7 @@ impl Default for Env {
 /// `Cx::focus_ring`, `Cx::help_look`, `Cx::press_cursor`, `Cx::disabled_cursor`, `Cx::web_focus`,
 /// `Cx::press_on_return`, `Cx::press_on_space_release`, `Cx::tab_into_view`, `Cx::focus_into_popovers`, `Cx::option_tab`,
 /// `Cx::no_focus_rescue`, `Cx::keyboard_focus_only`, `Cx::force_focus_rings`, `Cx::mark_texts`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[doc(hidden)] pub struct ViewDefaults {
     pub foreground: Option<Color>,
     #[doc(hidden)] pub focus_ring: Option<crate::el::Outline>,
@@ -48,9 +48,9 @@ impl Default for Env {
     #[doc(hidden)] pub focus_into_popovers: bool,
     pub option_tab: bool,
     #[doc(hidden)] pub no_focus_rescue: bool,
-    pub keyboard_focus_only: bool, pub keyboard_shift: KeyboardShift,
+    pub keyboard_focus_only: bool, pub controls_preserve_focus_on_press: bool, pub keyboard_shift: KeyboardShift,
     #[doc(hidden)] pub force_focus_rings: bool,
-    pub marks: Rc<[super::TextMark]>,
+    pub marks: Rc<[super::TextMark]>, #[doc(hidden)] pub default_transition: Option<rune_motion::Transition>,
 }
 
 pub use rune_core::Waker;

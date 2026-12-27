@@ -127,8 +127,8 @@ pub(super) struct ShapeScratch {
     pub(super) placed_boxes: Vec<crate::engine::InlineBox>,
     pub(super) span_axes: Vec<Option<Rc<[crate::engine::Variation]>>>,
     pub(super) resolved_styles: ResolvedSpanStyles,
-    pub(super) stacks: [Vec<FontFamilyName<'static>>; 6],
-    pub(super) stack_primary_lens: [usize; 6],
+    pub(super) stacks: [Vec<FontFamilyName<'static>>; 8],
+    pub(super) stack_primary_lens: [usize; 8],
     pub(super) routed: Vec<(Range<usize>, usize)>,
     pub(super) mono_ranges: Vec<Range<usize>>,
     pub(super) cuts: Vec<usize>,
@@ -178,7 +178,7 @@ impl ShapeScratch {
             for stack in &mut self.stacks {
                 clear_vec(stack);
             }
-            self.stack_primary_lens = [0; 6];
+            self.stack_primary_lens = [0; 8];
             clear_vec(&mut self.routed);
         }
         if (d & DIRTY_LANG_OVERRIDES) != 0 {
@@ -279,7 +279,7 @@ impl ShapeScratch {
             .saturating_add(vec_bytes(&r.letter_spacings))
             .saturating_add(vec_bytes(&r.scripts))
             .saturating_add(r.scripts.iter().map(|(_, v)| stack_bytes(v)).sum::<usize>())
-            .saturating_add(vec_bytes(&r.family_primary_lens))
+            .saturating_add(vec_bytes(&r.family_primary_lens)).saturating_add(vec_bytes(&r.family_style_indices))
             .saturating_add(vec_bytes(&r.script_primary_lens))
             .saturating_add(fam_bytes(&r.math_script));
         [

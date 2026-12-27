@@ -23,6 +23,17 @@ pub mod raster;
 pub mod segmenter;
 pub mod span;
 pub mod spec;
+/// Focused Unicode segmentation (UAX #29) and monospace display-width (UAX #11) helpers backed by
+/// `rune-unicode`.
+pub mod unicode {
+    pub use rune_unicode::{
+        EastAsianWidth, GraphemeBoundaries, GraphemeIndices, Graphemes, WordBoundIndices,
+        WordBoundaries, ceil_grapheme_boundary, char_width, char_width_cjk, east_asian_width,
+        floor_grapheme_boundary, grapheme_boundaries, grapheme_indices, graphemes,
+        next_grapheme_boundary, prev_grapheme_boundary, split_word_bound_indices, str_width,
+        str_width_cjk, word_break_boundaries,
+    };
+}
 
 pub use block::{Block, MAX_HEADING_LEVEL, MAX_LIST_LEVEL};
 #[doc(hidden)]
@@ -42,6 +53,7 @@ pub use engine_types::{
     LineHeight, VerticalAlign,
 };
 pub use font_types::LazyFont;
+pub use font_types::TextEmojiFallback;
 #[doc(hidden)]
 pub use font_types::{
     FamilyFeatureMap, ScriptFallbackMap, ScriptTag, build_family_feature_map, build_script_map,
@@ -52,7 +64,7 @@ pub use font_types::{
 pub use hash::{
     byte_ordered, directed, elide_key, mix_element_features, mix_family_features, mix_inline_boxes,
     mix_language, mix_line_height_mode, mix_line_layouts, mix_line_widgets, mix_mono_tab_columns,
-    mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, shape_key, shape_key_certified,
+    mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, mix_word_break, shape_key, shape_key_certified,
 };
 pub use hash::{text_hash, text_hash_certified};
 pub use icon::{
@@ -83,7 +95,7 @@ pub use span::{
     CertifiedSpans, ColorSpan, DecorationLine, DecorationStyle, HighlightKey, InlineAlign,
     InlineBox,
     LineHeightMode, LineWidgetHeight, Link, LinkPaint, PillChip, PillMetrics, Replace, SPAN_RADIUS,
-    Span, SpanBox, SpanFamily, SpanProof, SpanProofStats, SpanStyle, TextDecoration, TextHighlight,
+    Span, SpanBox, SpanFamily, SpanProof, SpanProofStats, SpanStyle, TextDecoration, TextHighlight, WordBreak,
     reset_span_proof_stats, span_proof_stats,
 };
 pub use spec::{

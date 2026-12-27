@@ -54,8 +54,8 @@ fn hash_block_map(root: &BlockMap, h: &mut impl Hasher) {
                         stack.push(Step::Len(item.len()));
                     }
                 }
-                BlockMap::Quote(inner) => {
-                    (4u8, inner.len()).hash(h);
+                BlockMap::Quote(inner, meta) => {
+                    (4u8, meta, inner.len()).hash(h);
                     for b in inner.iter().rev() { stack.push(Step::Map(b)); }
                 }
                 BlockMap::Table(t) => {
@@ -88,6 +88,8 @@ impl Renderer<'_> {
     }
 
     pub(in crate::markdown) fn can_memo_flags(&self, flags: u8) -> bool {
+        if !self.highlights.is_empty() && !super::super::links::highlight_wire_memoable(self.on_highlight.as_ref(), self.link_keys.on_highlight) { return false; }
+        if !super::super::links::wire_memoable(self.word_at.as_ref(), None) { return false; }
         if flags & HAS_MATH != 0 { return false; }
         if flags & HAS_CODE != 0
             && (!self.highlighter.is_builtin()
@@ -102,7 +104,7 @@ impl Renderer<'_> {
             if !self.highlighter.is_builtin() { return false; }
         }
         if flags & HAS_IMAGE != 0 && (self.images.is_some() || self.on_image.is_some()) { return false; }
-        if flags & HAS_QUOTE != 0 && self.quote_frame.is_some() { return false; }
+        if flags & HAS_QUOTE != 0 && (self.quote_frame.is_some() || self.details.is_some()) { return false; }
         if flags & HAS_DIFF != 0 && self.diff_frame.is_some() { return false; }
         if flags & HAS_OPEN_TABLE != 0 && self.streaming { return false; }
         true
@@ -386,6 +388,9 @@ impl Renderer<'_> {
             return None;
         }
         tasks.hash(&mut h);
+        if let Some(nums) = &self.list_numbers {
+            nums.get(task_at..task_at.saturating_add(task_n)).hash(&mut h);
+        }
         highlights(&mut h);
         Some(h.finish128())
     }
@@ -518,12 +523,14 @@ impl Renderer<'_> {
         (
             inline_code_key,
             self.s.linked_code_chip.is_some(),
+            self.s.link_icon.map(|[s, g]| [f32_bits(s), f32_bits(g)]),
             metrics,
             self.link_pill.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_pill)),
             cap.to_bits(),
             self.s.table_pad.map(f32::to_bits),
             head_pad.map(f32::to_bits),
             self.s.table_flush_left,
+            self.word_break,
         )
             .hash(&mut h);
         if self.inline_text.is_some() {
@@ -544,9 +551,11 @@ impl Renderer<'_> {
             fkey,
             inline_code_key,
             self.s.linked_code_chip.is_some(),
+            self.s.link_icon.map(|[s, g]| [f32_bits(s), f32_bits(g)]),
             metrics,
             cells.len().min(n),
             self.link_pill.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_pill)),
+            self.word_break,
         )
             .hash(&mut h);
         if self.inline_text.is_some() {

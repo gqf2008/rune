@@ -6914,7 +6914,7 @@ test('RUNE_AUTOMATION renders real <input>/<textarea> mirror textboxes with dire
             { k: 'textbox', g: 'input', p: '#0/search', r: [16, 16, 240, 32], o: 'searchbox', t: 'Search', v: 'initial', ph: 'Find...', ti: 'search-in' },
             { k: 'textbox', g: 'textarea', p: '#0/bio', r: [16, 60, 240, 80], o: 'textbox', t: 'Bio', v: 'line 1', ml: true, ph: 'About you' },
             { k: 'textbox', g: 'input', p: '#0/pw', r: [16, 150, 240, 32], o: 'textbox', t: 'Password', sec: true, ph: 'Secret' },
-            { k: 'textbox', g: 'input', p: '#0/combo', r: [16, 190, 240, 32], o: 'combobox', t: 'Country', v: 'NZ', x: false, ac: 'list' },
+            { k: 'textbox', g: 'input', p: '#0/combo', r: [16, 190, 240, 32], o: 'combobox', t: 'Country', v: 'NZ', x: false, ac: 'list', iph: 'Pick country' },
             { k: 'textbox', g: 'input', p: '#0/ro', r: [16, 230, 240, 32], o: 'textbox', t: 'Token', v: 'fixed', ro: true },
             { k: 'textbox', g: 'input', p: '#0/dis', r: [16, 270, 240, 32], o: 'textbox', t: 'Locked', v: 'nope', dis: true },
         ]));
@@ -6945,6 +6945,9 @@ test('RUNE_AUTOMATION renders real <input>/<textarea> mirror textboxes with dire
         assert.equal(combo.tagName, 'INPUT');
         assert.equal(combo.getAttribute('role'), 'combobox');
         assert.equal(combo.value, 'NZ');
+        assert.equal(combo.getAttribute('placeholder'), 'Pick country', 'HTML placeholder survives on automation combobox inputs');
+        assert.equal(combo.getAttribute('aria-placeholder'), null, 'combobox must not carry aria-placeholder');
+        assert.equal(combo.getAttribute('aria-multiline'), null, 'combobox must not carry aria-multiline');
 
         assert.equal(ro.readOnly, true);
         assert.equal(dis.getAttribute('aria-disabled'), 'true');
@@ -13203,7 +13206,8 @@ test('keydown defers preventDefault on unconsumed macOS Control chords in active
         // 4. Editing, delete, function, media, modifier, dead/IME, and Cmd+Ctrl chords stay prevented.
         for (const ev of [
             { key: 'Enter', code: 'Enter', ctrlKey: true },
-            { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true },
+            { key: 'ArrowUp', code: 'ArrowUp', ctrlKey: true },
+            { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, altKey: true },
             { key: 'Backspace', code: 'Backspace', ctrlKey: true },
             { key: 'Delete', code: 'Delete', ctrlKey: true },
             { key: 'F1', code: 'F1', ctrlKey: true },
@@ -13297,6 +13301,82 @@ test('keydown defers preventDefault on unconsumed macOS Control chords in active
             assert.equal(dispatchKeydown(lin.h.textarea, { key: 'w', code: 'KeyW', ctrlKey: true }), true);
         } finally {
             Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true });
+        }
+    } finally {
+        bridge.destroy(lin.h);
+    }
+});
+
+test('macOS Ctrl+(Shift+)ArrowLeft/Right pass through to focused synced text proxies', () => {
+    const mountWith = platform => {
+        const { doc, body } = installDom({ platform });
+        const canvas = doc.createElement('canvas');
+        body.append(canvas);
+        const events = [];
+        const h = bridge.mount(canvas, msg => events.push(JSON.parse(msg)), false, false, false, 'data-testid', false);
+        return { doc, canvas, events, h };
+    };
+    const chords = [
+        { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true },
+        { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true },
+        { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, shiftKey: true },
+        { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, shiftKey: true },
+    ];
+    const mac = mountWith('MacIntel');
+    try {
+        bridge.sync(mac.h, 'field', 'one two', 0, 7, 7, false);
+        bridge.activate(mac.h);
+        mac.events.length = 0;
+        for (const ev of chords) {
+            assert.equal(dispatchKeydown(mac.h.textarea, ev), false, `${JSON.stringify(ev)} must pass through`);
+        }
+        assert.deepEqual(mac.events, [], 'pass-through chords must not send key events to Rune');
+
+        // Simulated native word-left movement and Shift selection flow back via selectionchange.
+        mac.h.textarea.selectionStart = 4;
+        mac.h.textarea.selectionEnd = 4;
+        mac.h.textarea.selectionDirection = 'forward';
+        mac.h.textarea.dispatchEvent({ type: 'selectionchange' });
+        assert.deepEqual(mac.events.at(-1), {
+            kind: 'selection', key: 'field', base: 0, expected: 'one two', anchor: 4, focus: 4,
+        });
+        mac.h.textarea.selectionStart = 0;
+        mac.h.textarea.selectionEnd = 4;
+        mac.h.textarea.selectionDirection = 'backward';
+        mac.h.textarea.dispatchEvent({ type: 'selectionchange' });
+        assert.deepEqual(mac.events.at(-1), {
+            kind: 'selection', key: 'field', base: 0, expected: 'one two', anchor: 4, focus: 0,
+        });
+
+        // Single-line input shares the pass-through.
+        bridge.sync(mac.h, 'single', 'one two', 0, 0, 0, false, true, 'text', '');
+        bridge.activate(mac.h);
+        mac.events.length = 0;
+        assert.equal(dispatchKeydown(mac.h.input, chords[1]), false);
+        assert.deepEqual(mac.events, []);
+
+        // Clamped, unsynchronized, secure, and appIme proxies keep Rune navigation.
+        bridge.sync(mac.h, 'field', 'one two', 0, 7, 7, false);
+        bridge.activate(mac.h);
+        mac.h.clamped = true;
+        assert.equal(dispatchKeydown(mac.h.textarea, chords[0]), true);
+        mac.h.clamped = false;
+        mac.h.textarea.value = 'stale';
+        assert.equal(dispatchKeydown(mac.h.textarea, chords[0]), true);
+        bridge.sync(mac.h, 'secret', '', 0, 0, 0, true);
+        bridge.activate(mac.h);
+        assert.equal(dispatchKeydown(mac.h.password, chords[0]), true);
+        bridge.sync(mac.h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(dispatchKeydown(mac.h.textarea, chords[0]), true);
+    } finally {
+        bridge.destroy(mac.h);
+    }
+    const lin = mountWith('Linux x86_64');
+    try {
+        bridge.sync(lin.h, 'field', 'one two', 0, 7, 7, false);
+        bridge.activate(lin.h);
+        for (const ev of chords) {
+            assert.equal(dispatchKeydown(lin.h.textarea, ev), true);
         }
     } finally {
         bridge.destroy(lin.h);
@@ -18277,5 +18357,155 @@ test('app-mode accessibility mirror clips containers with overflow:clip while pr
         } finally {
             bridge.destroy(h);
         }
+    }
+});
+
+test('ownsFocusTarget covers owned companion DOM, isolates sibling islands, and preserves held modifiers across canvas-to-input handoffs', () => {
+    const { doc, win, canvas, events, h } = setup({ automation: true });
+    const canvasB = doc.createElement('canvas');
+    doc.body.append(canvasB);
+    const eventsB = [];
+    const hB = bridge.mount(canvasB, raw => { eventsB.push(JSON.parse(raw)); return true; }, true, false, false);
+    try {
+        // Populate a11y mirror (with automation textbox), focus proxy, popup menu, and temp clipboard.
+        bridge.syncA11y(h, JSON.stringify([
+            { k: 'textbox', g: 'input', p: '#0/search', r: [0, 0, 120, 28], l: 'Search' },
+            { k: 'button', p: '#0/submit', r: [0, 32, 80, 28], t: 'Submit' },
+        ]));
+        const mirrorField = h.a11yNodes.get('input:#0/search');
+        const mirrorButton = h.a11yNodes.get('button:#0/submit');
+        assert.ok(mirrorField);
+        assert.ok(mirrorButton);
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/btn', k: 'button', l: 'Go', r: [0, 0, 60, 24] }));
+        bridge.showMenu(h, JSON.stringify({ items: [{ id: 'copy', title: 'Copy' }] }), 10, 10, 120, false);
+        const menuEl = h.menu.menus[0].menu;
+        const menuRow = h.menu.menus[0].rows[0].row;
+        const clipboardField = doc.createElement('textarea');
+        clipboardField.setAttribute('data-rune-clipboard', '');
+        const hostInput = doc.createElement('input');
+        doc.body.append(hostInput);
+
+        // Owned targets return true.
+        for (const owned of [canvas, h.textarea, h.input, h.password, h.form, mirrorField, h.focusContainer, menuEl, menuRow, clipboardField]) {
+            assert.equal(bridge.ownsFocusTarget(h, owned), true);
+        }
+        // Unowned targets and sibling island targets return false.
+        for (const external of [null, undefined, hostInput, canvasB, hB.textarea, hB.input, hB.password, hB.a11y]) {
+            assert.equal(bridge.ownsFocusTarget(h, external), false);
+        }
+
+        bridge.hideMenu(h);
+        bridge.destroy(hB);
+        assert.equal(bridge.ownsFocusTarget(hB, canvasB), false, 'destroyed handle owns nothing');
+
+        // Hold Meta on canvas, then move focus from canvas -> hidden textarea and back.
+        // Neither transition may clear h.modBits or emit a mods-clear event.
+        canvas.focus();
+        events.length = 0;
+        win.dispatchEvent({ type: 'keydown', target: canvas, key: 'Meta', metaKey: true });
+        assert.equal(h.modBits, 8);
+        assert.equal(events.filter(e => e.kind === 'mods' && e.meta === true).length, 1);
+        events.length = 0;
+
+        h.textarea.inert = false;
+        h.textarea.focus();
+        assert.equal(h.modBits, 8, 'canvas -> textarea must keep held Meta');
+        assert.deepEqual(events.filter(e => e.kind === 'mods'), []);
+
+        // Temporary clipboard focus while on textarea must also keep held Meta.
+        h.textarea.dispatchEvent({ type: 'blur', relatedTarget: clipboardField });
+        assert.equal(h.modBits, 8, 'textarea -> data-rune-clipboard must keep held Meta');
+        assert.deepEqual(events.filter(e => e.kind === 'mods'), []);
+
+        // Returning textarea -> canvas keeps held Meta.
+        canvas.focus();
+        assert.equal(h.modBits, 8, 'textarea -> canvas must keep held Meta');
+        assert.deepEqual(events.filter(e => e.kind === 'mods'), []);
+
+        // Blurring canvas to an external host input clears held Meta and notifies Rust once.
+        hostInput.focus();
+        assert.equal(h.modBits, 0, 'canvas -> host input must clear held Meta');
+        assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+
+        // Holding Meta while focused in textarea and blurring to host input also clears held Meta.
+        events.length = 0;
+        h.textarea.focus();
+        win.dispatchEvent({ type: 'keydown', target: h.textarea, key: 'Meta', metaKey: true });
+        assert.equal(h.modBits, 8);
+        events.length = 0;
+        hostInput.focus();
+        assert.equal(h.modBits, 0, 'textarea -> host input must clear held Meta');
+        assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+
+        // Real-browser window blur leaves document.activeElement on canvas with relatedTarget: null;
+        // held Meta must still clear.
+        canvas.focus();
+        win.dispatchEvent({ type: 'keydown', target: canvas, key: 'Meta', metaKey: true });
+        assert.equal(h.modBits, 8);
+        events.length = 0;
+        canvas.dispatchEvent({ type: 'blur', relatedTarget: null });
+        assert.equal(h.modBits, 0, 'window blur with activeElement === canvas must clear held Meta');
+        assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+
+        // Keyup inside a ShadowRoot (retargeted event.target, real inner node in composedPath) clears Meta.
+        events.length = 0;
+        h.textarea.focus();
+        win.dispatchEvent({ type: 'keydown', target: hostInput, composedPath: () => [h.textarea, hostInput], key: 'Meta', metaKey: true });
+        assert.equal(h.modBits, 8);
+        events.length = 0;
+        win.dispatchEvent({ type: 'keyup', target: hostInput, composedPath: () => [h.textarea, hostInput], key: 'Meta', metaKey: false });
+        assert.equal(h.modBits, 0, 'shadow DOM keyup must clear Meta via composedPath');
+        assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+
+        // Opening a popup menu while holding Meta on canvas or textarea preserves Meta across
+        // the synchronous blur, and releasing Meta while the menu has focus syncs back to 0.
+        for (const origin of [canvas, h.textarea]) {
+            origin.focus();
+            win.dispatchEvent({ type: 'keydown', target: origin, key: 'Meta', metaKey: true });
+            assert.equal(h.modBits, 8);
+            events.length = 0;
+            bridge.showMenu(h, JSON.stringify({ items: [{ id: 'paste', title: 'Paste' }] }), 10, 10, 120, false);
+            const openMenu = h.menu.menus[0].menu;
+            assert.equal(h.modBits, 8, 'opening popup menu must keep held Meta during synchronous blur');
+            assert.deepEqual(events.filter(e => e.kind === 'mods'), []);
+            win.dispatchEvent({ type: 'keyup', target: openMenu, key: 'Meta', metaKey: false });
+            assert.equal(h.modBits, 0, 'releasing Meta while popup menu is focused must clear h.modBits');
+            assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+            bridge.hideMenu(h);
+        }
+
+        // External focusout from non-field owned elements (popup menu, non-textbox a11y node,
+        // focusContainer, native view) clears held modifiers, while owned-to-owned keeps them.
+        const nvClip = doc.createElement('div');
+        nvClip.setAttribute('data-rune-native-view-id', '1');
+        const nvContainer = doc.createElement('div');
+        nvContainer.setAttribute('data-rune-native-view-container', '');
+        const nvInput = doc.createElement('input');
+        nvContainer.append(nvInput);
+        nvClip.append(nvContainer);
+        bridge.attachNativeView(h, '1', nvClip, nvContainer, false);
+        bridge.showMenu(h, JSON.stringify({ items: [{ id: 'cut', title: 'Cut' }] }), 10, 10, 120, false);
+        const blurMenu = h.menu.menus[0].menu;
+
+        for (const [label, ownedEl] of [
+            ['non-textbox a11y node', mirrorButton],
+            ['focusContainer', h.focusContainer],
+            ['native view', nvInput],
+            ['popup menu', blurMenu],
+        ]) {
+            win.dispatchEvent({ type: 'keydown', target: ownedEl, key: 'Meta', metaKey: true });
+            assert.equal(h.modBits, 8, `${label} keydown must record held Meta`);
+            events.length = 0;
+            doc.dispatchEvent({ type: 'focusout', target: ownedEl, relatedTarget: canvas });
+            assert.equal(h.modBits, 8, `${label} -> canvas must keep held Meta`);
+            assert.deepEqual(events.filter(e => e.kind === 'mods'), []);
+            doc.dispatchEvent({ type: 'focusout', target: ownedEl, relatedTarget: hostInput });
+            assert.equal(h.modBits, 0, `${label} -> host input must clear held Meta`);
+            assert.equal(events.filter(e => e.kind === 'mods' && e.meta === false).length, 1);
+        }
+        bridge.hideMenu(h);
+    } finally {
+        bridge.destroy(h);
+        bridge.destroy(hB);
     }
 });

@@ -16,7 +16,7 @@ use super::{MemoDiff, diff, field_dbg, field_opt_changed, field_opt_dbg, opt_f32
         press_focus,
         autofocus,
         landmark_entry,
-        tab_always,
+        tab_always, claims_menu_keys,
         order,
         group,
         group_opt_out,
@@ -66,7 +66,7 @@ use super::{MemoDiff, diff, field_dbg, field_opt_changed, field_opt_dbg, opt_f32
         && a.press_focus == *press_focus
         && a.autofocus == *autofocus
         && a.landmark_entry == *landmark_entry
-        && a.tab_always == *tab_always
+        && a.tab_always == *tab_always && a.claims_menu_keys == *claims_menu_keys
         && a.order == *order
         && a.group == *group
         && a.group_opt_out == *group_opt_out
@@ -170,6 +170,7 @@ use super::{MemoDiff, diff, field_dbg, field_opt_changed, field_opt_dbg, opt_f32
         || ia.byte_order_override != ib.byte_order_override
         || ia.viewport_text_fill != ib.viewport_text_fill
         || ia.decorations != ib.decorations
+        || ia.decorations_with_preedit != ib.decorations_with_preedit
         || ia.decoration_strikes != ib.decoration_strikes
         || ia.decoration_double_strikes != ib.decoration_double_strikes
         || ia.decoration_double_underlines != ib.decoration_double_underlines
@@ -336,6 +337,9 @@ fn diff_handlers_rare(
         menu_shortcut_fallback,
         modified_presses,
         on_any_press,
+        on_press_within,
+        on_layout_bounds,
+        keeps_press_from_within,
         secondary_repost,
         pointer_lock,
         gestures,
@@ -343,9 +347,11 @@ fn diff_handlers_rare(
         drag_out,
         drag_threshold,
         click_slop,
+        hit_slop,
         touch_at_once,
         touch_drag_axis,
         claims_drag_axis,
+        claims_drag_axis_ratio,
         edge_drags,
         long_press,
         system_context_menu,
@@ -386,11 +392,14 @@ fn diff_handlers_rare(
     let rare_diff = (|| -> Option<String> {
         cmp_opt_eq!(a.local_only, local_only, "local_only");
         cmp_eq!(a.secondary_repost, secondary_repost, "secondary_repost");
+        cmp_eq!(a.keeps_press_from_within, keeps_press_from_within, "keeps_press_from_within");
         cmp_opt_eq!(a.drag_threshold, drag_threshold, "drag_threshold");
         cmp_opt_f32!(a.click_slop, click_slop, "click_slop");
+        cmp_eq!(a.hit_slop, hit_slop, "hit_slop");
         cmp_eq!(a.touch_at_once, touch_at_once, "touch_at_once");
         cmp_opt_eq!(a.touch_drag_axis, touch_drag_axis, "touch_drag_axis");
         cmp_opt_eq!(a.claims_drag_axis, claims_drag_axis, "claims_drag_axis");
+        cmp_opt_f32!(a.claims_drag_axis_ratio, claims_drag_axis_ratio, "claims_drag_axis_ratio");
         cmp_eq!(a.control_click_presses, control_click_presses, "control_click_presses");
         match (&a.modal, modal) {
             (None, None) => {}
@@ -404,8 +413,16 @@ fn diff_handlers_rare(
                 }
                 cmp_eq!(ma.outside, &mb.outside, "modal.outside");
                 cmp_eq!(ma.wheel_outside, &mb.wheel_outside, "modal.wheel_outside");
+                cmp_eq!(ma.primary_repost, &mb.primary_repost, "modal.primary_repost");
                 cmp_opt_eq!(ma.secondary_repost, &mb.secondary_repost, "modal.secondary_repost");
                 cmp_opt_str!(ma.scope, &mb.scope, "modal.scope", secure);
+                if ma.accessories != mb.accessories {
+                    return Some(if secure {
+                        "modal.accessories changed".to_owned()
+                    } else {
+                        format!("modal.accessories {:?} -> {:?}", ma.accessories, mb.accessories)
+                    });
+                }
             }
             _ => return Some(field_opt_changed("modal", a.modal.is_some(), modal.is_some())),
         }
@@ -579,6 +596,8 @@ fn diff_handlers_rare(
         && a.menu_shortcut.is_some() == menu_shortcut.is_some()
         && a.menu_shortcut_fallback.is_some() == menu_shortcut_fallback.is_some()
         && a.on_any_press.is_some() == on_any_press.is_some()
+        && a.on_press_within.is_some() == on_press_within.is_some()
+        && a.on_layout_bounds.is_some() == on_layout_bounds.is_some()
         && a.pointer_lock.is_some() == pointer_lock.is_some()
         && a.on_drag.is_some() == on_drag.is_some()
         && a.drag_out.is_some() == drag_out.is_some()

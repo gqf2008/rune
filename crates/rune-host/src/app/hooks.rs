@@ -135,6 +135,10 @@ impl<S: 'static> App<S> {
         /// CJK conversion, the emoji picker, dictation), as for `text_input`. While a composition
         /// is open, Return and Escape go to the input method, not `on_key`. Supported on native
         /// windows, mobile, and Web (through the hidden textarea proxy while `El::ime_cursor` is drawn).
+        /// Pair with [`Cx::keyboard_focus_only`](crate::Cx::keyboard_focus_only) (or
+        /// [`El::keyboard_focus_only`](crate::El::keyboard_focus_only)) and [`Tx::blur`] so
+        /// focusable toolbar controls stay reachable via `Tab` without stealing typing from
+        /// unfocused `on_key` on click.
         on_ime(f: fn(&mut S, &crate::Ime, &mut Tx) -> bool) => runtime.on_ime; crate::runtime::hooks::register_edit;
     }
     app_setters! { @opt_hook
@@ -515,7 +519,9 @@ impl<S: 'static> App<S> {
     app_setters! { @box
         /// Runs on the UI thread with the full raw command-line arguments and caller working directory
         /// ([`crate::LaunchArgs`]) of every secondary process handed off by
-        /// [`crate::single_instance`] (Linux, Windows, and unbundled macOS executables).
+        /// [`crate::single_instance`] (Linux, Windows, unbundled macOS executables, and bundled
+        /// macOS apps that opt in with [`crate::single_instance_with`] and
+        /// [`crate::SingleInstanceOptions::macos_bundled`]).
         ///
         /// Preserves non-UTF-8 Unix filenames, arbitrary CLI flags, and relative paths alongside the
         /// invoking process's `cwd`. Deliveries that arrive before the first window starts run before

@@ -165,7 +165,7 @@ impl TextSystem {
         }
         let only_ext_fmt = scan.is_ascii_or_ext_punct && (scan.ext_punct_mask & !EXT_FMT_MASK) == 0;
         if !only_ext_fmt {
-            Self::populate_non_ascii_routes(text, style.family, allow_keyboard_route, flat_styles, scratch);
+            Self::populate_non_ascii_routes(text, style.family, allow_keyboard_route, self.font_state.text_emoji_fallback, flat_styles, scratch);
         }
         let language = match spec.language {
             Some(explicit) => Some(explicit),
@@ -217,9 +217,7 @@ impl TextSystem {
         let (preferred_emoji, selected_emoji_sans, selected_emoji_mono, keyboard_families) =
             self.resolve_route_families(scratch, style.family, has_mono_span);
         let unligated: std::borrow::Cow<'_, [crate::engine::Feature]> = if mono_style && !features.is_empty() {
-            std::borrow::Cow::Owned(
-                features.iter().chain(&crate::layout::span::LIGATURES_OFF).copied().collect(),
-            )
+            std::borrow::Cow::Owned(crate::layout::span::with_ligatures_off(features))
         } else {
             std::borrow::Cow::Borrowed(&crate::layout::span::LIGATURES_OFF[..])
         };
@@ -280,6 +278,7 @@ impl TextSystem {
 
         let can_record_incr = keep != Keep::Secret
             && !spec.redacted
+            && spec.word_break == crate::WordBreak::Normal
             && stamp_id
             && text.len() >= incremental::MIN_INCR_TEXT_BYTES
             && text.len() <= incremental::MAX_INCR_TEXT_BYTES
@@ -353,7 +352,7 @@ impl TextSystem {
             text,
             base,
             analysis_mode,
-            LINE_BREAK_CONFIG,
+            line_break_config(spec.word_break),
             &scratch.no_wrap,
             Some(prepare::TextScanFlags { first_tab: None, ..scan }.analysis_hint().with_compact(inline_boxes.is_empty() && !no_wrap_analysis && (byte_order || base != BaseDirection::Rtl))),
             &mut es.analysis,
@@ -503,52 +502,55 @@ impl TextSystem {
         selected_emoji_sans: &[String],
         selected_emoji_mono: &[String],
     ) -> (Vec<rich::ExtraEmojiStack>, Vec<(Range<usize>, usize)>) {
-        if !scratch.routes.iter().any(|(_, r)| *r == Route::Emoji) {
+        if !scratch.routes.iter().any(|(_, r)| matches!(r, Route::Emoji | Route::TextEmoji)) {
             return (Vec::new(), Vec::new());
         }
         let emoji_slot = self.font_state.fallback_emoji_families().first().copied();
         let emoji = emoji_slot.as_slice();
         let check_mono = !mono_spans.is_empty();
         let check_spans = !scratch.resolved_styles.families.is_empty();
-        let text_len = text.len();
         let mut extra_stacks: Vec<rich::ExtraEmojiStack> = Vec::new();
         let mut extra_routed: Vec<(Range<usize>, usize)> = Vec::new();
-        let mut span_cache: Vec<Option<Option<usize>>> = Vec::new();
+        let mut span_cache: Vec<[Option<Option<usize>>; 2]> = Vec::new();
         let mut cuts: Vec<usize> = Vec::new();
 
         let font_state = &mut self.font_state;
         let slot = (self.sans.as_str(), self.mono.as_str());
         let routes = &scratch.routes;
         let resolved_families = &scratch.resolved_styles.families;
+        let family_style_indices = &scratch.resolved_styles.family_style_indices;
+        let families_disjoint = check_spans
+            && resolved_families.windows(2).all(|w| w[0].0.end <= w[1].0.start);
         let stacks = &mut scratch.stacks;
         let stack_primary_lens = &mut scratch.stack_primary_lens;
         let routed = &mut scratch.routed;
 
-        let mut push_sub = |sub: Range<usize>| {
-            if check_spans
-                && let Some((span_idx, (span_range, span_stack))) = resolved_families
+        let mut push_sub = |sub: Range<usize>, after_primary: bool| {
+            let span_hit = if !check_spans {
+                None
+            } else if families_disjoint {
+                let idx = resolved_families.partition_point(|(r, _)| r.end <= sub.start);
+                resolved_families
+                    .get(idx)
+                    .filter(|(r, _)| r.start <= sub.start)
+                    .map(|entry| (idx, entry))
+            } else {
+                resolved_families
                     .iter()
                     .enumerate()
                     .rfind(|(_, (r, _))| r.start <= sub.start && sub.start < r.end)
-            {
+            };
+            if let Some((span_idx, (_, span_stack))) = span_hit {
                 if span_cache.is_empty() {
-                    span_cache.resize(resolved_families.len(), None);
+                    span_cache.resize(resolved_families.len(), [None; 2]);
                 }
-                let cached = match span_cache[span_idx] {
+                let slot_idx = usize::from(after_primary);
+                let cached = match span_cache[span_idx][slot_idx] {
                     Some(hit) => hit,
                     None => {
-                        let span_fam = flat_styles
-                            .iter()
-                            .rev()
-                            .find(|s| {
-                                let rs = (s.start() as usize).min(text_len);
-                                let re = (s.end() as usize).min(text_len);
-                                s.span_family().is_some()
-                                    && rs < re
-                                    && text.is_char_boundary(rs)
-                                    && text.is_char_boundary(re)
-                                    && (rs..re) == *span_range
-                            })
+                        let span_fam = family_style_indices
+                            .get(span_idx)
+                            .and_then(|&si| flat_styles.get(si))
                             .and_then(crate::SpanStyle::span_family);
                         let span_selected = match span_fam {
                             Some(fam) => font_state.selected_color_family_names_for_span(slot, fam),
@@ -573,6 +575,7 @@ impl TextSystem {
                                 emoji,
                                 span_stack.as_slice(),
                                 span_stack.tail_len(),
+                                after_primary,
                             );
                             let idx = extra_stacks.len();
                             extra_stacks.push(rich::ExtraEmojiStack {
@@ -584,7 +587,7 @@ impl TextSystem {
                             });
                             Some(idx)
                         };
-                        span_cache[span_idx] = Some(built);
+                        span_cache[span_idx][slot_idx] = Some(built);
                         built
                     }
                 };
@@ -598,7 +601,8 @@ impl TextSystem {
             if preferred_emoji.is_empty() && selected.is_empty() && emoji.is_empty() {
                 return;
             }
-            let stack = ROUTE_EMOJI_SANS_STACK + mono_span as usize;
+            let base_slot = if after_primary { ROUTE_TEXT_EMOJI_SANS_STACK } else { ROUTE_EMOJI_SANS_STACK };
+            let stack = base_slot + mono_span as usize;
             if stacks[stack].is_empty() {
                 let (base, base_tail) =
                     if mono_span { (mono, mono_tail_len) } else { (sans, sans_tail_len) };
@@ -609,30 +613,33 @@ impl TextSystem {
                     emoji,
                     base,
                     base_tail,
+                    after_primary,
                 );
             }
             routed.push((sub, stack));
         };
 
         for (range, route) in routes {
-            if *route != Route::Emoji {
-                continue;
-            }
+            let after_primary = match *route {
+                Route::Emoji => false,
+                Route::TextEmoji => true,
+                _ => continue,
+            };
             if !check_mono && !check_spans {
-                push_sub(range.clone());
+                push_sub(range.clone(), after_primary);
                 continue;
             }
-            collect_emoji_route_cuts(text, range, mono_spans, resolved_families, &mut cuts);
+            collect_emoji_route_cuts(text, range, mono_spans, resolved_families, families_disjoint, &mut cuts);
             if cuts.is_empty() {
-                push_sub(range.clone());
+                push_sub(range.clone(), after_primary);
                 continue;
             }
             let mut prev = range.start;
             for &cut in &cuts {
-                push_sub(prev..cut);
+                push_sub(prev..cut, after_primary);
                 prev = cut;
             }
-            push_sub(prev..range.end);
+            push_sub(prev..range.end, after_primary);
         }
         (extra_stacks, extra_routed)
     }
@@ -645,11 +652,14 @@ fn append_emoji_stack(
     emoji: &[&'static str],
     base: &[FontFamilyName<'static>],
     base_tail: usize,
+    after_primary: bool,
 ) -> usize {
+    let split = if after_primary { base.len().saturating_sub(base_tail) } else { 0 };
     out.extend(
-        preferred_emoji
+        base[..split]
             .iter()
-            .map(|name| FontFamilyName::Named(std::borrow::Cow::Owned(name.clone())))
+            .cloned()
+            .chain(preferred_emoji.iter().map(|name| FontFamilyName::Named(std::borrow::Cow::Owned(name.clone()))))
             .chain(
                 selected
                     .iter()
@@ -665,7 +675,7 @@ fn append_emoji_stack(
                     })
                     .map(|&name| FontFamilyName::Named(std::borrow::Cow::Borrowed(name))),
             )
-            .chain(base.iter().cloned()),
+            .chain(base[split..].iter().cloned()),
     );
     out.len().saturating_sub(base_tail)
 }
@@ -677,10 +687,19 @@ fn collect_emoji_route_cuts(
     range: &Range<usize>,
     mono_spans: &SpanMap<()>,
     resolved_families: &[(Range<usize>, crate::layout::shape_styles::FamilyStack)],
+    families_disjoint: bool,
     cuts: &mut Vec<usize>,
 ) {
     cuts.clear();
-    for (r, _) in resolved_families {
+    let first = if families_disjoint {
+        resolved_families.partition_point(|(r, _)| r.end <= range.start)
+    } else {
+        0
+    };
+    for (r, _) in &resolved_families[first..] {
+        if families_disjoint && r.start >= range.end {
+            break;
+        }
         if r.start < range.end && range.start < r.end {
             if r.start > range.start {
                 cuts.push(r.start);

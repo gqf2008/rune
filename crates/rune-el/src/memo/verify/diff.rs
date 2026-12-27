@@ -434,7 +434,7 @@ fn same_text_cold(ta: &TextSpec, tb: &TextSpec) -> bool {
         && ra.on_link_secondary.is_some() == rb.on_link_secondary.is_some()
         && ra.on_link_hover.is_some() == rb.on_link_hover.is_some()
         && ra.on_link_focus.is_some() == rb.on_link_focus.is_some()
-        && ra.on_hover_offset.is_some() == rb.on_hover_offset.is_some()
+        && ra.on_hover_offset.is_some() == rb.on_hover_offset.is_some() && ra.word_at.is_some() == rb.word_at.is_some()
         && ra.caret == rb.caret
         && ra.caret_style == rb.caret_style
         && ra.selection_style == rb.selection_style
@@ -460,6 +460,7 @@ fn same_text_cold(ta: &TextSpec, tb: &TextSpec) -> bool {
         && ra.span_styles == rb.span_styles
         && ra.font_features == rb.font_features
         && ra.line_height_mode == rb.line_height_mode
+        && ra.word_break == rb.word_break
         && ra.text_columns == rb.text_columns
         && ra.inline_boxes == rb.inline_boxes
         && ra.inline_anchors == rb.inline_anchors

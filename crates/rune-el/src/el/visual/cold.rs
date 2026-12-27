@@ -238,6 +238,8 @@ pub struct VisualRareExtra {
     #[doc(hidden)] pub cache_key: Option<u64>,
     /// The curve `El::scale` changes on.
     #[doc(hidden)] pub scale_motion: Option<Box<Anim>>,
+    /// The curve this element's text and icon colour changes on (`El::text_color_motion`).
+    #[doc(hidden)] pub text_color_motion: Option<Box<Anim>>,
     /// The curve `El::rotate` changes on.
     #[doc(hidden)] pub rotate_motion: Option<Box<Anim>>,
     /// The curve `El::rotate_y` changes on.
@@ -300,6 +302,8 @@ pub struct VisualRareExtra {
     #[doc(hidden)] pub layer_filter: crate::LayerFilter,
     /// `El::layer_mips`: opt-in mip-chain generation for transformed or isolated layers (`false` by default).
     #[doc(hidden)] pub layer_mips: bool,
+    /// `El::layer_isolated`: explicit offscreen group isolation (`false` by default).
+    #[doc(hidden)] pub layer_isolated: bool,
     /// `El::paint_contained` / `El::paint_contained_self`: pixel-snapping containment mode.
     #[doc(hidden)] pub paint_contain: Option<PaintContain>,
     /// `El::motion_snaps`: while it moves, it and its subtree snap every frame.
@@ -327,6 +331,8 @@ pub struct VisualRareExtra {
     #[doc(hidden)] pub rotate_x: f32,
     /// `El::perspective` distance in logical points (`0.0` means default `1000.0` pt).
     #[doc(hidden)] pub perspective: f32,
+    /// `El::perspective_origin`: vanishing point in normalized element-size units; `None` follows `origin`.
+    #[doc(hidden)] pub perspective_origin: Option<[f32; 2]>,
     /// Tangent of `El::slant`'s horizontal box lean (`tan(radians)`), positive leaning the top
     /// edge right; `0.0` is upright.
     #[doc(hidden)] pub slant: f32,
@@ -578,6 +584,7 @@ impl Empty for VisualRareExtra {
         group_motion: None,
         cache_key: None,
         scale_motion: None,
+        text_color_motion: None,
         rotate_motion: None,
         rotate_y_motion: None,
         rotate_x_motion: None,
@@ -608,6 +615,7 @@ impl Empty for VisualRareExtra {
         blend_mode: crate::blend_mode::BlendMode::Normal,
         layer_filter: crate::LayerFilter::Linear,
         layer_mips: false,
+        layer_isolated: false,
         paint_contain: None,
         motion_snaps: false,
         reflow_motion: false,
@@ -621,6 +629,7 @@ impl Empty for VisualRareExtra {
         rotate_y: 0.0,
         rotate_x: 0.0,
         perspective: 0.0,
+        perspective_origin: None,
         slant: 0.0,
         affine: None,
         transform_3d: None,
@@ -910,6 +919,7 @@ mod pool_tests {
             .screen_box(false)
             .layer_filter(crate::LayerFilter::Linear)
             .layer_mips(false)
+            .layer_isolated(false)
             .blend_mode(crate::BlendMode::Normal)
             .blur(0.0)
             .rotate(0.0)
@@ -1065,11 +1075,13 @@ mod pool_tests {
         reject("rotate_x", |c| c.rotate_x = 0.1);
         reject("rotate_y", |c| c.rotate_y = 0.1);
         reject("perspective", |c| c.perspective = 500.0);
+        reject("perspective_origin", |c| c.perspective_origin = Some([0.5, 0.5]));
         reject("slant", |c| c.slant = 0.1);
         reject("paint_contain", |c| c.paint_contain = Some(PaintContain::SelfOrigin));
         reject("blend_mode", |c| c.blend_mode = crate::blend_mode::BlendMode::Multiply);
         reject("layer_filter", |c| c.layer_filter = crate::LayerFilter::Nearest);
         reject("layer_mips", |c| c.layer_mips = true);
+        reject("layer_isolated", |c| c.layer_isolated = true);
         reject("cutouts", |c| c.cutouts.push([4.0, 4.0, 1.0, 2.0]));
         reject("motion_snaps", |c| c.motion_snaps = true);
         reject("reflow_motion", |c| c.reflow_motion = true);

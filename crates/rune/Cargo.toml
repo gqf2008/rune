@@ -2,12 +2,13 @@
 name = "rune"
 version = "0.0.1"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "GPU-rendered Rust UI framework with keyed element trees, Taffy layout, analytic springs, and headless tooling."
+description = "GPU-rendered Rust UI framework with keyed element trees, rune-layout Flexbox/Grid layout, analytic springs, and headless tooling."
 autotests = false
 
 [features]
-default = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "embedded-fonts", "full-runtime", "gif", "headless", "hunspell", "icc", "ico", "icons", "jpeg", "json", "jspi", "layer-effects", "macos-media", "macos-standard-menus", "media", "memory-inspect", "metal-backend", "metal-wgsl-compiler", "partial-damage", "pdf-preview", "png", "retained-paint", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "wgsl-compiler", "windows-media", "x11", "rune-core/default", "rune-edit?/default", "rune-gpu/default", "rune-image?/default", "rune-media-av?/default", "rune-media-surface?/default", "rune-present?/default", "rune-render-core?/default", "rune-render-fx?/default", "rune-text/default", "rune-transfer?/default"]
+default = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "embedded-fonts", "full-runtime", "gif", "headless", "hunspell", "icc", "ico", "icons", "jpeg", "json", "jspi", "kde-blur", "layer-effects", "macos-media", "macos-standard-menus", "media", "memory-inspect", "metal-backend", "metal-wgsl-compiler", "partial-damage", "pdf-preview", "png", "retained-paint", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "wgsl-compiler", "windows-media", "x11", "rune-core/default", "rune-edit?/default", "rune-gpu/default", "rune-image?/default", "rune-media-av?/default", "rune-media-surface?/default", "rune-present?/default", "rune-render-core?/default", "rune-render-fx?/default", "rune-text/default", "rune-transfer?/default"]
 # JSON serialization and parsing via first-party `rune-json` in `rune`, `rune-core`, `rune-edit`,
 # `rune-el`, `rune-runtime`, `rune-image`, and `rune-vector` (`prefs::Prefs`,
 # `Theme::from_json` / `Theme::from_value`, Bodymovin/dotLottie JSON parsing,
@@ -334,9 +335,10 @@ animated-icons = ["icons", "rune-runtime-paint/animated-icons"]
 # `default` and `desktop-shell`; omit under `default-features = false` to drop drag-preview
 # painting while keeping public `DragPayload` and `El::drag_preview*` APIs intact.
 app-drag = ["full-runtime", "rune-runtime-paint/app-drag"]
-# CSS Grid layout solver forwarded to `rune-layout/css-grid`. Enabled by `default` and
-# `desktop-shell`; omit under `default-features = false` so Flex-only builds compile out the Grid
-# solver while keeping public `GridTrack`, `GridPlacement`, and `Display::Grid` APIs intact.
+# CSS Grid layout solver forwarded to `rune-layout/css-grid`. Enabled by `default`,
+# `desktop-shell`, and `virtual-list`; omit under `default-features = false` so Flex-only builds
+# compile out the Grid solver while keeping public `GridTrack`, `GridPlacement`, and `Display::Grid`
+# APIs intact.
 css-grid = ["full-runtime", "rune-layout/css-grid"]
 # Terminal cell-grid paint hook registration (`grid()` / `paint_grid`). Enabled by `default` and
 # `desktop-shell`; omit under `default-features = false` to skip registering
@@ -418,7 +420,7 @@ text-selection = ["full-runtime", "rune-runtime/text-selection", "rune-runtime-p
 # disable with `default-features = false` so lean builds leave `VIRTUAL_HOOK` unregistered and
 # compile thin no-op stubs while keeping all public `El`/`Tx`/`Runtime` APIs, virtual-row text
 # selection, and non-virtual `El::growth` row-reorder animations intact.
-virtual-list = ["full-runtime", "rune-runtime/virtual-list", "rune-host/virtual-list"]
+virtual-list = ["full-runtime", "css-grid", "rune-runtime/virtual-list", "rune-host/virtual-list"]
 # Linux/Wayland compatibility feature (no-op). Rune now renders its own GPU Linux/Wayland system
 # headerbar directly on compositors without server-side decorations (`zxdg_decoration_manager_v1`
 # absent) without `sctk-adwaita` or `ab_glyph`. Retained in `default` so downstream manifests
@@ -427,6 +429,11 @@ wayland-csd-frame = []
 # Linux/Wayland compatibility feature (no-op, implies `wayland-csd-frame`). Rune's GPU Linux
 # system headerbar always renders the window title without `sctk-adwaita` or `ab_glyph`.
 wayland-csd-title = ["wayland-csd-frame"]
+# Linux/Wayland: legacy KDE KWin behind-window blur fallback (`org_kde_kwin_blur_manager` /
+# `org_kde_kwin_blur`, used on KDE Plasma 5.x–6.6.x when `ext_background_effect_v1` is absent).
+# On by default; disable with `default-features = false` to omit the KDE blur protocol bindings
+# and fallback wiring while keeping `ext_background_effect_v1`. No effect on other platforms.
+kde-blur = ["rune-wayland/kde-blur", "rune-host?/kde-blur"]
 # Linux/Wayland: opt-in automatic same-window SDR <-> HDR10 swap-chain switching when a visible
 # PQ or HLG native-surface video is drawn. Promotes the Vulkan Wayland surface to `Rgb10a2Unorm`
 # with `SurfaceColorSpace::Bt2100Pq` when advertised, composes UI and video in linear
@@ -554,7 +561,7 @@ rune-codecs = { workspace = true, default-features = false, optional = true }
 
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
 # The thread CPU clock for frame profiles and debug builds' stall warnings.
-libc = { workspace = true }
+libc = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 
@@ -587,7 +594,7 @@ rune-win32 = { workspace = true }
 
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = { workspace = true }
+libc = { workspace = true, features = ["std"] }
 rune-dbus = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -597,7 +604,7 @@ rune-log = { workspace = true }
 # WGSL validation in mask/motion-blur/transform unit tests.
 rune-render-core = { workspace = true, features = ["test-hooks"] }
 rune-render-fx = { workspace = true, features = ["test-hooks"] }
-rune-wgsl = { workspace = true }
+rune-wgsl = { workspace = true, features = ["hlsl", "msl", "spv"] }
 # Accessibility tree and action types for unit tests when running `--no-default-features --tests`.
 rune-a11y = { workspace = true }
 rune-cpu-boot = { workspace = true, features = ["test-hooks"] }

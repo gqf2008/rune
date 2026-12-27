@@ -344,8 +344,8 @@ impl RuntimeCore {
                 && self.scene.changed_ids().iter().all(|&id| {
                     self.frame
                         .last_latch_direct_fills
-                        .iter()
-                        .any(|&(_, fid)| fid == id)
+                        .binary_search_by_key(&id.0, |&(_, fid)| fid.0)
+                        .is_ok()
                 })
                 && self.idle_paint_eligible_with_moved(true)
             {
@@ -412,6 +412,16 @@ impl RuntimeCore {
                 return IdleBuildSkip::Rebuild;
             }
             return self.try_skip_quiet_loop_build(prev);
+        }
+        #[cfg(all(
+            debug_assertions,
+            not(any(feature = "retained-paint", test, feature = "test-helpers")),
+        ))]
+        if !headless
+            && cur.caret_blink_stamp != prev.caret_blink_stamp
+            && cur.matches_ignoring_caret_blink(prev)
+        {
+            crate::runtime::tooling_hooks::retained_paint_caret_blink_fallback();
         }
         if shape_only {
             let spliced = if passive_only {
@@ -588,8 +598,29 @@ impl RuntimeCore {
             )
             || !self.idle_paint_base_eligible(true, true, false, true, false)
             || !hooks::paint::quiet_scene_and_moved_clean(self)
-            || !hooks::paint::quiet_loop_slots_eligible(self)
         {
+            return IdleBuildSkip::Rebuild;
+        }
+        if !hooks::paint::quiet_loop_slots_eligible(self) {
+            #[cfg(all(
+                debug_assertions,
+                not(any(feature = "retained-paint", test, feature = "test-helpers")),
+            ))]
+            if self.idle_stamp_scalars_match(prev)
+                && (self.edit.caret_blink.is_pulsing()
+                    || self
+                        .edit
+                        .caret_blink
+                        .due()
+                        .is_some_and(|(_, blink_due)| self.clock + 1e-9 >= blink_due)
+                    || {
+                        let cur = self.compute_idle_paint_stamp();
+                        cur.caret_blink_stamp != prev.caret_blink_stamp
+                            && cur.matches_ignoring_caret_blink(prev)
+                    })
+            {
+                crate::runtime::tooling_hooks::retained_paint_caret_blink_fallback();
+            }
             return IdleBuildSkip::Rebuild;
         }
         if has_dirty_shapes
@@ -693,7 +724,16 @@ impl RuntimeCore {
                     && only_quiet_anim
                     && self.idle_paint_base_eligible(true, true, false, true, false)
                     && hooks::paint::quiet_moved_clean(self)
-                    && hooks::paint::quiet_loop_slots_eligible(self)));
+                    && {
+                        #[cfg(all(
+                            debug_assertions,
+                            not(any(feature = "retained-paint", test, feature = "test-helpers")),
+                        ))]
+                        if animating && self.edit.caret_blink.is_pulsing() {
+                            crate::runtime::tooling_hooks::retained_paint_caret_blink_fallback();
+                        }
+                        hooks::paint::quiet_loop_slots_eligible(self)
+                    }));
         let stamp = eligible.then(|| self.compute_idle_paint_stamp());
         hooks::paint::set_idle_stamp(&mut self.paint, stamp);
     }

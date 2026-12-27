@@ -237,6 +237,7 @@ impl LayerHostCore {
         context: &str,
         on_release_gpu: &mut dyn FnMut(),
     ) -> bool {
+        crate::platform::embed_frame::subtree::fail(rt, &mut self.subtree_readbacks, "GPU device lost");
         match self.recover_lost_gpu(rt, target_px, on_release_gpu) {
             Ok(()) => true,
             Err(error) => {
@@ -542,7 +543,7 @@ impl<S: 'static> LayerHost<S> {
         core.configure_runtime(rt.core_mut(), now);
         let mut frame_capture = crate::frame::capture::CaptureClient::default();
         frame_capture.connect(host_wake.clone());
-        Self { core, compositor: None, clipboard: None, frame_capture, observability: Default::default(), stage_seq: 0, wake: host_wake, rt }
+        Self { core, compositor: None, clipboard: None, frame_capture, observability: Default::default(), wake: host_wake, rt }
     }
 
     /// Reattaches a fresh `CAMetalLayer *` after [`Self::detach_surface`], keeping the existing
@@ -622,7 +623,7 @@ pub(super) fn sync_embed_copy_src(
         }
         Err(error) => {
             let msg = format!("embedded layer surface refused COPY_SRC reconfiguration: {error}");
-            eprintln!("rune: {msg}");
+            rune_core::eprintln_lossy!("rune: {msg}");
             rune_core::diagnostic::emit(
                 rune_core::diagnostic::DiagnosticSubsystem::Surface,
                 rune_core::diagnostic::DiagnosticSeverity::Degraded,
@@ -669,7 +670,7 @@ pub(super) fn upgrade_embed_copy_src(
         }
         Err(error) => {
             let msg = format!("embedded layer surface refused COPY_SRC upgrade: {error}");
-            eprintln!("rune: {msg}");
+            rune_core::eprintln_lossy!("rune: {msg}");
             rune_core::diagnostic::emit(
                 rune_core::diagnostic::DiagnosticSubsystem::Surface,
                 rune_core::diagnostic::DiagnosticSeverity::Degraded,

@@ -48,8 +48,8 @@ use super::{LineFill, TextShadow, TextSpec, TextStroke};
     /// Set exclusively by [`TextSpec::conceal`] once `content` has been wiped and replaced with
     /// Rune's static bullet mask; cleared on any content replacement.
     #[doc(hidden)] pub secure_concealed: bool,
-    /// Preserves [`El::drag_selection`](crate::El::drag_selection)`(false)` when a read-only
-    /// selectable `text_input` is demoted to a selectable [`TextSpec`] leaf.
+    /// [`El::drag_selection`](crate::El::drag_selection)`(false)` on a read-only selectable
+    /// [`TextSpec`] (set directly or preserved when a read-only `text_input` is demoted).
     #[doc(hidden)] pub no_drag_selection: bool,
     /// Resolved non-secure content language stamped during flatten (`El::lang`).
     #[doc(hidden)] pub lang: Option<crate::text::Language>,
@@ -111,6 +111,7 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub on_link_hover: Option<LinkHoverFn>,
     pub on_link_focus: Option<LinkFocusFn>,
     #[doc(hidden)] pub on_hover_offset: Option<HoverOffsetFn>,
+    #[doc(hidden)] pub word_at: Option<std::rc::Rc<dyn Fn(&str, usize) -> Option<std::ops::Range<usize>>>>,
     pub advance_in: Option<(crate::text::Run, usize)>,
     #[doc(hidden)] pub caret: Option<Color>,
     pub caret_style: Option<crate::CaretStyle>,
@@ -134,6 +135,7 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub source_a11y_replacements: Vec<(u32, u32, String)>,
     #[doc(hidden)] pub font_features: Vec<([u8; 4], u16)>,
     pub line_height_mode: crate::text::LineHeightMode,
+    pub word_break: crate::text::WordBreak,
     #[doc(hidden)] pub text_columns: crate::text::TextColumns,
     pub inline_boxes: Vec<crate::text::InlineBoxRun>,
     #[doc(hidden)] pub inline_anchors: Vec<InlineAnchor>,
@@ -209,6 +211,7 @@ impl Clone for TextExtra {
             on_link_hover: self.on_link_hover.clone(),
             on_link_focus: self.on_link_focus.clone(),
             on_hover_offset: self.on_hover_offset.clone(),
+            word_at: self.word_at.clone(),
             advance_in: self.advance_in.clone(),
             caret: self.caret,
             caret_style: self.caret_style,
@@ -232,6 +235,7 @@ impl Clone for TextExtra {
             source_a11y_replacements: self.source_a11y_replacements.clone(),
             font_features: self.font_features.clone(),
             line_height_mode: self.line_height_mode,
+            word_break: self.word_break,
             text_columns: self.text_columns,
             inline_boxes: self.inline_boxes.clone(),
             inline_anchors: self.inline_anchors.clone(),
@@ -355,7 +359,7 @@ impl Empty for TextExtra {
         #[cfg(debug_assertions)]
         live_source: None,
         positioned: None, link_cursor: None, helps: Vec::new(),
-        on_link_hover: None, on_link_focus: None, on_hover_offset: None,
+        on_link_hover: None, on_link_focus: None, on_hover_offset: None, word_at: None,
         advance_in: None, caret: None, caret_style: None, selection_style: None,
         rings: Vec::new(),
         hanging_indent: crate::text::HangingIndent::None, line_layouts: Vec::new(),
@@ -366,6 +370,7 @@ impl Empty for TextExtra {
         a11y_replacements: Vec::new(), source_a11y_replacements: Vec::new(),
         font_features: Vec::new(),
         line_height_mode: crate::text::LineHeightMode::Relative,
+        word_break: crate::text::WordBreak::Normal,
         text_columns: crate::text::TextColumns::SINGLE,
         inline_boxes: Vec::new(), inline_anchors: Vec::new(),
         trailing_last_line: None, line_widgets: Vec::new(),

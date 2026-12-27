@@ -204,7 +204,7 @@ use crate::runtime::semantic::SemanticView;
         if node_has_relation(n) {
             flags |= F_HAS_RELATION | F_SUB_REL;
         }
-        if !is_input && view.is_caret_browsing_node(n) {
+        if !is_input && (view.is_caret_browsing_node(n) || n.selection_group()) {
             flags |= F_CARET_BROWSE | F_SUB_CARET;
         }
         if has_virtuals {
@@ -216,7 +216,7 @@ use crate::runtime::semantic::SemanticView;
             }
         }
         let anc_gone = parent.is_some_and(|p| (cache.node_flags[p] & F_SUBTREE_GONE) != 0);
-        let subtree_gone = anc_gone || n.a11y.hidden || n.hidden() || n.vis.opacity <= 0.01;
+        let subtree_gone = anc_gone || n.a11y.hidden || n.hidden() || n.inert() || n.vis.opacity <= 0.01;
         if subtree_gone {
             flags |= F_SUBTREE_GONE;
         }

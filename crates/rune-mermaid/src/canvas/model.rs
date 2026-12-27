@@ -39,10 +39,16 @@ pub(crate) fn sanitize_font(font: TextStyle) -> TextStyle {
     } else {
         0.0
     };
+    let tracking = if font.tracking.is_finite() {
+        font.tracking.clamp(-1024.0, 1024.0)
+    } else {
+        0.0
+    };
     TextStyle {
         size,
         weight,
         line_height,
+        tracking,
         ..font
     }
 }
@@ -107,6 +113,9 @@ pub(crate) enum Op {
         width: f32,
         cap: LineCap,
         color: Color,
+        /// Optional `[on, off]` dash pattern in logical points, kept unexpanded for SVG export and
+        /// expanded lazily (under a shared per-scene budget) when building `Shape` geometry.
+        dash: Option<[f32; 2]>,
     },
 }
 

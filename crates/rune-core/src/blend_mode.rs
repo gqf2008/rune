@@ -77,6 +77,31 @@ pub enum BlendMode {
     /// Porter-Duff destination-in (`D * Sa` on colour and alpha): keeps destination pixels
     /// masked by source alpha coverage and clears pixels where `Sa = 0`.
     DstIn = 11,
+    /// Porter-Duff clear (`0` on colour and alpha): clears covered pixels to transparent.
+    Clear = 12,
+    /// Porter-Duff source (`S` on colour and alpha): replaces the destination with the source.
+    Src = 13,
+    /// Porter-Duff destination (`D` on colour and alpha): leaves the destination unchanged.
+    Dst = 14,
+    /// Porter-Duff source-out (`S * (1 - Da)` on colour and alpha): keeps source pixels where the
+    /// destination is transparent and clears elsewhere.
+    SrcOut = 15,
+    /// Porter-Duff destination-atop (`S * (1 - Da) + D * Sa` on colour, `Sa` on alpha): keeps
+    /// destination pixels over the source, masked by source alpha.
+    DstAtop = 16,
+    /// Component-wise premultiplied modulate (`S * D` on colour and alpha), matching Skia's
+    /// `kModulate`.
+    Modulate = 17,
+    /// W3C premultiplied difference (`S + D - 2 * min(S * Da, D * Sa)` on colour, source-over on
+    /// alpha), matching CSS `mix-blend-mode: difference` and Skia/Flutter `BlendMode.difference`.
+    ///
+    /// Exact on `cpu_boot` and on splittable, untransformed, unfiltered plain GPU layers (via a
+    /// bounded backdrop copy and lazily compiled runtime WGSL shader). When a GPU pass cannot be
+    /// split (such as a caller-borrowed render pass), runtime WGSL compilation is unavailable, or
+    /// the layer uses a specialized composite path (transformed, masked, filtered, motion-blurred,
+    /// or drop-shadowed), the GPU falls back to fixed-function exclusion (`S + D - 2 * S * D`),
+    /// which equals difference wherever either side is black or white.
+    Difference = 18,
 }
 
 const _: () = {
@@ -91,7 +116,7 @@ impl BlendMode {
     /// Alias for [`Self::PlusLighter`] (premultiplied additive blending).
     pub const ADD: Self = Self::PlusLighter;
     /// Total number of defined [`BlendMode`] variants.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 19;
     /// All defined [`BlendMode`] variants in discriminant order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::Normal,
@@ -106,6 +131,13 @@ impl BlendMode {
         Self::Xor,
         Self::SrcIn,
         Self::DstIn,
+        Self::Clear,
+        Self::Src,
+        Self::Dst,
+        Self::SrcOut,
+        Self::DstAtop,
+        Self::Modulate,
+        Self::Difference,
     ];
 
     /// Numeric discriminant (`0..Self::COUNT`).
@@ -130,6 +162,13 @@ impl BlendMode {
             9 => Some(Self::Xor),
             10 => Some(Self::SrcIn),
             11 => Some(Self::DstIn),
+            12 => Some(Self::Clear),
+            13 => Some(Self::Src),
+            14 => Some(Self::Dst),
+            15 => Some(Self::SrcOut),
+            16 => Some(Self::DstAtop),
+            17 => Some(Self::Modulate),
+            18 => Some(Self::Difference),
             _ => None,
         }
     }
@@ -140,15 +179,33 @@ impl BlendMode {
         matches!(self, Self::Normal)
     }
 
+    /// Returns `true` when exact GPU compositing needs a copy of the backdrop behind the layer
+    /// (currently [`Self::Difference`]).
+    #[inline]
+    pub const fn reads_backdrop(self) -> bool {
+        matches!(self, Self::Difference)
+    }
+
     /// Returns `true` when compositing a fully transparent source pixel (`[0, 0, 0, 0]`) always
     /// leaves any non-negative destination pixel unchanged.
     ///
     /// Returns `false` for [`Self::Darken`] (hardware `BlendOperation::Min` evaluates
-    /// `min(0, dst) = 0` on RGB channels), [`Self::SrcIn`] (`0 * Da = 0`), and [`Self::DstIn`]
-    /// (`D * 0 = 0`).
+    /// `min(0, dst) = 0` on RGB channels) and for the destination-clearing modes
+    /// ([`Self::SrcIn`], [`Self::DstIn`], [`Self::Clear`], [`Self::Src`], [`Self::SrcOut`],
+    /// [`Self::DstAtop`], and [`Self::Modulate`]).
     #[inline]
     pub const fn preserves_transparent_source(self) -> bool {
-        !matches!(self, Self::Darken | Self::SrcIn | Self::DstIn)
+        !matches!(
+            self,
+            Self::Darken
+                | Self::SrcIn
+                | Self::DstIn
+                | Self::Clear
+                | Self::Src
+                | Self::SrcOut
+                | Self::DstAtop
+                | Self::Modulate
+        )
     }
 
     /// Stable kebab-case identifier for diagnostics and snapshots.
@@ -167,6 +224,13 @@ impl BlendMode {
             Self::Xor => "xor",
             Self::SrcIn => "src-in",
             Self::DstIn => "dst-in",
+            Self::Clear => "clear",
+            Self::Src => "src",
+            Self::Dst => "dst",
+            Self::SrcOut => "src-out",
+            Self::DstAtop => "dst-atop",
+            Self::Modulate => "modulate",
+            Self::Difference => "difference",
         }
     }
 
@@ -221,6 +285,23 @@ impl BlendMode {
             ],
             Self::SrcIn => [sr * da, sg * da, sb * da, sa * da],
             Self::DstIn => [dr * sa, dg * sa, db * sa, da * sa],
+            Self::Clear => [0.0; 4],
+            Self::Src => src,
+            Self::Dst => dst,
+            Self::SrcOut => [sr * inv_da, sg * inv_da, sb * inv_da, sa * inv_da],
+            Self::DstAtop => [
+                sr * inv_da + dr * sa,
+                sg * inv_da + dg * sa,
+                sb * inv_da + db * sa,
+                sa,
+            ],
+            Self::Modulate => [sr * dr, sg * dg, sb * db, sa * da],
+            Self::Difference => [
+                sr + dr - 2.0 * (sr * da).min(dr * sa),
+                sg + dg - 2.0 * (sg * da).min(dg * sa),
+                sb + db - 2.0 * (sb * da).min(db * sa),
+                sa + da * inv_sa,
+            ],
         }
     }
 
@@ -313,6 +394,39 @@ impl BlendMode {
                 for ch in 0..4 {
                     dst[ch] = quantize_u8(d[ch] * sa_n);
                 }
+            }
+            Self::Clear => {
+                *dst = [0; 4];
+            }
+            Self::Src => {
+                for ch in 0..4 {
+                    dst[ch] = quantize_u8(s[ch]);
+                }
+            }
+            Self::Dst => {}
+            Self::SrcOut => {
+                for ch in 0..4 {
+                    dst[ch] = quantize_u8(s[ch] * inv_da);
+                }
+            }
+            Self::DstAtop => {
+                let sa_n = s[3] / 255.0;
+                for ch in 0..3 {
+                    dst[ch] = quantize_u8(s[ch] * inv_da + d[ch] * sa_n);
+                }
+                dst[3] = quantize_u8(s[3]);
+            }
+            Self::Modulate => {
+                for ch in 0..4 {
+                    dst[ch] = quantize_u8(s[ch] * (d[ch] / 255.0));
+                }
+            }
+            Self::Difference => {
+                let sa_n = s[3] / 255.0;
+                for ch in 0..3 {
+                    dst[ch] = quantize_u8(s[ch] + d[ch] - 2.0 * (s[ch] * da_n).min(d[ch] * sa_n));
+                }
+                dst[3] = quantize_u8(s[3] + d[3] * inv_sa);
             }
         }
     }

@@ -4,7 +4,12 @@
 
 #![allow(unsafe_code)]
 
-
+impl crate::noop::NoopAdapter {
+    #[must_use]
+    pub const fn drm_node_ids(&self) -> Option<crate::types::DrmNodeIds> {
+        None
+    }
+}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod vulkan_stubs {
@@ -12,7 +17,11 @@ mod vulkan_stubs {
 
     use crate::noop::command::NoopCommandEncoder;
     use crate::noop::{NoopAdapter, NoopDevice, NoopInstance, NoopQueue};
-    use crate::noop::exports::{Texture, TextureDescriptor};
+    use crate::noop::exports::{CommandBuffer, Texture, TextureDescriptor};
+    use crate::types::SubmissionIndex;
+    use crate::vulkan::exports::{
+        ExternalBarrierOp, VkExternalSignal, VkExternalWait, VkSubmitError,
+    };
 
     impl NoopInstance {
         #[must_use]
@@ -29,13 +38,18 @@ mod vulkan_stubs {
     }
 
     impl NoopDevice {
+        #[must_use] pub const fn is_hardware_lost(&self) -> bool { false }
+        #[must_use] pub const fn try_raw_vk_get_instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> { None }
         #[must_use] pub const fn try_raw_vk_instance(&self) -> Option<&vk::Instance> { None }
         #[must_use] pub const fn try_raw_physical_device(&self) -> Option<vk::PhysicalDevice> { None }
         #[must_use] pub const fn try_raw_vk_device(&self) -> Option<&vk::Device> { None }
         #[must_use] pub const fn try_graphics_queue_family(&self) -> Option<u32> { None }
         #[must_use] pub const fn instance_api_version(&self) -> u32 { 0 }
+        #[must_use] pub const fn raw_vk_device_api_version(&self) -> u32 { 0 }
+        #[must_use] pub const fn uses_timeline_semaphore(&self) -> bool { false }
         #[must_use] pub const fn has_queue_family_foreign(&self) -> bool { false }
         #[must_use] pub const fn has_external_semaphore_fd(&self) -> bool { false }
+        #[must_use] pub const fn has_external_fence_fd(&self) -> bool { false }
         #[must_use] pub const fn has_external_memory_dma_buf(&self) -> bool { false }
         #[must_use] pub const fn has_image_drm_format_modifier(&self) -> bool { false }
         #[must_use] pub const fn has_android_hardware_buffer(&self) -> bool { false }
@@ -74,6 +88,36 @@ mod vulkan_stubs {
             _stage_mask: vk::PipelineStageFlags,
         ) {
         }
+
+        /// # Safety
+        /// No-op stub; rejects non-empty external Vulkan sync handles and forwards empty-sync
+        /// submissions to [`Self::submit`].
+        pub unsafe fn submit_with_vk_sync<I>(
+            &self,
+            command_buffers: I,
+            waits: &[VkExternalWait],
+            signals: &[VkExternalSignal],
+            fence_raw: Option<u64>,
+        ) -> Result<SubmissionIndex, VkSubmitError>
+        where
+            I: IntoIterator<Item = CommandBuffer>,
+        {
+            if !waits.is_empty() || !signals.is_empty() || fence_raw.is_some() {
+                return Err(VkSubmitError::PreSubmitRejected(
+                    "external Vulkan sync is unavailable on the noop backend".to_owned(),
+                ));
+            }
+            Ok(self.submit(command_buffers))
+        }
+
+        pub fn wait_idle(&self) -> Result<(), VkSubmitError> {
+            Ok(())
+        }
+
+        #[must_use]
+        pub const fn submitted_batch_count(&self) -> u64 {
+            0
+        }
     }
 
     impl NoopCommandEncoder {
@@ -84,6 +128,15 @@ mod vulkan_stubs {
             _f: impl FnOnce(&vk::Device, vk::CommandBuffer) -> R,
         ) -> Option<R> {
             None
+        }
+
+        /// # Safety
+        /// No-op stub; no Vulkan command buffer exists on the noop backend.
+        pub unsafe fn record_external_image_barrier(
+            &mut self,
+            _texture: &Texture,
+            _op: ExternalBarrierOp,
+        ) {
         }
     }
 }

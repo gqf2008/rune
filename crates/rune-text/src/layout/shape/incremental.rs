@@ -499,7 +499,7 @@ impl TextSystem {
             || !spec.spans.is_empty()
             || !spec.span_styles.is_empty() || !no_inline_extras || !spec.inline_boxes.is_empty()
             || fit || has_indented_blocks || pretty || !spec.line_layouts.is_empty()
-            || spec.code_block != CodeBlockLayout::DEFAULT || spec.style.size <= 0.0
+            || spec.code_block != CodeBlockLayout::DEFAULT || spec.word_break != crate::WordBreak::Normal || spec.style.size <= 0.0
             || !self.font_state.script_fallbacks.is_empty()
             || (matches!(spec.style.family, Family::Mono | Family::SystemMono) && !text.is_ascii())
         {
@@ -538,7 +538,7 @@ impl TextSystem {
                     return None;
                 }
                 let mut routes = Vec::new();
-                fallback::routes_into(inserted, &mut routes);
+                fallback::routes_into_with(inserted, self.font_state.text_emoji_fallback, &mut routes);
                 if !routes.is_empty() { return None; }
             }
             let (ins_ascii, ins_bidi, ins_brack) = scan_text_flags(inserted);

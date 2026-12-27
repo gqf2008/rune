@@ -56,6 +56,7 @@ fn needs_node_rare(c: &crate::el::ElCold, meta: &ColdMeta) -> bool {
         || r.transition_motion.is_some()
         || r.transition_opacity_motion.is_some()
         || r.enter_in_instant
+        || r.opacity_in_unprompted
         || r.mount_whole
         || r.modal_exempt
         || r.matched.is_some()
@@ -67,6 +68,7 @@ fn needs_node_rare(c: &crate::el::ElCold, meta: &ColdMeta) -> bool {
         || r.scroll_edges != crate::el::ScrollEdges::default()
         || r.wheel_scrolls.is_some()
         || r.stick_bottom_stop.is_some()
+        || r.maintain_visible.is_some()
         || r.scroll_snap.is_some()
         || r.sticky.is_some()
         || r.growth.is_some()
@@ -109,6 +111,7 @@ fn node_cold_meta_only(meta: ColdMeta) -> NodeCold {
             transition_motion: None,
             transition_opacity_motion: None,
             enter_in_instant: false,
+            opacity_in_unprompted: false,
             mount_whole: false,
             modal_exempt: false,
             matched: None,
@@ -121,6 +124,7 @@ fn node_cold_meta_only(meta: ColdMeta) -> NodeCold {
             scroll_edges: crate::el::ScrollEdges::default(),
             wheel_scrolls: None,
             stick_bottom_stop: None,
+            maintain_visible: None,
             scroll_snap: None,
             sticky: None,
             growth: None,
@@ -241,6 +245,7 @@ macro_rules! build_node_rare {
             transition_motion: take_field!($mode, $r.transition_motion),
             transition_opacity_motion: take_field!($mode, $r.transition_opacity_motion),
             enter_in_instant: $r.enter_in_instant,
+            opacity_in_unprompted: $r.opacity_in_unprompted,
             mount_whole: $r.mount_whole,
             modal_exempt: $r.modal_exempt,
             matched,
@@ -253,6 +258,7 @@ macro_rules! build_node_rare {
             scroll_edges: $r.scroll_edges,
             wheel_scrolls: take_field!($mode, $r.wheel_scrolls),
             stick_bottom_stop: take_field!($mode, $r.stick_bottom_stop),
+            maintain_visible: $r.maintain_visible,
             scroll_snap: take_field!($mode, $r.scroll_snap),
             sticky,
             growth: take_field!($mode, $r.growth),

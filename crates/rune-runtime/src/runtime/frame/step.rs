@@ -75,6 +75,7 @@ impl RuntimeCore {
             .paint
             .take_cycle_check_clock()
             .unwrap_or_else(|| self.wall_clock().unwrap_or(self.clock + elapsed));
+        tx.clock = self.clock;
         if let Some(target_t) = check_t
             && self.time_scale > 0.0
         {
@@ -198,7 +199,7 @@ impl RuntimeCore {
             !self.frame.queue.is_empty()
                 || !self.pointer.drag_ends.borrow().is_empty()
                 || deferred_touch_hold
-                || tx.cold().is_some_and(|c| c.cancel_pointer || c.handoff_drag_out.is_some())
+                || tx.cold().is_some_and(|c| c.cancel_pointer || c.handoff_drag_out.is_some() || c.start_drag_out.is_some())
                 || (hooks::selection_registered()
                     && self.edit.selection_basis_changed(self.commit.commits)),
             FrameStage::Input,
@@ -276,7 +277,7 @@ impl RuntimeCore {
             );
         }
         input_stage.end();
-        let cold_follow = |t: &Tx| t.cold().is_some_and(|c| !c.keys.is_empty() || !c.dispatch_actions.is_empty() || c.keymap_op.is_some() || c.cancel_pending_key_sequence);
+        let cold_follow = |t: &Tx| t.cold().is_some_and(|c| !c.keys.is_empty() || !c.dispatch_actions.is_empty() || !c.scoped_pointers.is_empty() || c.keymap_op.is_some() || c.cancel_pending_key_sequence);
         if app.has_poll() || cold_follow(&tx) {
             self.poll_follow_ups_staged(
                 app,
@@ -733,7 +734,7 @@ impl RuntimeCore {
         }
     }
 
-    fn recycle_action_vec(&mut self, mut buf: Vec<Queued>) {
+    pub(crate) fn recycle_action_vec(&mut self, mut buf: Vec<Queued>) {
         buf.clear();
         if buf.capacity() == 0 {
             return;

@@ -45,7 +45,7 @@ impl PaintBuildCoreExt for RuntimeCore {
         let (_paint_time, _blend) = (crate::runtime::host_hooks::frame_profile_scope(crate::frame::profile::Phase::Paint), crate::theme::scope(self.paint.srgb_blend));
         self.motion.landed.flush_pending();
         let s = self.env.scale;
-        if spatial::spatial_nodes_enabled() && self.paint.spatial.pure_scroll_stamp.is_some()
+        if !self.paint.spatial.disabled && spatial::spatial_nodes_enabled() && self.paint.spatial.pure_scroll_stamp.is_some()
             && !self.paint.is_masked_snapshot_pass()
             && let Some(anim) = cold::try_spatial_pure_scroll_frame(self, s)
         { return anim; }
@@ -96,7 +96,7 @@ impl PaintBuildCoreExt for RuntimeCore {
             if (lift || raised) && (self.paint.spatial.has_open() || self.paint.spatial.is_active_entries()) {
                 cold::close_spatial_scopes_lifted_cold(self, node_parent);
             } else if self.paint.spatial.has_open() { self.close_spatial_scopes_for_node(node_parent, false); }
-            if !tree_order && !self.paint.spatial.has_open() && !self.commit.eager_scroll_cull.is_empty() && !lift && !raised
+            if !tree_order && !self.commit.eager_scroll_cull.is_empty() && !lift && !raised
                 && let Some(len) = self.try_skip_deferred_cull_run(i, node_parent, vp, tree_order)
             {
                 if let Some(ref mut cur) = slots {

@@ -82,6 +82,7 @@ fn diff_el_rare_other(a: &ElRare, b: &ElRare, is_secure: bool) -> Option<String>
         transition_motion,
         transition_opacity_motion,
         enter_in_instant,
+        opacity_in_unprompted,
         matched,
         matched_motion,
         sticky,
@@ -123,6 +124,7 @@ fn diff_el_rare_other(a: &ElRare, b: &ElRare, is_secure: bool) -> Option<String>
         list_disc,
         wheel_scrolls,
         stick_bottom_stop,
+        maintain_visible,
         scroll_snap,
         on_path,
         data,
@@ -168,6 +170,7 @@ fn diff_el_rare_other(a: &ElRare, b: &ElRare, is_secure: bool) -> Option<String>
         "transition_opacity_motion"
     );
     cmp_eq!(a.enter_in_instant, enter_in_instant, "enter_in_instant");
+    cmp_eq!(a.opacity_in_unprompted, opacity_in_unprompted, "opacity_in_unprompted");
     cmp_opt_str!(a.matched, matched, "matched", is_secure);
     cmp_opt_box!(a.matched_motion, matched_motion, "matched_motion");
     cmp_opt_box!(a.sticky, sticky, "sticky");
@@ -245,6 +248,7 @@ fn diff_el_rare_other(a: &ElRare, b: &ElRare, is_secure: bool) -> Option<String>
     cmp_opt_eq!(a.list_disc, list_disc, "list_disc");
     cmp_opt_str!(a.wheel_scrolls, wheel_scrolls, "wheel_scrolls", is_secure);
     cmp_opt_eq!(a.stick_bottom_stop, stick_bottom_stop, "stick_bottom_stop", is_secure);
+    cmp_opt_eq!(a.maintain_visible, maintain_visible, "maintain_visible");
     cmp_opt_box!(a.scroll_snap, scroll_snap, "scroll_snap");
     cmp_opt_presence!(a.on_path, on_path, "on_path");
     if !crate::el::data::same_internal_el_data(&a.data, data) {

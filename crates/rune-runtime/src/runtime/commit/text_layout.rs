@@ -413,14 +413,17 @@ fn same_single_line_cold_attrs(was: &TextSpec, now: &TextSpec) -> bool {
         && std::ptr::eq(a, b)
     {
         return a.rare.get().is_none_or(|r| {
-            r.live.is_none()
-                && r.advance_in.is_none()
+            r.advance_in.is_none()
                 && r.positioned.is_none()
                 && r.text_path.is_none()
         });
     }
-    was.cold.live.is_none()
-        && now.cold.live.is_none()
+    was.cold.live_reflow == now.cold.live_reflow
+        && match (was.cold.live.as_ref(), now.cold.live.as_ref()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.source, &b.source),
+            _ => false,
+        }
         && was.cold.advance_in.is_none()
         && now.cold.advance_in.is_none()
         && was.positioned().is_none()
@@ -725,7 +728,7 @@ fn measures_placeholder(inp: &crate::el::InputSpec) -> bool {
     }
     .align(pl_align)
     .mono_tab_columns(spec.cold.mono_tab_columns)
-    .line_height_mode(spec.cold.line_height_mode).with_language(spec.cold.lang)
+    .line_height_mode(spec.cold.line_height_mode).word_break(spec.cold.word_break).with_language(spec.cold.lang)
 }
 
 /// Cache key contribution for an empty multi-line field's placeholder so changing its text,

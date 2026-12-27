@@ -189,6 +189,9 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub delta: types::CommitDelta,
     #[doc(hidden)] pub undo: types::CommitUndo,
     #[doc(hidden)] pub committing: bool,
+    /// True when `take_or_alloc_layout` rehydrated an empty `LayoutEngine` (after `release_hidden`)
+    /// to match `self.tree`'s existing stable slots; aborts restore an empty `LayoutEngine`.
+    #[doc(hidden)] pub rehydrated_layout: bool,
     #[doc(hidden)] pub layout: &'a mut LayoutEngine,
     #[doc(hidden)] pub spare_layout: &'a mut Option<LayoutEngine>,
     #[doc(hidden)] pub memo: &'a mut crate::memo::MemoCache,
@@ -308,7 +311,11 @@ impl Measurement<'_> {
     #[inline]
     pub(super) fn take_or_alloc_layout(&mut self) -> LayoutEngine {
         if self.committing {
-            return std::mem::replace(self.layout, LayoutEngine::with_capacity(0));
+            let mut taffy = std::mem::replace(self.layout, LayoutEngine::with_capacity(0));
+            if taffy.slot_len() == 0 && !self.tree.is_empty() {
+                self.rehydrate_layout_from_tree(&mut taffy);
+            }
+            return taffy;
         }
         let cap = self.tree.slot_cap().max(32);
         match self.spare_layout.take() {
@@ -319,6 +326,28 @@ impl Measurement<'_> {
             }
             None => LayoutEngine::with_capacity(cap),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rehydrate_layout_from_tree(&mut self, taffy: &mut LayoutEngine) {
+        debug_assert_eq!(self.tree.parked_count(), 0);
+        let slot_cap = self.tree.slot_cap();
+        let tree = &*self.tree;
+        taffy.rehydrate_slots(slot_cap, |s| {
+            if !tree.is_alive(s) {
+                rune_layout::RehydrateSlot::Free
+            } else {
+                let n = tree.node(s);
+                debug_assert_eq!(n.taffy, SlotId(s as u32));
+                if n.geom_flags.is_exiting() {
+                    rune_layout::RehydrateSlot::Exiting(n.id.0)
+                } else {
+                    rune_layout::RehydrateSlot::Mounted(n.id.0)
+                }
+            }
+        });
+        self.rehydrated_layout = true;
     }
 
     /// Removes unvisited slots staged by `taffy.stage_unvisited_retire()` (detaching any exiting
@@ -478,6 +507,34 @@ pub(crate) fn restore_departing_glides(
     }
 }
 
+/// Clears `ComputeSize` caches retained by `LayoutStore::abort_full_commit` on deferred-offscreen
+/// nodes woken during a discarded full commit (and their cached ancestors, so the row root stays
+/// uncached and no `AlreadyEmpty` barrier is left behind).
+#[cold]
+#[inline(never)]
+fn clear_restored_deferred_caches(
+    tree: &types::TreeState,
+    slots: &[types::NodeSlot],
+    layout: &mut LayoutEngine,
+) {
+    for &s in slots {
+        let Some(n) = tree.get_node(s) else { continue };
+        if !n.deferred_offscreen() {
+            continue;
+        }
+        let mut cur = Some(s);
+        while let Some(cs) = cur {
+            let Some(cn) = tree.get_node(cs) else { break };
+            if layout.has_cached_layout(cn.taffy) {
+                layout.clear_slot_cache(cn.taffy);
+            } else if cs != s {
+                break;
+            }
+            cur = cn.parent();
+        }
+    }
+}
+
 impl CommitState {
     /// Rolls back tentative in-place commit mutations on `tree` (or returns a non-committing
     /// probe's scratch tree) and recycles `measured`'s buffers before a commit pass re-measures.
@@ -501,7 +558,18 @@ impl CommitState {
                     measured.layout.restore_and_clear_prev_boxes();
                 }
             }
+            let mut restored_deferred = Vec::new();
+            if matches!(measured.commit_phase, LayoutCommitPhase::Full) && measured.undo.saved_valid {
+                for &(s, ref prev) in &measured.undo.updated_nodes {
+                    if prev.deferred_offscreen() {
+                        restored_deferred.push(s);
+                    }
+                }
+            }
             tree.rollback_undo(&mut measured.undo);
+            if !restored_deferred.is_empty() {
+                clear_restored_deferred_caches(tree, &restored_deferred, &mut measured.layout);
+            }
             crate::runtime::commit::flatten::plain_reuse::restore_deferred_text_undo(
                 tree,
                 &mut self.memo_reuse.defer_patch_undo,
@@ -548,7 +616,11 @@ impl CommitState {
             self.retained.note_fallback(retained_reason);
         }
         if measured.owns_layout {
-            self.layout = measured.layout;
+            self.layout = if measured.rehydrated_layout {
+                LayoutEngine::with_capacity(0)
+            } else {
+                measured.layout
+            };
         } else {
             measured.layout.clear();
             self.spare_layout = Some(measured.layout);

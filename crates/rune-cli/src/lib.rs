@@ -3,6 +3,9 @@
 //! Workspace lints enforce `deny(unsafe_code)` across the crate; only the leaf process-group
 //! signal helpers in `dev::proc` and the Linux `dlopen` probe in `doctor` opt in locally.
 
+pub mod a11y_check;
+#[cfg(test)]
+mod a11y_check_tests;
 pub mod android;
 pub mod args;
 pub mod bundle;
@@ -16,6 +19,9 @@ pub mod dx;
 pub mod external;
 #[cfg(test)]
 mod external_tests;
+pub(crate) mod fs_safe;
+#[cfg(test)]
+mod fs_safe_tests;
 pub mod git_rev;
 pub mod glob;
 pub mod guard;

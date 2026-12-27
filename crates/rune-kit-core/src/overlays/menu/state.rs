@@ -353,12 +353,18 @@ pub(super) fn open_menu_surface_keys(menu_key: &str, entries: &[MenuEntry]) -> R
 
 fn collect_surface_keys(menu_key: &str, entries: &[MenuEntry], out: &mut Vec<String>) {
     out.push([menu_key, "-menu"].concat());
-    for (i, entry) in entries.iter().enumerate() {
+    let mut stack = vec![(menu_key.to_owned(), entries.iter().enumerate())];
+    while let Some((cur_key, iter)) = stack.last_mut() {
+        let Some((i, entry)) = iter.next() else {
+            stack.pop();
+            continue;
+        };
         if let MenuEntry::Item(item) = entry
             && let Some((sub, true)) = &item.sub
         {
-            let sub_key = [item.resolved_key(menu_key, i).as_str(), "-sub"].concat();
-            collect_surface_keys(&sub_key, sub, out);
+            let sub_key = [item.resolved_key(cur_key, i).as_str(), "-sub"].concat();
+            out.push([sub_key.as_str(), "-menu"].concat());
+            stack.push((sub_key, sub.iter().enumerate()));
         }
     }
 }
@@ -429,43 +435,47 @@ fn hydrate_entries(
     lens: &Lens<MenuState>,
     prefix: &mut Vec<String>,
 ) {
-    for (i, entry) in entries.iter_mut().enumerate() {
+    let mut stack = vec![(menu_key.to_owned(), entries.iter_mut().enumerate(), false)];
+    while let Some((cur_key, iter, pushed_prefix)) = stack.last_mut() {
+        let Some((i, entry)) = iter.next() else {
+            let pop_prefix = *pushed_prefix;
+            stack.pop();
+            if pop_prefix {
+                prefix.pop();
+            }
+            continue;
+        };
         let MenuEntry::Item(item) = entry else {
             continue;
         };
-        let row_key = item.resolved_key(menu_key, i);
+        let row_key = item.resolved_key(cur_key, i);
         let depth = prefix.len();
-        if item.auto_sub
-            && let Some((sub_entries, open)) = &mut item.sub
-        {
-            let is_open = open_path.len() > depth
-                && open_path[..depth] == prefix[..]
-                && open_path[depth] == row_key;
-            *open = is_open;
-            let user_toggle = item.sub_toggle.take();
-            let lens_cb = lens.clone();
-            let mut full_path = Vec::with_capacity(depth + 1);
-            full_path.extend(prefix.iter().cloned());
-            full_path.push(row_key.clone());
-            item.sub_toggle = Some(BoolHandler::from_erased(move |mut s, next_open, tx| {
-                let changed = lens_cb(s.reborrow()).set_submenu_open(&full_path, next_open);
-                if let Some(user) = &user_toggle {
-                    if changed {
-                        tx.chain_step(|tx| user.call(s, next_open, tx));
-                    } else {
-                        user.call(s, next_open, tx);
+        let auto_sub = item.auto_sub;
+        if let Some((sub_entries, open)) = &mut item.sub {
+            if auto_sub {
+                let is_open = open_path.len() > depth
+                    && open_path[..depth] == prefix[..]
+                    && open_path[depth] == row_key;
+                *open = is_open;
+                let user_toggle = item.sub_toggle.take();
+                let lens_cb = lens.clone();
+                let mut full_path = Vec::with_capacity(depth + 1);
+                full_path.extend(prefix.iter().cloned());
+                full_path.push(row_key.clone());
+                item.sub_toggle = Some(BoolHandler::from_erased(move |mut s, next_open, tx| {
+                    let changed = lens_cb(s.reborrow()).set_submenu_open(&full_path, next_open);
+                    if let Some(user) = &user_toggle {
+                        if changed {
+                            tx.chain_step(|tx| user.call(s, next_open, tx));
+                        } else {
+                            user.call(s, next_open, tx);
+                        }
                     }
-                }
-            }));
+                }));
+            }
             let sub_menu_key = [row_key.as_str(), "-sub"].concat();
             prefix.push(row_key);
-            hydrate_entries(&sub_menu_key, sub_entries, open_path, lens, prefix);
-            prefix.pop();
-        } else if let Some((sub_entries, _)) = &mut item.sub {
-            let sub_menu_key = [row_key.as_str(), "-sub"].concat();
-            prefix.push(row_key);
-            hydrate_entries(&sub_menu_key, sub_entries, open_path, lens, prefix);
-            prefix.pop();
+            stack.push((sub_menu_key, sub_entries.iter_mut().enumerate(), true));
         }
     }
 }

@@ -5,6 +5,14 @@ use super::*;
 
 // Slot indices on shared headless/desktop variants are only read by the native event loop;
 // wasm32's virtual_desktop matches by variant.
+/// Requested full-screen transition for [`WakeEvent::FullScreen`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(any(target_arch = "wasm32", target_os = "ios", target_os = "android"), allow(dead_code))]
+#[doc(hidden)] pub enum FullScreenTarget {
+    Exit,
+    Enter(Option<Box<crate::DisplayTarget>>),
+}
+
 #[cfg_attr(any(target_arch = "wasm32", target_os = "ios", target_os = "android"), allow(dead_code))]
 #[doc(hidden)] pub enum WakeEvent {
     #[cfg(not(target_arch = "wasm32"))]
@@ -45,7 +53,13 @@ use super::*;
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     AppColorScheme,
+    /// Windows/Linux: process-wide app icon changed (`set_app_icon` / `set_app_icon_choice` /
+    /// `set_app_icon_resource`); every open window applies the newest choice.
+    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    AppIconChanged,
     Place(usize, Box<crate::windows::PlaceRequest>),
+    /// Enters or exits borderless full screen, optionally targeting a specific display.
+    FullScreen(usize, FullScreenTarget),
     Frame(usize, crate::window::frame::FrameRequest),
     Opacity(usize, crate::window::opacity::OpacityRequest),
     BindOpacity(usize, Box<crate::live::Bound>),
@@ -353,6 +367,9 @@ use super::*;
     /// Syncs this host's native window theme with the current process-wide `app_color_scheme()`.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn apply_app_color_scheme(&mut self) {}
+    /// Windows/Linux: applies the current process-wide app icon to this host's open window.
+    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    fn apply_app_icon(&mut self) {}
     /// Windows: reconciles `El::system_material` native vs fallback state after a system effects
     /// policy notification.
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]

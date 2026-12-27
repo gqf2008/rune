@@ -67,7 +67,7 @@ macro_rules! measurement {
             defaults: $core.commit.defaults.clone(),
             titlebar: $core.titlebar_set(),
             commits: $core.commit.commits,
-            clock: $core.clock, live_clock: &$core.frame.live_clock, splice_undo: None, windowed_pass: false, parked_scroll_seed: None, no_above_or_span_y: false,
+            clock: $core.clock, live_clock: &$core.frame.live_clock, splice_undo: None, windowed_pass: false, parked_scroll_seed: None, no_above_or_span_y: false, rehydrated_layout: false,
             $($rest)*
         }
     };
@@ -132,6 +132,8 @@ macro_rules! measurement {
     #[doc(hidden)] pub commit_gen: u64,
     /// The [`crate::text::TextSystem::text_epoch`] that laid out the committed tree.
     #[doc(hidden)] pub text_epoch: u64,
+    /// The `text_epoch` for which `follow_font_families` last requested a frame.
+    #[doc(hidden)] pub asked_text_epoch: u64,
     /// The memo pass the current commit's first view build was. Memos none of its builds used
     /// go once it applies.
     memo_since: u64,
@@ -180,6 +182,9 @@ macro_rules! measurement {
     drawn_fired: Fired<([f32; 4], [f32; 4], u32)>,
     /// Whether each element with `El::on_visible` was last on screen.
     visible_fired: Fired<visible::VisibleState>,
+    /// Latest `(path, on_visible)` for each element last reported on screen, so removing it (or
+    /// starting its exit) still delivers `false`.
+    pub(crate) visible_on: HashMap<NodeId, (types::NodePath, crate::el::WindowFocusFn)>,
     /// Owners of custom focus rings for [`RuntimeCore::forced_default_ring`], rebuilt per commit.
     #[doc(hidden)] pub ring_owners: std::cell::RefCell<RingOwners>,
     /// Live (non-exiting, non-unmounted) elements whose `El::on_mount` has already fired.
@@ -230,6 +235,7 @@ impl CommitState {
             view_commits: 0,
             commit_gen: 0,
             text_epoch: 0,
+            asked_text_epoch: 0,
             dirty: true,
             relayout: false,
             viewport_stepped: false,
@@ -258,6 +264,7 @@ impl CommitState {
             screen_fired: Fired::default(),
             drawn_fired: Fired::default(),
             visible_fired: Fired::default(),
+            visible_on: HashMap::default(),
             ring_owners: std::cell::RefCell::default(),
             mounted_seen: HashSet::default(),
             mounted_seen_spare: HashSet::default(),
@@ -464,6 +471,7 @@ impl CommitState {
         self.screen_fired.rest();
         self.drawn_fired.rest();
         self.visible_fired.rest();
+        shrink_map(&mut self.visible_on, 16);
         *self.ring_owners.get_mut() = RingOwners::default();
         shrink_set(&mut self.mounted_seen, 64);
         shrink_set(&mut self.mounted_seen_spare, 64);

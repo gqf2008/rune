@@ -456,10 +456,17 @@ fn reply_no_clipboard(request: Request) {
         Request::ReadFormat { id, reply, wake, .. } => {
             if reply.send(Reply::FormatData { id, data: None }).is_ok() { wake(); }
         }
+        Request::ReadFormatWith { id, reply, wake, .. } => {
+            if reply.send(Reply::FormatResult { id, result: Err(super::ClipboardReadError::Unavailable) }).is_ok() { wake(); }
+        }
         Request::ReadFormatDirect { reply, .. } => { reply.send(None).ok(); }
         #[cfg(any(target_os = "linux", test))]
         Request::ReadPrimaryFormat { id, reply, wake, .. } => {
             if reply.send(Reply::FormatData { id, data: None }).is_ok() { wake(); }
+        }
+        #[cfg(any(target_os = "linux", test))]
+        Request::ReadPrimaryFormatWith { id, reply, wake, .. } => {
+            if reply.send(Reply::FormatResult { id, result: Err(super::ClipboardReadError::Unavailable) }).is_ok() { wake(); }
         }
         #[cfg(any(target_os = "linux", test))]
         Request::ReadPrimaryFormatDirect { reply, .. } => { reply.send(None).ok(); }
@@ -469,9 +476,17 @@ fn reply_no_clipboard(request: Request) {
         }
         #[cfg(any(target_os = "linux", test))]
         Request::ReadPrimaryDirect { reply } => { reply.send(None).ok(); }
+        #[cfg(any(target_os = "macos", test))]
+        Request::ReadFind { id, reply, wake } => {
+            if reply.send(Reply::PrimaryText { id, text: None }).is_ok() { wake(); }
+        }
+        #[cfg(any(target_os = "macos", test))]
+        Request::ReadFindDirect { reply } => { reply.send(None).ok(); }
+        #[cfg(any(target_os = "macos", test))]
+        Request::WriteFind { .. } => {}
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
         Request::SupersedeWrite => {}
-        Request::Clear(_) | Request::Shutdown | Request::Wake => {}
+        Request::Clear(_) | Request::ClearOffer | Request::Shutdown | Request::Wake => {}
     }
 }
 
@@ -599,7 +614,9 @@ fn run_worker<B: Backend>(
             idle_since = Some(rune_core::time::now());
             continue;
         }
-        if matches!(request, Request::Clear(_)) && core.hold.is_free() {
+        if (matches!(request, Request::Clear(_)) && core.hold.is_free())
+            || (matches!(request, Request::ClearOffer) && !core.last_offer_owned)
+        {
             core.mutation_gen = core.mutation_gen.wrapping_add(1);
             if !clipboard.as_ref().is_some_and(Backend::holds_selection) {
                 idle_since = Some(rune_core::time::now());
@@ -624,7 +641,14 @@ fn run_worker<B: Backend>(
             idle_since = Some(rune_core::time::now());
             continue;
         };
+        let is_write = matches!(request, Request::Write(..) | Request::WriteDirect { .. });
+        let is_clear = matches!(request, Request::Clear(..) | Request::ClearOffer);
         core.handle(cb, request);
+        if is_write {
+            super::watch::note_own_revision(cb.revision());
+        } else if is_clear {
+            super::watch::note_own_revision(None);
+        }
         if !core.is_idle() || cb.holds_selection() {
             idle_since = None;
         } else {

@@ -107,8 +107,8 @@ mod dir {
 pub mod segmenter {
     pub use rune_text_types::segmenter::{
         GraphemeIndices, Graphemes, WORD_WINDOW_HALF, WordBoundIndices, ceil_grapheme_boundary,
-        floor_grapheme_boundary, grapheme_indices, graphemes, is_word_segment,
-        next_grapheme_boundary, non_complex_word_starts, prev_grapheme_boundary,
+        first_segment_is_word, floor_grapheme_boundary, grapheme_indices, graphemes,
+        is_word_segment, next_grapheme_boundary, non_complex_word_starts, prev_grapheme_boundary,
         split_word_bound_indices, word_ends, word_starts_for_lengths, word_window, words,
     };
 
@@ -163,7 +163,8 @@ pub use dynicon::{
 };
 pub use engine::{
     Alignment, AlignmentOptions, BaseDirection, BoundingBox, BreakReason, BrokenParagraph,
-    InlineBoxKind, LineHeight, ShapedParagraph, VerticalAlign,
+    InlineBoxKind, LineHeight, ShapedParagraph, VerticalAlign, set_unicode_line_breaks,
+    unicode_line_breaks,
 };
 pub use flow::{Piece, Pieces, RangeBoundsCache, RangeEdgeBounds, TextFlow};
 pub use fontdb::blob::FontBlob;
@@ -181,7 +182,7 @@ pub use fonts::system_fonts::{
     set_system_fonts, system_fonts_enabled,
 };
 pub use fonts::{
-    FamilyFeatureMap, ScriptFallbackMap, ScriptTag, ThreadLanguageGuard, build_family_feature_map,
+    FamilyFeatureMap, ScriptFallbackMap, ScriptTag, TextEmojiFallback, ThreadLanguageGuard, build_family_feature_map,
     build_script_map, choose_all_family_features, choose_emoji_family, choose_families,
     choose_family_feature_list, choose_family_features, choose_script_fallback,
     choose_script_fallbacks, clear_family_features, clear_script_fonts, compare_names,
@@ -193,7 +194,7 @@ pub use hash::{
     HangingIndent, LineLayout, Source as CaseSource, TextCase, byte_ordered, directed, elide_key,
     last_line_fill, layout_height, layout_height_with_mode, mix_element_features,
     mix_family_features, mix_inline_boxes, mix_language, mix_line_height_mode, mix_line_layouts,
-    mix_line_widgets, mix_mono_tab_columns, mix_no_wrap_ranges, mix_span_boxes, mix_span_styles,
+    mix_line_widgets, mix_mono_tab_columns, mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, mix_word_break,
     pretty_wrap, set_pretty_wrap, shape_key, shape_key_certified, spec_height,
     spec_height_with_mode, stream_height_lag, text_hash, text_hash_certified, text_width,
     trim_line_layouts,
@@ -206,15 +207,15 @@ pub use icon::{
 };
 pub use layout::{
     CachedElision, ColumnLayout, ColumnPolicy, ColumnSlice, DEFAULT_MONO_TAB_COLUMNS, Keep,
-    LayoutId, RichLayoutOptions, Run, RunLayout, TabularGlyphs, TextColumns, TextInput,
+    LayoutId, RichLayoutOptions, Run, RunLayout, TabularGlyphs, TextColumns, TextInput, WordBreak,
 };
 pub use locales::{GenericFamily, Language, Script, Synthesis};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use measure::line_starts;
 pub use measure::{
-    FamiliesGuard, FontsGuard, MeasuredLineMetrics, MiddleFit, MiddleTruncate,
+    FamiliesGuard, FontsGuard, MeasuredLayout, MeasuredLineMetrics, MiddleFit, MiddleTruncate,
     MiddleTruncateOptions, TextInk, active_measurer, advance, ascii_metrics, content_widths,
-    content_widths_styled, content_widths_with, fit_middle, fit_middle_with, font_epoch, ink, lend, measure, measure_byte_x_with,
+    content_widths_styled, content_widths_with, fit_middle, fit_middle_with, font_epoch, ink, layout, layout_styled, layout_with, lend, measure, measure_byte_x_with,
     measure_byte_x_with_measurer, measure_inline, measure_inline_with, measure_line_heights_with,
     measure_line_metrics, measure_line_metrics_styled, measure_line_metrics_with, measure_lines,
     measure_lines_styled, measure_lines_with, measure_styled, measure_with, metrics_stamp,

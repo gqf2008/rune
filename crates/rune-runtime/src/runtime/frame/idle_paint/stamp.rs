@@ -49,6 +49,21 @@ impl IdlePaintStamp {
             ..other
         }
     }
+
+    #[cfg(all(
+        debug_assertions,
+        not(any(feature = "retained-paint", test, feature = "test-helpers")),
+    ))]
+    #[inline]
+    #[doc(hidden)] pub fn matches_ignoring_caret_blink(self, other: Self) -> bool {
+        Self {
+            caret_blink_stamp: 0,
+            ..self
+        } == Self {
+            caret_blink_stamp: 0,
+            ..other
+        }
+    }
 }
 
 impl RuntimeCore {
@@ -267,7 +282,9 @@ impl RuntimeCore {
             bh.write_u8(2);
             target.hash(&mut bh);
             bh.write_u64(started.to_bits());
-            (self.clock >= started + crate::runtime::selection::blink::IDLE_TIMEOUT_SECS).hash(&mut bh);
+            let timeout = crate::runtime::selection::blink::idle_timeout_secs();
+            bh.write_u64(timeout.to_bits());
+            (self.clock >= started + timeout).hash(&mut bh);
         } else {
             bh.write_u8(1);
             bh.write_u64(self.edit.caret_blink.paint_stamp());

@@ -10,12 +10,13 @@ mod direct;
 ))]
 mod linux;
 
-#[doc(hidden)]
-pub use direct::try_write_wayland_focused;
 pub use direct::{
-    clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
-    clipboard_read_primary_format, clipboard_write_formats,
+    clipboard_available_formats, clipboard_read_find, clipboard_read_format,
+    clipboard_read_primary, clipboard_read_primary_format, clipboard_write_find,
+    clipboard_write_formats,
 };
+#[doc(hidden)]
+pub use direct::{clear_wayland_focused_offer, try_write_wayland_focused};
 
 /// Host hooks for the Linux primary-selection worker (owned by `rune`).
 #[cfg(target_os = "linux")]
@@ -296,6 +297,19 @@ impl Backend for MacBoard {
         general_pasteboard().and_then(|pb| macos::read_format(&pb, mime))
     }
 
+    fn find_text(&mut self) -> Option<String> {
+        find_pasteboard()
+            .and_then(|pb| macos::read_text(&pb))
+            .map(|z| z.as_str().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn write_find_text(&mut self, text: &str) {
+        if let Some(pb) = find_pasteboard() {
+            macos::write_text(&pb, text, false).ok();
+        }
+    }
+
     fn revision(&self) -> Option<u64> {
         revision()
     }
@@ -494,6 +508,18 @@ pub(super) fn general_pasteboard() -> Option<rune_objc::Retained<rune_objc::app_
     let raw: *mut NSPasteboard = unsafe { msg_send![class!(NSPasteboard), generalPasteboard] };
     // SAFETY: `raw` is null or a valid `NSPasteboard` instance; retain for owned return.
     unsafe { Retained::retain_raw(raw) }
+}
+
+/// The shared macOS Find pasteboard (`NSPasteboardNameFind`), or `None` without a window server
+/// session.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(super) fn find_pasteboard() -> Option<rune_objc::Retained<rune_objc::app_kit::NSPasteboard>> {
+    use rune_objc::NSString;
+    use rune_objc::app_kit::{NSPasteboard, NSPasteboardNameFind};
+    // SAFETY: `NSPasteboardNameFind` is an immutable AppKit `NSString *` static.
+    let name = unsafe { NSString::retain_ptr(NSPasteboardNameFind) }?;
+    NSPasteboard::with_name(&name)
 }
 
 #[allow(unsafe_code)]

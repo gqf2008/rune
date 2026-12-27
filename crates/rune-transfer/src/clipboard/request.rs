@@ -9,7 +9,9 @@ use rune_core::Waker;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{ClipboardOffer, CopyError};
-use super::{Backend, ClipboardContent, ClipboardWrite, CopyImageError, MemoryClipboard, Slot};
+#[cfg(any(not(target_arch = "wasm32"), test))]
+use super::ClipboardReadOptions;
+use super::{Backend, ClipboardContent, ClipboardReadError, ClipboardWrite, CopyImageError, MemoryClipboard, Slot};
 
 /// RAII counter token for one queued or executing mutating clipboard request.
 ///
@@ -121,6 +123,7 @@ pub enum Reply {
     CopyImage { id: u64, result: Result<(), CopyImageError> },
     Formats { id: u64, formats: Vec<String> },
     FormatData { id: u64, data: Option<Vec<u8>> },
+    FormatResult { id: u64, result: Result<Vec<u8>, ClipboardReadError> },
 }
 #[derive(Clone)]
 #[doc(hidden)]
@@ -151,6 +154,8 @@ pub enum Request {
     WriteDirect { offer: ClipboardOffer, reply: mpsc::Sender<Result<(), CopyError>> },
     /// Clear this secret, or whichever secret is held, if the clipboard still holds it.
     Clear(Option<Arc<Slot>>),
+    /// Withdraw the last non-secret [`ClipboardOffer`] written by this process if still owned.
+    ClearOffer,
     #[cfg(not(target_arch = "wasm32"))]
     Read { purpose: Purpose, reply: mpsc::Sender<Reply>, wake: Waker },
     /// Paste content already read synchronously on the UIKit main thread (iOS 16+ silent paste),
@@ -172,6 +177,8 @@ pub enum Request {
     #[cfg(not(target_arch = "wasm32"))]
     ReadFormat { id: u64, mime: String, reply: mpsc::Sender<Reply>, wake: Waker },
     #[cfg(not(target_arch = "wasm32"))]
+    ReadFormatWith { id: u64, mime: String, options: ClipboardReadOptions, reply: mpsc::Sender<Reply>, wake: Waker },
+    #[cfg(not(target_arch = "wasm32"))]
     ReadFormatDirect { mime: String, reply: mpsc::Sender<Option<Vec<u8>>> },
     #[cfg(any(target_os = "linux", test))]
     ReadPrimary { id: u64, reply: mpsc::Sender<Reply>, wake: Waker },
@@ -180,14 +187,22 @@ pub enum Request {
     #[cfg(any(target_os = "linux", test))]
     ReadPrimaryFormat { id: u64, mime: String, reply: mpsc::Sender<Reply>, wake: Waker },
     #[cfg(any(target_os = "linux", test))]
+    ReadPrimaryFormatWith { id: u64, mime: String, options: ClipboardReadOptions, reply: mpsc::Sender<Reply>, wake: Waker },
+    #[cfg(any(target_os = "linux", test))]
     ReadPrimaryFormatDirect { mime: String, reply: mpsc::Sender<Option<Vec<u8>>> },
+    #[cfg(any(target_os = "macos", test))]
+    ReadFind { id: u64, reply: mpsc::Sender<Reply>, wake: Waker },
+    #[cfg(any(target_os = "macos", test))]
+    ReadFindDirect { reply: mpsc::Sender<Option<String>> },
+    #[cfg(any(target_os = "macos", test))]
+    WriteFind { text: String },
 }
 impl Request {
     /// Whether this request mutates OS clipboard contents (`Write`, `WriteDirect`, or `Clear`)
     /// and therefore participates in `in_flight_writes` / `write_gen` FIFO ordering.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_mutating(&self) -> bool {
-        matches!(self, Request::Write(..) | Request::WriteDirect { .. } | Request::Clear(_))
+        matches!(self, Request::Write(..) | Request::WriteDirect { .. } | Request::Clear(_) | Request::ClearOffer)
     }
 }
 

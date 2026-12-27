@@ -154,7 +154,12 @@ mod imp {
         _device_id: Option<&str>,
         sample_rate: u32,
         channels: u16,
+        loopback: bool,
     ) -> Result<PlatformHandle, AudioInputError> {
+        // System-playback loopback is not implemented for OHOS capture streams.
+        if loopback {
+            return Err(AudioInputError::Unsupported);
+        }
         // SAFETY: standard OHAudio C builder lifecycle; all pointers checked before use and
         // released on every failure path.
         unsafe {
