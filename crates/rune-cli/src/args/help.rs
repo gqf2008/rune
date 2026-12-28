@@ -58,6 +58,10 @@ const BUILTIN_SUMMARIES: &[(&str, &str)] = &[
         "split",
         "Split a WebAssembly module into main, shared, and content-hashed feature chunks",
     ),
+    (
+        "strip-panics",
+        "Strip panic-formatting code and embedded .rs source paths from a WebAssembly module",
+    ),
     ("help", "Show help for a command"),
     ("version", "Show version and pinned Rune revision"),
 ];
@@ -79,6 +83,7 @@ pub fn is_builtin_topic(topic: &str) -> bool {
             | "ohos"
             | "bundle"
             | "split"
+            | "strip-panics"
             | "help"
             | "version"
     )
@@ -247,6 +252,7 @@ Notes:
         Some("ohos") => crate::ohos::OHOS_HELP,
         Some("bundle") => crate::bundle::BUNDLE_HELP,
         Some("split") => crate::split::SPLIT_HELP,
+        Some("strip-panics") => crate::strip_panics::STRIP_PANICS_HELP,
         Some("pins") => "Keep a downstream app's Rune pin, [patch.crates-io] entries, and Cargo.lock in step.
 
 Usage:
@@ -312,6 +318,7 @@ Commands:
   ohos         Build, package, sign, install, and launch OpenHarmony apps
   bundle       Build signed, installable desktop app packages (macOS, Windows, Linux)
   split        Split a WebAssembly module into main, shared, and content-hashed feature chunks
+  strip-panics Strip panic-formatting code and embedded .rs source paths from a WebAssembly module
   help [cmd]   Show help for a command
 
 Flags:

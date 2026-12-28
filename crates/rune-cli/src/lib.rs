@@ -35,6 +35,7 @@ pub mod pins_sync;
 pub mod preview;
 pub mod replay;
 pub mod split;
+pub mod strip_panics;
 pub mod watch;
 
 use std::ffi::OsString;
@@ -187,6 +188,7 @@ fn run_command(
         args::Command::Ohos(opts) => ohos::run(&opts),
         args::Command::Bundle(opts) => bundle::run_with_extras(&opts, appimage, msix),
         args::Command::Split(opts) => split::run(&opts),
+        args::Command::StripPanics(opts) => strip_panics::run(&opts),
         args::Command::External(opts) => external::run(&opts),
     }
 }
