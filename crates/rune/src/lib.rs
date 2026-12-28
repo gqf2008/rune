@@ -284,13 +284,15 @@ pub use a11y::AccessibilityLink;
 #[cfg(feature = "full-runtime")]
 pub use app::{
     App, AppHandle, AppSpec, CaptureEncode, CapturedFrame, CapturedGpuFrame, Chrome, CloseResponse,
-    FnFrameSink, FocusExit, FrameSink, GpuFallback, GpuFallbackStage, GpuFrameRequest,
-    GpuFrameSink, IslandHandle, IslandMemory, IslandMemorySharing, MAX_SAVED_STATE_BYTES,
+    CrashFrame, CrashKind, CrashReport, FnFrameSink, FocusExit, FrameSink, GpuFallback,
+    GpuFallbackStage, GpuFrameRequest, GpuFrameSink, IslandHandle, IslandMemory,
+    IslandMemorySharing, MAX_CRASH_REPORTS, MAX_SAVED_STATE_BYTES,
     QuitKeyEvent, QuitKeyResponse, QuitResponse, RELAUNCH_DROPS, RemoteNotificationCompletion, RemoteNotificationFetchResult,
     RuntimeMemory, SavedState, SavedStateRuntime, ServiceInput, SharedIslandMemory,
     SurfaceConfigSummary, WebIsland, capture_color_info, extra_args, frame_sink_fn, is_headless,
     run, run_windows, run_windows_with, run_windows_with_args, run_windows_with_cpu_first,
-    run_with, set_app_id, try_run_windows_with, try_run_windows_with_args,
+    run_with, set_app_id, take_crash_reports, take_crash_reports_in, try_run_windows_with,
+    try_run_windows_with_args,
     try_run_windows_with_args_report, try_run_windows_with_cpu_first, try_run_windows_with_report,
     without_relaunch_drops,
 };
@@ -321,7 +323,10 @@ pub use desktop_pointer::{
     desktop_pointer_supported, observe_desktop_pointer,
 };
 #[cfg(feature = "full-runtime")]
-pub use drag_out::{DragImage, DragItem, DragOperation, DragOperations, DragOutcome, PromisedFile};
+pub use drag_out::{
+    DragDataError, DragImage, DragItem, DragOperation, DragOperations, DragOutcome, LazyDragData,
+    PromisedFile,
+};
 #[cfg(feature = "full-runtime")]
 pub use edit::{
     Block, BudgetScope, Caret, Clause, CodeBlockStyle, DisplayMap, DisplaySpan, HtmlImage,
