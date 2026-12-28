@@ -109,6 +109,8 @@ impl NodeCold {
     #[doc(hidden)] pub mount_whole: bool,
     /// `El::modal_exempt`: keep this subtree live outside active modal isolation.
     #[doc(hidden)] pub modal_exempt: bool,
+    /// `El::contents`: drop this element's own layout box (CSS `display: contents`).
+    #[doc(hidden)] pub contents: bool,
     /// `El::matched` id, with the element's own (not inherited) layout spring.
     #[doc(hidden)] pub matched: Option<(Rc<str>, Option<Spring>)>,
     #[doc(hidden)] pub matched_motion: Option<Box<rune_motion::Anim>>,
@@ -387,6 +389,7 @@ impl crate::cold::Empty for NodeRare {
         opacity_in_unprompted: false,
         mount_whole: false,
         modal_exempt: false,
+        contents: false,
         matched: None,
         matched_motion: None,
         above: None,
@@ -552,6 +555,7 @@ impl NodeRare {
                 .saturating_add(vec_cap_bytes(&inp.decoration_double_underlines))
                 .saturating_add(vec_cap_bytes(&inp.decoration_overlines))
                 .saturating_add(vec_cap_bytes(&inp.decoration_lines))
+                .saturating_add(vec_cap_bytes(&inp.decoration_span_boxes))
                 .saturating_add(vec_cap_bytes(&inp.highlights))
                 .saturating_add(vec_cap_bytes(&inp.line_fills))
                 .saturating_add(vec_cap_bytes(&inp.line_widgets))

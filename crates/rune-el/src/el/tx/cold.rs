@@ -19,7 +19,6 @@ mod custom;
 pub struct SharedWindowRequest(Rc<Cell<Option<Box<dyn std::any::Any>>>>);
 
 impl SharedWindowRequest {
-    #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)] pub fn from_any(payload: Box<dyn std::any::Any>) -> Self {
         Self(Rc::new(Cell::new(Some(payload))))
     }
@@ -259,6 +258,8 @@ tx_cold_fields! {
             drop_read_ops: Vec<crate::el::drop::PendingDropReadOp>,
             /// Secondary windows sharing this runtime's `S` queued by [`Tx::open_shared_window`].
             shared_windows: Vec<SharedWindowRequest>,
+            /// Scoped `Tx` callbacks targeting another window key queued by [`Tx::in_window`].
+            in_window: Vec<super::WindowTxRequest>,
             /// [`Tx::recheck_held_drag`]: element selectors whose active held drag should hear a
             /// post-layout recheck tick on the next frame.
             recheck_held_drag: Vec<String>,

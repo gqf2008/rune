@@ -27,6 +27,9 @@ use presentation::FitHold;
     /// Bitmask of non-`None` `WindowBackdrop` variants currently supported by the active host
     /// surface and OS/compositor, reported by [`Cx::window_backdrop_supported`].
     #[doc(hidden)] pub window_backdrop_supported: u8,
+    /// Whether the active host surface and display backend currently support
+    /// `El::native_view_under`, reported by [`Cx::native_view_under_supported`].
+    #[doc(hidden)] pub native_view_under_supported: bool,
     /// Active renderer backing this window or overlay, reported by [`Cx::renderer_kind`].
     #[doc(hidden)] pub renderer_kind: crate::RendererKind,
     /// Settled rendering tier backing this window, or `None` while probing / pending CPU-first
@@ -374,6 +377,7 @@ use presentation::FitHold;
     /// Shared secondary windows queued via [`Tx::open_shared_window`] waiting for the host to
     /// promote state and launch them.
     #[doc(hidden)] pub pending_shared_windows: Vec<crate::el::SharedWindowRequest>,
+    #[doc(hidden)] pub pending_window_txs: Vec<crate::el::WindowTxRequest>,
     /// Latest cross-window activation request queued via [`Tx::focus_window`] with its monotonic
     /// call order so requests across windows resolve last-call-wins.
     #[doc(hidden)] pub pending_focus_window: Option<(std::num::NonZeroU64, String)>,
@@ -400,6 +404,7 @@ impl HostState {
             app_menu_title: None,
             window_backdrop: crate::WindowBackdrop::None,
             window_backdrop_supported: 0,
+            native_view_under_supported: false,
             renderer_kind: crate::RendererKind::Gpu,
             render_tier: None,
             gpu_adapter_info: None,
@@ -561,6 +566,7 @@ impl HostState {
             visual_viewport_y: None,
             viewport_state: cx::viewport::HostViewportState::default(),
             pending_shared_windows: Vec::new(),
+            pending_window_txs: Vec::new(),
             pending_focus_window: None,
             app_hide: Default::default(),
             foreground_lease: crate::platform::foreground::HeadlessForegroundLease::unarmed(),
