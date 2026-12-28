@@ -233,6 +233,9 @@ impl MacPlatform {
             store.as_ref(),
         );
 
+        if let Some(ref engine) = engine {
+            engine.set_resume_dir(updates_dir.clone());
+        }
         let install_on_quit = config.install_on_quit;
         Some(Self {
             config,
@@ -490,6 +493,7 @@ impl MacPlatform {
             .current_dir("/")
             .env_remove("RUNE_RELAUNCH_AFTER")
             .env_remove("RUNE_INSTANCE_HANDED")
+            .env_remove("RUNE_OPEN_INACTIVE")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -500,6 +504,9 @@ impl MacPlatform {
         cmd.spawn()
             .map(drop)
             .map_err(|e| format!("could not start the update helper: {e}"))?;
+        if apply_args.relaunch && !apply_args.no_activate {
+            ls_fallback::yield_activation_to_bundle(&self.bundle.id);
+        }
         if let Ok(mut slot) = self.staged.lock() {
             *slot = None;
         }
