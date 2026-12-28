@@ -158,6 +158,7 @@ impl<'a> PaddedCodeParams<'a> {
             && self.pad_letter_spacing.is_none_or(f32::is_finite)
             && self.code_weight.is_none_or(f32::is_finite)
             && self.code_size.is_none_or(|s| s.is_finite() && s > 0.0)
+            && self.options.has_default_font_extras()
     }
 
     #[inline]
@@ -417,6 +418,7 @@ impl TextSystem {
             && self.font_state.language.is_none()
             && options.align == Alignment::Start
             && options.line_height_mode == LineHeightMode::Relative
+            && options.text_box_trim == crate::TextBoxTrim::None
             && matches!(
                 options.text_dir(),
                 TextDir::Auto | TextDir::Fixed(Flow::Ltr) | TextDir::ByteOrder

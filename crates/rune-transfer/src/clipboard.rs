@@ -11,33 +11,21 @@
 //!
 //! On Android and on Wayland compositors without data-control (such as GNOME), the host (`rune`)
 //! registers narrow JNI / `wl_data_device` callbacks so seat and bridge ownership remain host-side.
-#[cfg(any(
-    test,
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android"
-))]
-use rune_core::zeroize::Zeroizing;
-use rune_core::{machine::Seq, time::Instant};
 use std::hash::{BuildHasher, RandomState};
-#[cfg(any(
-    test,
-    all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    )
-))]
+#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
 use std::sync::atomic::AtomicBool;
-#[cfg(any(test, not(target_arch = "wasm32")))]
-use std::sync::atomic::AtomicU64;
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use std::sync::atomic::Ordering;
 #[cfg(any(test, not(target_arch = "wasm32")))]
-use std::sync::mpsc;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 #[cfg(any(test, not(target_arch = "wasm32")))]
+use std::sync::mpsc;
+#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::time::Duration;
+use rune_core::{machine::Seq, time::Instant};
+#[cfg(any(test, target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))]
+use rune_core::zeroize::Zeroizing;
 
 mod backend;
 mod process;
@@ -55,21 +43,13 @@ pub(crate) mod html;
 mod ios;
 #[cfg(test)]
 mod ios_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
 mod memory;
 #[doc(hidden)]
 pub mod mime;
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub mod native;
-mod offer;
 #[cfg(any(target_env = "ohos", test))]
 #[doc(hidden)]
 pub mod ohos;
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub mod retire;
+mod offer;
 mod secret;
 #[cfg(test)]
 mod secret_tests;
@@ -77,81 +57,77 @@ mod secret_tests;
 pub mod uri_list;
 #[doc(hidden)]
 pub mod watch;
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-#[doc(hidden)]
-pub mod wayland;
-#[doc(hidden)]
-pub mod web_file;
+mod write;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod windows;
 #[cfg(test)]
 mod windows_tests;
+#[cfg(any(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"), test))]
+mod x11;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod native;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod retire;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker;
-mod write;
-#[cfg(any(
-    all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android")),
-        feature = "x11"
-    ),
-    test
-))]
-mod x11;
-use backend::Backend;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[doc(hidden)]
+pub mod wayland;
+#[doc(hidden)]
+pub mod web_file;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use macos::{file_path as macos_file_path, tiff_to_png};
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use windows::decode_utf16_nul;
 pub use content::{ClipboardContent, ClipboardImage, CopyError, CopyImageError, MAX_IMAGE_BYTES};
 #[allow(unused_imports)]
 #[doc(hidden)]
 pub use content::{ReadForms, valid_image_size};
 pub use html::sanitize_html;
-#[cfg(target_os = "macos")]
-#[doc(hidden)]
-pub use macos::{file_path as macos_file_path, tiff_to_png};
+pub use memory::{MemoryClipboard, memory};
 #[cfg(test)]
 use memory::Board;
-pub use memory::{MemoryClipboard, memory};
-pub use offer::{ClipboardOffer, MAX_FORMAT_BYTES, is_valid_mime};
+pub use offer::{ClipboardOffer, ClipboardOfferToken, MAX_FORMAT_BYTES, is_valid_mime};
 pub use read_options::{ClipboardReadCancel, ClipboardReadError, ClipboardReadOptions};
+#[doc(hidden)]
+pub use offer::{ClearOfferRequest, is_plain_text_mime};
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[doc(hidden)]
+pub use offer::{MIME_PASSWORD_HINT, match_mime, normalize_offered_types};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{
+    clipboard_available_formats, clipboard_clear_offer_if, clipboard_read_find,
+    clipboard_read_format, clipboard_read_primary, clipboard_read_primary_format,
+    clipboard_write_find, clipboard_write_formats, clipboard_write_formats_with_token, keep_alive,
+    set_keep_alive,
+};
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use native::{IosSyncPaste, try_read_ios_paste_sync};
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::{
-    clipboard_available_formats, clipboard_read_find, clipboard_read_format,
-    clipboard_read_primary, clipboard_read_primary_format, clipboard_write_find,
-    clipboard_write_formats, keep_alive, set_keep_alive,
-};
-use offer::LostNotice;
-#[doc(hidden)]
-pub use offer::is_plain_text_mime;
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-#[doc(hidden)]
-pub use offer::{MIME_PASSWORD_HINT, match_mime, normalize_offered_types};
-#[cfg(target_os = "windows")]
-pub use process::clear_secret_now;
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-pub use process::native_worker_started;
-pub use process::revision;
-#[cfg(not(target_arch = "wasm32"))]
-pub use process::shutdown;
-pub use request::{CopyReply, Forms, Notify, Purpose, Reply, Request, Route};
-use secret::{Alarm, Hold, HoldEffect, HoldEvent, Slot, step_hold};
 pub use secret::{SecretCopy, SecretState};
 pub use watch::{ClipboardChange, ClipboardOwner, ClipboardSubscription, on_changed, on_changed_detail};
 pub use web_file::{MAX_WEB_FILES, WebFile};
-#[cfg(target_os = "windows")]
-#[doc(hidden)]
-pub use windows::decode_utf16_nul;
 pub use write::ClipboardWrite;
+use offer::LostNotice;
+use secret::{Alarm, Hold, HoldEffect, HoldEvent, Slot, step_hold};
+use backend::Backend;
+pub use request::{CopyReply, Forms, Notify, Purpose, Reply, Request, Route};
+pub use process::{
+    ClipboardHandoffOutcome, DEFAULT_HANDOFF_TIMEOUT, handoff_timeout, revision, save_targets,
+    set_handoff_timeout,
+};
+#[cfg(target_os = "windows")]
+pub use process::clear_secret_now;
+#[cfg(not(target_arch = "wasm32"))]
+pub use process::shutdown;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+pub use process::native_worker_started;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { rune_core::sync::lock_unpoisoned(m) }
 
@@ -171,12 +147,7 @@ pub fn register_html_pill_extractor(extractor: HtmlPillExtractor) {
 /// How often the worker checks that a held secret is still on the clipboard. Where there is no
 /// change count (Linux) it compares the text's fingerprint, so it checks less often.
 #[cfg(not(target_arch = "wasm32"))]
-const WATCH: Duration = if cfg!(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "android"
-)) {
+const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")) {
     Duration::from_millis(250)
 } else {
     Duration::from_secs(1)
@@ -215,7 +186,7 @@ struct Core {
     alarm: Option<Alarm>,
     own_pills: Option<OwnPills>,
     last_own_revision: Option<u64>,
-    last_offer_owned: bool,
+    last_offer_token: Option<ClipboardOfferToken>,
     active_lost: Option<(Option<u64>, LostNotice)>,
     #[cfg(not(target_arch = "wasm32"))]
     mutation_gen: u64,
@@ -253,7 +224,7 @@ impl Core {
                 self.write(cb, copy, notify, &RealTime);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Request::WriteDirect { mut offer, reply } => {
+            Request::WriteDirect { mut offer, token, reply } => {
                 self.mutation_gen = self.mutation_gen.wrapping_add(1);
                 match cb.write_offer(&offer, false) {
                     Ok(()) => {
@@ -262,7 +233,7 @@ impl Core {
                         self.apply(cb, HoldEvent::Lost);
                         let rev = cb.revision();
                         self.last_own_revision = rev;
-                        self.last_offer_owned = true;
+                        self.last_offer_token = Some(token);
                         self.own_pills = None;
                         if let Some(n) = notice { self.active_lost = Some((rev, n)); }
                         reply.send(Ok(())).ok();
@@ -280,12 +251,16 @@ impl Core {
                 }
                 self.clear(cb, which.as_ref());
             }
-            Request::ClearOffer => {
+            Request::ClearOffer(expected) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     self.mutation_gen = self.mutation_gen.wrapping_add(1);
                 }
-                self.clear_offer(cb);
+                self.clear_offer(cb, expected);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Request::SaveTargets { timeout, reply } => {
+                reply.send(cb.save_targets(timeout)).ok();
             }
             #[cfg(not(target_arch = "wasm32"))]
             Request::Read { purpose, reply, wake } => {
@@ -342,16 +317,13 @@ impl Core {
             #[cfg(not(target_arch = "wasm32"))]
             Request::Shutdown => self.fire_active_lost(),
             #[cfg(not(target_arch = "wasm32"))]
-            Request::Wake => {}
-            #[cfg(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))]
+            Request::Wake => {},
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
             Request::SupersedeWrite => {
                 self.mutation_gen = self.mutation_gen.wrapping_add(1);
                 self.fire_active_lost();
                 self.apply(cb, HoldEvent::Lost);
-                self.last_offer_owned = false;
+                self.last_offer_token = None;
                 self.own_pills = None;
             }
         }
@@ -446,18 +418,16 @@ impl Core {
             return;
         }
         let managed_lost = (!cb.handles_own_lost_notice())
-            .then(|| {
-                copy.offer
-                    .as_mut()
-                    .and_then(ClipboardOffer::take_lost_notice)
-            })
+            .then(|| copy.offer.as_mut().and_then(ClipboardOffer::take_lost_notice))
             .flatten();
         self.fire_active_lost();
         if let Some(r) = copy_reply { r.send(Ok(())); }
         self.apply(cb, HoldEvent::Lost);
         let rev = cb.revision();
         self.last_own_revision = rev;
-        self.last_offer_owned = copy.clear_after.is_none() && copy.offer.is_some();
+        self.last_offer_token = (copy.clear_after.is_none() && copy.offer.is_some())
+            .then_some(copy.offer_token)
+            .flatten();
         if let Some(n) = managed_lost { self.active_lost = Some((rev, n)); }
         self.own_pills = copy
             .clear_after
@@ -502,7 +472,7 @@ impl Core {
                 HoldEffect::Wipe => {
                     let ok = cb.clear().is_ok();
                     if ok { self.last_own_revision = cb.revision(); }
-                    self.last_offer_owned = false;
+                    self.last_offer_token = None;
                     self.own_pills = None;
                     answer = Some(HoldEvent::Swept { ok });
                 }
@@ -515,19 +485,9 @@ impl Core {
     }
 
     fn unchanged<B: Backend>(&self, cb: &mut B) -> bool {
-        let Hold::Holding {
-            revision, print, ..
-        } = &self.hold
-        else {
-            return false;
-        };
-        if cb.revision_only_unchanged() {
-            return revision.is_some() && *revision == cb.revision();
-        }
-        *revision == cb.revision()
-            && cb
-                .text()
-                .is_some_and(|t| self.keys.hash_one(t.as_str()) == *print)
+        let Hold::Holding { revision, print, .. } = &self.hold else { return false };
+        if cb.revision_only_unchanged() { return revision.is_some() && *revision == cb.revision(); }
+        *revision == cb.revision() && cb.text().is_some_and(|t| self.keys.hash_one(t.as_str()) == *print)
     }
 
     fn clear<B: Backend>(&mut self, cb: &mut B, which: Option<&Arc<Slot>>) {
@@ -537,11 +497,23 @@ impl Core {
         self.apply(cb, HoldEvent::Clear { ours });
     }
 
+    /// Whether a `ClearOffer(expected)` request matches the last non-secret offer written here.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn matches_offer(&self, expected: Option<ClipboardOfferToken>) -> bool {
+        match (self.last_offer_token, expected) {
+            (Some(_), None) => true,
+            (Some(current), Some(want)) => current == want,
+            (None, _) => false,
+        }
+    }
+
     /// Withdraws the last non-secret [`ClipboardOffer`] written by this process only while the
-    /// clipboard still holds it, leaving secrets and any peer's newer selection untouched.
-    fn clear_offer<B: Backend>(&mut self, cb: &mut B) {
-        if !self.last_offer_owned { return; }
-        self.last_offer_owned = false;
+    /// clipboard still holds it (and its token matches `expected`, when given), leaving newer
+    /// in-app copies, secrets, and any peer's newer selection untouched.
+    fn clear_offer<B: Backend>(&mut self, cb: &mut B, expected: Option<ClipboardOfferToken>) {
+        let Some(current) = self.last_offer_token else { return; };
+        if expected.is_some_and(|want| want != current) { return; }
+        self.last_offer_token = None;
         if cb.handles_own_lost_notice() {
             if cb.clear_if_owned().unwrap_or(false) {
                 self.last_own_revision = cb.revision();
@@ -591,9 +563,7 @@ impl Core {
                 return self.apply(cb, HoldEvent::Due { attempt: alarm.attempt, ours });
             }
         }
-        let Hold::Holding { revision, .. } = &self.hold else {
-            return;
-        };
+        let Hold::Holding { revision, .. } = &self.hold else { return };
         let changed = match *revision {
             Some(revision) => cb.revision() != Some(revision),
             None => !self.unchanged(cb),

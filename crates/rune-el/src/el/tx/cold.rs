@@ -254,6 +254,7 @@ tx_cold_fields! {
             /// `AppHandle::*_url_scheme`: URL scheme status, claim, register, and restore requests.
             url_schemes: Vec<crate::open_url::scheme::Request>,
             drop_finishes: Vec<(crate::FileDragId, Option<crate::DragOperation>)>,
+            drop_read_ops: Vec<crate::el::drop::PendingDropReadOp>,
             /// Secondary windows sharing this runtime's `S` queued by [`Tx::open_shared_window`].
             shared_windows: Vec<SharedWindowRequest>,
             /// [`Tx::recheck_held_drag`]: element selectors whose active held drag should hear a
@@ -317,11 +318,13 @@ tx_cold_fields! {
             wheel_curve: Option<crate::WheelCurve>,
             /// `Tx::set_trackpad_momentum`.
             trackpad_momentum: Option<bool>,
+            /// `Tx::set_key_scroll`.
+            key_scroll: Option<crate::KeyScroll>,
         }
 
         replace {
             /// `Tx::offer_primary_selection`.
-            primary_selection: Option<crate::clipboard::tx::PrimaryProvider>,
+            primary_selection: Option<crate::clipboard::tx::PrimaryOfferRequest>,
             /// `Tx::copy_find`: plain text for the macOS shared Find pasteboard (last call wins).
             find_copy: Option<String>,
             /// `Tx::toggle_full_screen` and `Tx::set_full_screen`; the last call in a turn wins.
@@ -368,6 +371,8 @@ tx_cold_fields! {
             app_hide: Option<(std::num::NonZeroU64, super::AppHideRequest)>,
             /// `Tx::set_cursor`: `Some(Some(c))` overrides the window cursor, `Some(None)` clears.
             cursor_override: Option<Option<crate::Cursor>>,
+            /// `Tx::set_ime_area_override`: `Some(Some(rect))` overrides the active `El::ime_cursor` area, `Some(None)` clears.
+            ime_area_override: Option<Option<[f32; 4]>>,
             /// `Tx::set_keymap` / `Tx::clear_keymap`; the last call in a turn wins.
             keymap_op: Option<super::KeymapTxOp>,
             /// `Tx::handoff_drag_out`: explicitly hand off the active in-app payload drag to an OS `drag_out` session.
@@ -403,7 +408,7 @@ tx_cold_fields! {
             /// Number of `Tx::history_back` calls queued in this transaction (saturating).
             history_backs: u32,
             clear_secret: bool,
-            clear_offer: bool,
+            clear_offer: rune_transfer::clipboard::ClearOfferRequest,
             copy: Option<crate::ClipboardWrite>,
             copy_image_callback: Option<CopyImageCallback>,
             shell: Option<Shell>,
@@ -415,6 +420,8 @@ tx_cold_fields! {
             script_fallback_updates: Vec<(crate::ScriptTag, Option<String>)>,
             /// `Tx::set_family_features` / `clear_family_features`: pending `(family, features)` updates in order.
             family_feature_updates: Vec<(String, Vec<([u8; 4], u16)>)>,
+            /// `Tx::set_family_size_adjust` / `clear_family_size_adjust`: pending `(family, Option<factor>)` updates in order.
+            family_size_adjust_updates: Vec<(String, Option<f32>)>,
             /// `Tx::select_text`, `Tx::select_all_text` and `Tx::clear_text_selection`; the last wins.
             select: Option<SelectRequest>,
             /// `select` came from an `El::on_selection_change` handler, so applying it must not queue
@@ -463,6 +470,11 @@ tx_cold_fields! {
             defer_to_menu: bool,
             /// Number of clipboard writes queued on this `Tx` via `Tx::set_copy`.
             copy_writes: u32,
+            /// Tag of the synthetic input this handler is running for (`Tx::input_tag`).
+            input_tag: Option<Rc<str>>,
+            /// Tag attached to subsequent `Tx::point_in`, `Tx::press_in`, and `Tx::drag_in`
+            /// calls on this `Tx` (`Tx::set_input_tag`).
+            outgoing_input_tag: Option<Rc<str>>,
         }
     }
 
@@ -578,6 +590,7 @@ impl TxCold {
             || self.field_menu_resolution.is_some()
             || self.popup_menu_resolution.is_some()
             || !self.drop_finishes.is_empty()
+            || !self.drop_read_ops.is_empty()
             || self.recover_panic
             || !self.recover_panic_at.is_empty()
             || !self.retained_invalidations.is_empty()

@@ -292,7 +292,7 @@ impl X11EventProcessor {
             XrbEvent::DestroyNotify(ev) => {
                 self.on_window_destroyed(ev.window);
                 self.ime_generations.remove(&ev.window);
-                self.on_dnd_window_destroyed(ev.window);
+                self.on_dnd_window_destroyed(ev.window, windows);
                 if let Some(xim) = self.xim.as_mut() {
                     xim.remove_context(ev.window);
                     self.xim_needs_poll = true;
@@ -416,9 +416,11 @@ impl X11EventProcessor {
                         u32::from(ev.latched_group.max(0) as u16),
                         u32::from(ev.locked_group),
                     );
+                    let mods = st.modifiers();
+                    self.xkb.sync_active_layout();
                     if let Some(active) = self.active_window {
                         self.events_sink.push_window_event(
-                            WindowEvent::ModifiersChanged(Modifiers::from(st.modifiers())),
+                            WindowEvent::ModifiersChanged(Modifiers::from(mods)),
                             make_window_id(active),
                         );
                     }
@@ -580,6 +582,8 @@ impl X11EventProcessor {
                     win.redraw_requested.store(true, Ordering::Release);
                 }
             }
+        } else if ev.state == xproto::Property::NEW_VALUE {
+            self.on_dnd_property_notify(ev, windows);
         }
     }
 

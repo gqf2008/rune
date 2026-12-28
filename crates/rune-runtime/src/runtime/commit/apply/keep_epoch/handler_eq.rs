@@ -174,6 +174,7 @@ fn same_drop(a: &Option<Box<crate::el::DropSpec>>, b: &Option<Box<crate::el::Dro
                 on_drop,
                 on_drop_handles,
                 on_drop_text,
+                on_drop_offer,
                 accepts,
                 accepts_drag,
                 feedback,
@@ -188,6 +189,7 @@ fn same_drop(a: &Option<Box<crate::el::DropSpec>>, b: &Option<Box<crate::el::Dro
             x.on_drop.is_some() == on_drop.is_some()
                 && x.on_drop_handles.is_some() == on_drop_handles.is_some()
                 && x.on_drop_text.is_some() == on_drop_text.is_some()
+                && x.on_drop_offer.is_some() == on_drop_offer.is_some()
                 && x.accepts.is_some() == accepts.is_some()
                 && x.accepts_drag.is_some() == accepts_drag.is_some()
                 && x.feedback.is_some() == feedback.is_some()
@@ -378,6 +380,8 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         reveal_caret,
         on_scroll_offset,
         on_scroll_offset_tx,
+        on_scroll_end,
+        on_scroll_end_tx,
         selection_copy,
         selection_copy_html,
         virtual_document_copy,
@@ -502,6 +506,8 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         }
         && a.on_scroll_offset.is_some() == on_scroll_offset.is_some()
         && a.on_scroll_offset_tx.is_some() == on_scroll_offset_tx.is_some()
+        && a.on_scroll_end.is_some() == on_scroll_end.is_some()
+        && a.on_scroll_end_tx.is_some() == on_scroll_end_tx.is_some()
         && a.selection_copy.is_some() == selection_copy.is_some()
         && a.selection_copy_html.is_some() == selection_copy_html.is_some()
         && a.virtual_document_copy.as_ref().map(|v| v.revision)

@@ -220,7 +220,7 @@ impl AnyHost for Host {
         #[cfg(target_os = "macos")]
         let unphased_scroll_due = win.and_then(|w| w.native.pacing.as_ref()).and_then(|p| p.unphased_scroll_hold_deadline(now));
         #[cfg(target_os = "macos")]
-        let gesturing = self.app.rt().wheel_gesture_active() || unphased_scroll_due.is_some();
+        let gesturing = self.app.rt().wheel_gesture_active() || unphased_scroll_due.is_some() || win.is_some_and(|w| w.native.momentum_pace.has_pending());
         #[cfg(not(target_os = "macos"))]
         let (unphased_scroll_due, gesturing): (Option<Instant>, bool) = (None, false);
         let settled_idle = self.idle && !gesturing && !self.has_trace_frames();
@@ -242,6 +242,7 @@ impl AnyHost for Host {
             .chain(shown.and_then(|w| w.cursor.reassert_at(now)))
             .chain(self.rest.wake_deadline(paced, settled_idle, now))
             .chain(self.minimized_gpu.deadline())
+            .chain(self.hidden_surface.deadline())
             .chain(self.retire.deadline())
             .chain(self.hidden_drawable_drain_deadline())
             .chain(self.frame_hold.deadline())
@@ -333,6 +334,8 @@ impl AnyHost for Host {
     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.memory_warning_in_turn(event_loop)) }
     fn wants_network_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_network_watch() }
     fn network_status_changed(&mut self, event_loop: &ActiveEventLoop, status: crate::NetworkStatus, watch_gen: u64) { self.in_turn(|h| h.network_status_changed_in_turn(event_loop, status, watch_gen)) }
+    fn wants_input_source_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_input_source_watch() }
+    fn input_source_changed(&mut self, event_loop: &ActiveEventLoop, source: &crate::InputSource, watch_gen: u64) { self.in_turn(|h| h.input_source_changed_in_turn(event_loop, source, watch_gen)) }
     fn wants_clock_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_clock_watch() }
     fn invalidate_dormant_clock_memos(&mut self) { if !self.life.finished() { self.app.rt_mut().invalidate_dormant_clock_memos(); } }
     fn clock_change(&mut self, event_loop: &ActiveEventLoop, kind: crate::ClockChangeKind) { self.in_turn(|h| h.clock_change_in_turn(event_loop, kind)) }

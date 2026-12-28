@@ -454,7 +454,7 @@ impl FrameState {
         crate::runtime::rest::shrink_vec(&mut self.live_text_reflows, 8);
         crate::runtime::rest::shrink_vec(&mut self.last_latch_direct_fills, 8);
         crate::runtime::rest::shrink_vec(&mut self.last_latch_quiet_tracks, 8);
-        self.live_size_scratch.rest();
+        self.live_size_scratch.rest(); self.live.text_latch.rest();
     }
 
     #[inline]
@@ -696,7 +696,7 @@ impl RuntimeCore {
         if shared_changed {
             app.notify_state_changed();
         }
-        if changed && !self.live_visible() {
+        if changed && self.drops_images_on_state_change() {
             self.drop_images();
         }
         self.frame.pending.polled_change |= changed;

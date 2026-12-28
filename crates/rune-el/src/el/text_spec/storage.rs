@@ -108,6 +108,7 @@ impl std::ops::DerefMut for TextRare {
     /// See [`El::link_cursor`](crate::El::link_cursor).
     #[doc(hidden)] pub link_cursor: Option<crate::el::Cursor>,
     pub helps: Vec<crate::el::TextHelp>,
+    #[doc(hidden)] pub span_hovers: Vec<(u32, u32, crate::text::LinkPaint)>,
     #[doc(hidden)] pub on_link_hover: Option<LinkHoverFn>,
     pub on_link_focus: Option<LinkFocusFn>,
     #[doc(hidden)] pub on_hover_offset: Option<HoverOffsetFn>,
@@ -121,6 +122,8 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub line_layouts: Vec<crate::text::LineLayout>,
     pub middle_truncate: Option<crate::text::MiddleTruncate>,
     pub middle_truncate_options: Option<Box<crate::text::MiddleTruncateOptions>>,
+    #[doc(hidden)] pub ellipsis: Option<Box<str>>,
+    #[doc(hidden)] pub ellipsis_el: Option<u32>,
     #[doc(hidden)] pub strikes: Vec<(u32, u32, Option<Color>)>,
     pub double_strikes: Vec<(u32, u32, Option<Color>)>,
     #[doc(hidden)] pub double_underlines: Vec<(u32, u32, Option<Color>)>,
@@ -136,6 +139,12 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub font_features: Vec<([u8; 4], u16)>,
     pub line_height_mode: crate::text::LineHeightMode,
     pub word_break: crate::text::WordBreak,
+    pub text_wrap: Option<crate::text::TextWrap>,
+    pub text_box_trim: crate::text::TextBoxTrim,
+    pub text_box_edge: crate::text::TextBoxEdge,
+    pub word_spacing: f32,
+    pub font_width: crate::text::FontWidth,
+    pub font_synthesis: crate::text::FontSynthesis,
     #[doc(hidden)] pub text_columns: crate::text::TextColumns,
     pub inline_boxes: Vec<crate::text::InlineBoxRun>,
     #[doc(hidden)] pub inline_anchors: Vec<InlineAnchor>,
@@ -208,6 +217,7 @@ impl Clone for TextExtra {
             positioned: self.positioned.clone(),
             link_cursor: self.link_cursor,
             helps: self.helps.clone(),
+            span_hovers: self.span_hovers.clone(),
             on_link_hover: self.on_link_hover.clone(),
             on_link_focus: self.on_link_focus.clone(),
             on_hover_offset: self.on_hover_offset.clone(),
@@ -221,6 +231,8 @@ impl Clone for TextExtra {
             line_layouts: self.line_layouts.clone(),
             middle_truncate: self.middle_truncate.clone(),
             middle_truncate_options: self.middle_truncate_options.clone(),
+            ellipsis: self.ellipsis.clone(),
+            ellipsis_el: self.ellipsis_el,
             strikes: self.strikes.clone(),
             double_strikes: self.double_strikes.clone(),
             double_underlines: self.double_underlines.clone(),
@@ -236,6 +248,12 @@ impl Clone for TextExtra {
             font_features: self.font_features.clone(),
             line_height_mode: self.line_height_mode,
             word_break: self.word_break,
+            text_wrap: self.text_wrap,
+            text_box_trim: self.text_box_trim,
+            text_box_edge: self.text_box_edge,
+            word_spacing: self.word_spacing,
+            font_width: self.font_width,
+            font_synthesis: self.font_synthesis,
             text_columns: self.text_columns,
             inline_boxes: self.inline_boxes.clone(),
             inline_anchors: self.inline_anchors.clone(),
@@ -358,12 +376,12 @@ impl Empty for TextExtra {
         source: None, live: None, live_reflow: false,
         #[cfg(debug_assertions)]
         live_source: None,
-        positioned: None, link_cursor: None, helps: Vec::new(),
+        positioned: None, link_cursor: None, helps: Vec::new(), span_hovers: Vec::new(),
         on_link_hover: None, on_link_focus: None, on_hover_offset: None, word_at: None,
         advance_in: None, caret: None, caret_style: None, selection_style: None,
         rings: Vec::new(),
         hanging_indent: crate::text::HangingIndent::None, line_layouts: Vec::new(),
-        middle_truncate: None, middle_truncate_options: None, strikes: Vec::new(), double_strikes: Vec::new(),
+        middle_truncate: None, middle_truncate_options: None, ellipsis: None, ellipsis_el: None, strikes: Vec::new(), double_strikes: Vec::new(),
         double_underlines: Vec::new(), overlines: Vec::new(), text_decorations: Vec::new(), span_boxes: Vec::new(),
         case_ranges: Vec::new(), concealed: Vec::new(),
         replacements: Vec::new(), source_uncopied: Vec::new(),
@@ -371,6 +389,12 @@ impl Empty for TextExtra {
         font_features: Vec::new(),
         line_height_mode: crate::text::LineHeightMode::Relative,
         word_break: crate::text::WordBreak::Normal,
+        text_wrap: None,
+        text_box_trim: crate::text::TextBoxTrim::None,
+        text_box_edge: crate::text::TextBoxEdge::TEXT,
+        word_spacing: 0.0,
+        font_width: crate::text::FontWidth::NORMAL,
+        font_synthesis: crate::text::FontSynthesis::ALL,
         text_columns: crate::text::TextColumns::SINGLE,
         inline_boxes: Vec::new(), inline_anchors: Vec::new(),
         trailing_last_line: None, line_widgets: Vec::new(),
@@ -444,7 +468,7 @@ impl TextExtra {
     /// Retained heap bytes owned by this `TextExtra` box (excluding the enclosing `Rc` header).
     #[doc(hidden)] pub fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
-            + vec_cap_bytes(&self.helps) + vec_cap_bytes(&self.rings)
+            + vec_cap_bytes(&self.helps) + vec_cap_bytes(&self.span_hovers) + vec_cap_bytes(&self.rings)
             + vec_cap_bytes(&self.line_layouts) + vec_cap_bytes(&self.strikes) + vec_cap_bytes(&self.double_strikes)
             + vec_cap_bytes(&self.double_underlines) + vec_cap_bytes(&self.overlines) + vec_cap_bytes(&self.text_decorations)
             + vec_cap_bytes(&self.span_boxes) + vec_cap_bytes(&self.case_ranges)
@@ -457,6 +481,7 @@ impl TextExtra {
             + self.middle_truncate.as_ref().map_or(0, |m| cow_cap_bytes(&m.ellipsis))
             + opt_box_bytes(&self.middle_truncate_options)
             + self.middle_truncate_options.as_deref().map_or(0, crate::text::MiddleTruncateOptions::retained_bytes)
+            + self.ellipsis.as_deref().map_or(0, str::len)
             + opt_box_bytes(&self.text_gradient)
             + opt_box_bytes(&self.text_path)
             + self.text_path.as_deref().map_or(0, super::TextPath::retained_bytes)

@@ -198,6 +198,8 @@ fn spec_is_eligible(
         && stamp_id
         && base != BaseDirection::Rtl
         && spec.word_break == WordBreak::Normal
+        && !spec.balance
+        && spec.text_box_trim == crate::TextBoxTrim::None && spec.has_default_font_extras()
         && spec.inline_boxes.is_empty()
         && spec.line_layouts.is_empty()
         && spec.code_block == CodeBlockLayout::DEFAULT
@@ -225,7 +227,7 @@ impl TextSystem {
         key: u64,
         layout: &BrokenParagraph,
     ) {
-        if !spec_is_eligible(spec, keep, stamp_id, base, !self.font_state.script_fallbacks.is_empty())
+        if !spec_is_eligible(spec, keep, stamp_id, base, !self.font_state.script_fallbacks.is_empty() || !self.font_state.family_size_adjust.is_empty())
             || !scan_is_eligible(scan)
             || layout.shaped.runs.len() < 2
             || (spec.spans.is_empty()
@@ -368,7 +370,7 @@ impl TextSystem {
             || has_indented_blocks
             || pretty
             || (!cache && prev_hint.is_none())
-            || !spec_is_eligible(spec, keep, stamp_id, base, !self.font_state.script_fallbacks.is_empty())
+            || !spec_is_eligible(spec, keep, stamp_id, base, !self.font_state.script_fallbacks.is_empty() || !self.font_state.family_size_adjust.is_empty())
         {
             return None;
         }

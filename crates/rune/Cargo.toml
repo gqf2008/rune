@@ -8,7 +8,7 @@ description = "GPU-rendered Rust UI framework with keyed element trees, rune-lay
 autotests = false
 
 [features]
-default = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "eager-scroll-cull", "embedded-fonts", "full-runtime", "gif", "headless", "hunspell", "icc", "ico", "icons", "jpeg", "json", "jspi", "kde-blur", "layer-effects", "macos-media", "macos-standard-menus", "media", "memory-inspect", "metal-backend", "metal-wgsl-compiler", "partial-damage", "pdf-preview", "png", "retained-paint", "retained-region", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "wgsl-compiler", "windows-media", "x11", "rune-core/default", "rune-edit?/default", "rune-gpu/default", "rune-image?/default", "rune-media-av?/default", "rune-media-surface?/default", "rune-present?/default", "rune-render-core?/default", "rune-render-fx?/default", "rune-text/default", "rune-transfer?/default"]
+default = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "dx12-backend", "eager-scroll-cull", "embedded-fonts", "full-runtime", "gif", "headless", "hunspell", "icc", "ico", "icons", "jpeg", "json", "jspi", "kde-blur", "layer-effects", "macos-media", "macos-standard-menus", "media", "memory-inspect", "metal-backend", "metal-wgsl-compiler", "partial-damage", "pdf-preview", "png", "retained-paint", "retained-region", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "wgsl-compiler", "windows-media", "x11", "rune-core/default", "rune-edit?/default", "rune-gpu/default", "rune-image?/default", "rune-media-av?/default", "rune-media-surface?/default", "rune-present?/default", "rune-render-core?/default", "rune-render-fx?/default", "rune-text/default", "rune-transfer?/default"]
 # JSON serialization and parsing via first-party `rune-json` in `rune`, `rune-core`, `rune-edit`,
 # `rune-el`, `rune-runtime`, `rune-image`, and `rune-vector` (`prefs::Prefs`,
 # `Theme::from_json` / `Theme::from_value`, Bodymovin/dotLottie JSON parsing,
@@ -253,11 +253,11 @@ macos-standard-menus = ["desktop-shell", "rune-host/macos-standard-menus"]
 # Foundation and WASAPI bindings are omitted and those operations report unsupported. No effect
 # off Windows.
 windows-media = ["media", "rune-media-av?/windows-media"]
-# Opt-in macOS support for playing Ogg (Vorbis, Opus) and WebM/Matroska audio, which AVFoundation
-# can't read, by decoding it in Rust (`rune-audio`) and handing AVPlayer the PCM. Off by default
-# so minimal builds avoid compiling `rune-audio`; those clips fail at once with
-# a clear message until enabled.
-ogg-audio = ["macos-media", "rune-media-av?/ogg-audio"]
+# Opt-in macOS and Windows support for playing Ogg (Vorbis, Opus) and WebM/Matroska audio that
+# AVFoundation or Media Foundation can't read, by decoding it in Rust (`rune-audio`) and handing
+# the platform player the PCM. Off by default so minimal builds avoid compiling `rune-audio`;
+# those clips fail with a clear message until enabled.
+ogg-audio = ["macos-media", "windows-media", "rune-media-av?/ogg-audio"]
 # Opt-in WOFF2 font container decoding (`"wOF2"`) via `rune-brotli` in `AppSpec::fonts`,
 # `FontConfig`, and `rune::text::{add_font, decode_woff2}` across all targets (native, WASI, and
 # browser `wasm32`). Off by default so minimal native and web builds omit `rune-brotli` (and its
@@ -269,6 +269,13 @@ woff2 = ["text-full", "rune-text/woff2"]
 # `default-features = false`), those companion crates emit no `wasm-bindgen` JS snippets. No
 # effect on native or WASI targets.
 web-browser = ["text-full", "icons", "uber-shaders", "rune-image/web-browser", "rune-text/web-browser"]
+# Web (`wasm32-unknown-unknown`): opt-in browser-only text mode that draws every text run through
+# the browser's Canvas 2D platform face (`"Rune Platform"`) so `rune-font`, OpenType shaping,
+# hinting, Windfoil outlines, and bundled web fonts stay out of the linked `.wasm`. App fonts come
+# from host-page `@font-face` or `App::css_font_url` (and `App::font_url` registers a CSS
+# `FontFace` instead of loading into `rune-text`). Text follows the browser and will not match
+# native or headless output identically. No effect on native or WASI targets.
+web-platform-text = ["web-browser", "rune-text/web-platform-text"]
 # Web (`wasm32`): play audio (`Player::audio`, `Player::audio_stream`) through hidden `<audio>`
 # elements and capture live PCM microphone input (`AudioInputStream::open_async`,
 # `list_audio_input_devices_async`) via `AudioWorkletNode` without enabling `rune-media-surface/web-video` (browser `<video>` and DOM external-image bindings),
@@ -397,6 +404,14 @@ speech = ["dep:rune-speech"]
 # code-splitting boundaries. Off by default so default builds compile zero proc-macros;
 # `rune::split::{SplitError, SplitLoader, hook, loader}` stays available without this feature.
 split = ["dep:rune-split-macro"]
+# Opt-in Web (`wasm32-unknown-unknown`) split-chunk loading for the `[data-rune-a11y]` DOM mirror
+# when built with `scripts/web-build.sh --split` (`--cfg rune_wasm_split`). Routes mirror tree
+# building, diffing, and patch JSON through a `HookSlot` populated by a lazy `rune-a11y-mirror`
+# chunk loaded after the first `runepresent` (or sooner on assistive-tech demand), holding
+# `[data-rune-static]` in place until the mirror's first flush while keeping `WebImeTarget`,
+# hidden text proxies, and focus in `main`. Inert outside `--split` browser builds; omit for
+# `App::web_document()` apps that need synchronous first-frame mirroring.
+web-a11y-split = ["full-runtime", "rune-runtime-a11y/web-a11y-split"]
 # Linux and web (`wasm32`): spell check text fields (`El::spellcheck`) against Hunspell
 # dictionaries via `rune-hunspell` (MIT) on Linux and lazy `spell.wasm` on web, with
 # `rune-unicode` for word boundaries (installed system dictionaries on Linux, fetched
@@ -476,9 +491,15 @@ metal-backend = ["rune-gpu/metal-backend", "rune-media-surface?/metal-backend", 
 # Apple: opt-in direct native Metal backend forwarder (implies `metal-backend` and
 # `rune-render/direct-metal`).
 direct-metal = ["metal-backend", "rune-render-core?/direct-metal", "rune-render-fx?/direct-metal"]
-# Windows: opt-in direct DX12 backend forwarder (`rune-gpu/direct-dx12`,
-# `rune-render/direct-dx12`).
-direct-dx12 = ["rune-gpu/direct-dx12", "rune-render-core?/direct-dx12", "rune-render-fx?/direct-dx12"]
+# Windows: Rune's direct native DX12 backend and precompiled `.dxbc` shader archives. Enabled by
+# `default`; `default-features = false` leaves it off so library crates stay backend-neutral and
+# strictly CPU-rendered Windows apps (with `cpu-boot`) omit DX12 and `.dxbc` bytecode. Windows GPU
+# apps using `default-features = false` must enable `dx12-backend` (or `direct-dx12`). Does not
+# imply `uber-shaders` or `full-runtime`. No effect on other platforms.
+dx12-backend = ["rune-gpu/dx12-backend", "rune-media-surface?/dx12-backend", "rune-media-av?/dx12-backend", "rune-render-core?/dx12-backend", "rune-render-fx?/dx12-backend", "rune-host?/dx12-backend"]
+# Windows: opt-in direct DX12 backend forwarder (implies `dx12-backend`, `rune-gpu/direct-dx12`,
+# and `rune-render-*/direct-dx12`).
+direct-dx12 = ["dx12-backend", "rune-gpu/direct-dx12", "rune-render-core?/direct-dx12", "rune-render-fx?/direct-dx12"]
 # Linux and Android: opt-in direct Vulkan backend forwarder (`rune-gpu/direct-vulkan`,
 # `rune-render/direct-vulkan`).
 direct-vulkan = ["rune-gpu/direct-vulkan", "rune-render-core?/direct-vulkan", "rune-render-fx?/direct-vulkan"]
@@ -676,7 +697,7 @@ required-features = ["frame-profile", "virtual-list"]
 
 [[example]]
 name = "regen_dxbc"
-required-features = ["media"]
+required-features = ["dx12-backend", "media"]
 
 [[example]]
 name = "rewind_cost"

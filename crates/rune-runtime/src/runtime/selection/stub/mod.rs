@@ -182,7 +182,7 @@ macro_rules! stub_voids {
         #[doc(hidden)] pub app_ime_owner: Option<String>,
         #[doc(hidden)] pub composition_gen: u64,
         #[doc(hidden)] pub ime_option_as_alt: crate::OptionAsAlt,
-        #[doc(hidden)] pub ime_purpose: crate::ImePurpose,
+        #[doc(hidden)] pub ime_purpose: crate::ImePurpose, #[doc(hidden)] pub ime_area_override: Option<[f32; 4]>,
         #[doc(hidden)] pub ime_reset: bool,
         #[doc(hidden)] pub ime_empty_preedit: bool,
         #[doc(hidden)] pub dead_key_reset: bool,
@@ -202,7 +202,7 @@ macro_rules! stub_voids {
         #[allow(clippy::type_complexity)]
         #[doc(hidden)] pub pill_copy: Option<(rune_core::zeroize::Zeroizing<String>, Vec<(std::ops::Range<usize>, String)>)>,
         #[doc(hidden)] pub next_clipboard_read: u64,
-        #[doc(hidden)] pub clear_secret_request: bool, #[doc(hidden)] pub clear_offer_request: bool,
+        #[doc(hidden)] pub clear_secret_request: bool, #[doc(hidden)] pub clear_offer_request: rune_transfer::clipboard::ClearOfferRequest,
         #[doc(hidden)] pub find_copy_request: Option<String>,
         #[doc(hidden)] pub kill_buffer: rune_core::zeroize::Zeroizing<String>,
         #[doc(hidden)] pub key_cause_override: Option<crate::InputCause>,
@@ -240,7 +240,7 @@ macro_rules! stub_voids {
                 app_ime_owner: None,
                 composition_gen: 0,
                 ime_option_as_alt: crate::OptionAsAlt::None,
-                ime_purpose: crate::ImePurpose::Normal,
+                ime_purpose: crate::ImePurpose::Normal, ime_area_override: None,
                 ime_reset: false,
                 ime_empty_preedit: false,
                 dead_key_reset: false,
@@ -259,7 +259,7 @@ macro_rules! stub_voids {
                 copy_image_callbacks: Vec::new(),
                 pill_copy: None,
                 next_clipboard_read: 0,
-                clear_secret_request: false, clear_offer_request: false,
+                clear_secret_request: false, clear_offer_request: rune_transfer::clipboard::ClearOfferRequest::None,
                 find_copy_request: None,
                 kill_buffer: rune_core::zeroize::Zeroizing::new(String::new()),
                 key_cause_override: None,
@@ -352,7 +352,7 @@ macro_rules! stub_voids {
     }
 
     #[doc(hidden)] pub struct PendingClipboardRequests {
-        #[doc(hidden)] pub clear_secret: bool, #[doc(hidden)] pub clear_offer: bool,
+        #[doc(hidden)] pub clear_secret: bool, #[doc(hidden)] pub clear_offer: rune_transfer::clipboard::ClearOfferRequest,
         #[doc(hidden)] pub find_copy: Option<String>,
         #[doc(hidden)] pub pastes: Vec<PasteRequest>,
         #[doc(hidden)] pub reads: Vec<crate::ClipboardReadRequest>,
@@ -572,10 +572,7 @@ macro_rules! stub_voids {
     use crate::runtime::{Node, text_height, text_width, text_x_flow, text_y};
     use crate::text::{PaintedDeco, Piece, TextFlow};
 
-    #[inline]
-    #[doc(hidden)] pub fn link_count(_n: &Node) -> usize {
-        0
-    }
+    #[inline] #[doc(hidden)] pub fn link_count(_n: &Node) -> usize { 0 }
 
     #[derive(Clone, Copy, Default)]
     #[doc(hidden)] pub struct LinkFx;
@@ -585,8 +582,10 @@ macro_rules! stub_voids {
             #[doc(hidden)] pub fn is_empty(&self) -> bool = true;
             #[doc(hidden)] pub fn glyph_color(&self, _byte: u32) -> Option<Color> = None;
             #[doc(hidden)] pub fn has_underline(&self, _byte: u32) -> bool = false;
+            #[doc(hidden)] pub fn has_decoration_override(&self) -> bool = false;
         }
         stub_voids! {
+            #[doc(hidden)] pub fn collect_decoration_overrides(&self, _out: &mut Vec<(u32, u32, Option<crate::text::TextDecoration>)>);
             #[doc(hidden)] pub fn decos_piece(&self, _p: &Piece<'_>, _len: usize, _s: f32, _o: [f32; 2], _out: &mut Vec<PaintedDeco>);
         }
     }

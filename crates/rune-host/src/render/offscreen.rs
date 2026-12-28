@@ -56,6 +56,7 @@ impl super::Renderer {
         #[cfg(feature = "native-surface")]
         super::runtime_hooks::prepare_gpu_surfaces(self, device, queue, rt, size);
         self.set_fade_stops(rt.fade_stops());
+        self.set_dither(rt.dither());
         self.set_element_shaders(rt.element_shaders());
         self.set_layer_masks(rt.layer_masks());
         self.set_layer_motion_blurs(rt.layer_motion_blurs());
@@ -187,7 +188,7 @@ impl super::Renderer {
     ) -> Result<crate::Pixels, String> {
         crate::el::used::mark_subtree_capture();
         let capture = core.prepare_subtree_capture_bounded(key, self.max_texture_dim())?;
-        self.capture_prepared_subtree_pixels(
+        self.capture_subtree_paint_pixels(
             device,
             queue,
             &mut core.images,

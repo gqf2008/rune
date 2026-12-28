@@ -184,7 +184,7 @@ impl Host {
         #[cfg(target_os = "windows")]
         let cpu_first = cpu_frame::can_open_on_cpu(cfg!(feature = "cpu-boot"), launcher, self.is_terminal_gpu_policy()) && cpu_frame::opens_on_cpu(self);
         #[cfg(target_os = "windows")]
-        if visible && !cpu_first {
+        if visible && !cpu_first && cfg!(feature = "dx12-backend") {
             // Unfocused (`App::open_inactive` or `WindowsWindowOptions::no_activate`), it never activates.
             let until = crate::time::now() + win::READY_FALLBACK;
             if open_as.full_screens() { cloak.hold_fullscreen(&window, until, focus); } else if self.recreating_for_transparency { cloak.hold_without_transitions(&window, until, focus); } else { cloak.hold(&window, until, focus); }
@@ -238,9 +238,11 @@ impl Host {
         {
             mac_opts.restorable_state = initial_restorable_state;
         }
+        let click_through = self.native_handle.resolve_click_through(self.options.click_through);
+        self.options.click_through = click_through;
         #[cfg(target_os = "macos")]
         let mut panel = if mac_opts.nonactivating_panel {
-            Some(crate::platform::macos::Panel::adopt_window(&window, size, &mac_opts, self.wide_color).ok_or("could not create nonactivating panel")?)
+            Some(crate::platform::macos::Panel::adopt_window(&window, size, &mac_opts, self.wide_color, click_through).ok_or("could not create nonactivating panel")?)
         } else { None };
         #[cfg(target_os = "macos")]
         if let Some(panel) = &panel {
@@ -253,8 +255,6 @@ impl Host {
             }
             crate::platform::macos::configure_window(&window, &mac_opts, self.wide_color);
         }
-        let click_through = self.native_handle.resolve_click_through(self.options.click_through);
-        self.options.click_through = click_through;
         let mut applied_click_through = false;
         if click_through {
             match window.set_cursor_hittest(false) {
@@ -503,7 +503,7 @@ impl Host {
         }
         let target_format = crate::window::blend_target(config.format, effective_srgb_blend);
         install_gpu(&mut self.gpu, &self.terminal_loss, &mut self.recover_wake, visible, gpu, renderer);
-        self.reset_minimized_gpu();
+        self.reset_minimized_gpu(); self.reset_hidden_surface();
         let (gpu, renderer) = self.gpu.as_mut().unwrap();
         rebuild_renderer_core(&gpu.device, renderer, target_format, self.app.rt_mut());
         #[cfg(target_os = "macos")]
@@ -617,8 +617,8 @@ impl Host {
             native_views,
             dot_cycles,
             carets,
-            help: Default::default(),
-            cursor_sync: Default::default(),
+            momentum_pace: Default::default(),
+            help: Default::default(), cursor_sync: Default::default(),
             full_screen,
             edr_observer: None,
             fn_key,
@@ -784,6 +784,8 @@ impl Host {
         self.sync_keep_awake(); self.sync_shortcuts_inhibit_visibility();
         self.sync_window_opacity_on_create();
         self.apply_placement(event_loop);
+        #[cfg(target_os = "macos")]
+        if visible { self.sync_macos_panel_input(); }
         #[cfg(target_os = "macos")]
         if visible && let Some(w) = &mut self.win && w.native.panel.is_some() { w.show(focus); }
         if !self.announce_created(true) {

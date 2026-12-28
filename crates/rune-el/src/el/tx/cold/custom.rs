@@ -50,6 +50,7 @@ impl TxCold {
             script_fallbacks,
             script_fallback_updates,
             family_feature_updates,
+            family_size_adjust_updates,
             select,
             select_from_change,
         } = one;
@@ -82,11 +83,11 @@ impl TxCold {
         self.history_backs = self.history_backs.saturating_add(history_backs);
         if clear_secret && self.copy.as_ref().is_some_and(crate::ClipboardWrite::is_secret) { self.copy = None; }
         self.clear_secret |= clear_secret;
-        if clear_offer && self.copy.as_ref().is_some_and(|c| !c.is_secret() && c.clipboard_offer().is_some()) {
+        if self.copy.as_ref().is_some_and(|c| !c.is_secret() && clear_offer.matches(c.offer_token())) {
             if let Some(old) = self.copy.take() { old.fire_lost(); }
             if let Some(cb) = self.copy_image_callback.take() { self.superseded_copy_images.push(cb); }
         }
-        self.clear_offer |= clear_offer;
+        self.clear_offer.merge(clear_offer);
         if copy.is_some() {
             if let Some(old_copy) = self.copy.take() { old_copy.fire_lost(); }
             if let Some(old) = self.copy_image_callback.take() { self.superseded_copy_images.push(old); }
@@ -107,6 +108,7 @@ impl TxCold {
         }
         merge_vec(&mut self.script_fallback_updates, script_fallback_updates);
         merge_vec(&mut self.family_feature_updates, family_feature_updates);
+        merge_vec(&mut self.family_size_adjust_updates, family_size_adjust_updates);
         if select.is_some() {
             self.select = select;
             self.select_from_change = select_from_change;
@@ -141,7 +143,7 @@ impl TxCold {
             history_backs,
             clear_secret, clear_offer, copy, copy_image_callback, shell, quit_consent,
             minimize_order, script_fallbacks, script_fallback_updates,
-            family_feature_updates, select, select_from_change,
+            family_feature_updates, family_size_adjust_updates, select, select_from_change,
         } = custom;
         keyed_wakes.is_empty()
             && live_growth.is_empty()
@@ -155,7 +157,7 @@ impl TxCold {
             && *paste == 0
             && *history_backs == 0
             && !*clear_secret
-            && !*clear_offer
+            && clear_offer.is_empty()
             && copy.is_none()
             && copy_image_callback.is_none()
             && shell.is_none()
@@ -164,6 +166,7 @@ impl TxCold {
             && script_fallbacks.is_none()
             && script_fallback_updates.is_empty()
             && family_feature_updates.is_empty()
+            && family_size_adjust_updates.is_empty()
             && select.is_none()
             && !*select_from_change
     }
@@ -175,6 +178,7 @@ impl TxCold {
             link_rect, shortcut_activation_token,
             // Read-only context snapshots populated by dispatch / transaction construction.
             app_drag_pointer: _, virtual_selection: _, keymap_snapshot: _,
+            input_tag: _, outgoing_input_tag: _,
             retained_only, defer_to_menu, copy_writes,
         } = local;
         drop_op_set.is_none()

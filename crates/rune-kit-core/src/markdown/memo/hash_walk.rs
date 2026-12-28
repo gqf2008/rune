@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::super::link_icon;
 use super::super::parser::{BlockMap, Source, SpanMap};
-use super::super::render::{Flow, Lead, Renderer};
+use super::super::render::{Flow, Lead, ProseCap, Renderer};
 use super::super::style::hash::f32_bits;
 use super::super::{Align, Block, Color, Family, Inline, Span, Style, TextStyle};
 use super::{
@@ -156,8 +156,27 @@ impl Renderer<'_> {
             if let Some(ring) = &self.link_ring { ring(url).map(|(c, w)| (c, w.to_bits())).hash(h); }
         }
         if self.link_keys.link_help.is_none() && let Some((help, _)) = &self.link_help { help(url).hash(h); }
+        let mark_matched = if !pill_matched
+            && self.link_keys.link_mark.is_none()
+            && let Some((mark, _)) = &self.link_mark
+        {
+            match mark(url) {
+                None => {
+                    0u8.hash(h);
+                    false
+                }
+                Some(icon) => {
+                    1u8.hash(h);
+                    std::fmt::write(&mut HashFmt(h), format_args!("{icon:?}")).ok();
+                    true
+                }
+            }
+        } else {
+            false
+        };
         if allow_icon
             && !pill_matched
+            && !mark_matched
             && self.link_keys.link_favicon.is_none()
             && self.s.link_icon.is_some()
             && let Some(host) = link_icon::link_host(url)
@@ -307,10 +326,10 @@ impl Renderer<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::markdown) fn settled_block_digest(
         &self, b: &Block, pre: Option<&PreBlock>, map: &BlockMap, key: &str, top: f32,
-        dir: Option<rune::Direction>, cap_prose: bool, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
+        dir: Option<rune::Direction>, cap: ProseCap, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
     ) -> Option<(u64, u64)> {
         self.settled_common_digest(
-            |h| (1u8, self.base_hash(), key, top.to_bits(), dir, cap_prose).hash(h),
+            |h| (1u8, self.base_hash(), key, top.to_bits(), dir, cap).hash(h),
             |h| match pre.filter(|p| self.can_use_pre(p.flags, p.links())) {
                 Some(p) => self.hash_pre_content(p.digest, p.flags, p.has_table(), p.links(), h),
                 None => self.hash_block_direct(b, Some(map), h),
@@ -487,6 +506,11 @@ impl Renderer<'_> {
                 }
             }
         }
+        if self.link_keys.link_mark.is_none()
+            && let Some((mark, _)) = &self.link_mark
+        {
+            mark(url).map(|icon| f32_bits(icon.extra_width())).hash(h);
+        }
         if let Some(look) = &self.link_look {
             look(url).map(|(sp, _)| (sp.weight.map(f32::to_bits), sp.size.map(f32::to_bits), sp.mono, sp.italic)).hash(h);
         }
@@ -514,7 +538,8 @@ impl Renderer<'_> {
         }
         if !links.is_empty()
             && (self.link_look.is_some()
-                || (self.link_pill.is_some() && self.link_keys.link_pill.is_none()))
+                || (self.link_pill.is_some() && self.link_keys.link_pill.is_none())
+                || (self.link_mark.is_some() && self.link_keys.link_mark.is_none()))
         {
             return None;
         }
@@ -526,6 +551,7 @@ impl Renderer<'_> {
             self.s.link_icon.map(|[s, g]| [f32_bits(s), f32_bits(g)]),
             metrics,
             self.link_pill.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_pill)),
+            self.link_mark.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_mark)),
             cap.to_bits(),
             self.s.table_pad.map(f32::to_bits),
             head_pad.map(f32::to_bits),
@@ -555,6 +581,7 @@ impl Renderer<'_> {
             metrics,
             cells.len().min(n),
             self.link_pill.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_pill)),
+            self.link_mark.as_ref().map(|(_, tid)| (*tid, self.link_keys.link_mark)),
             self.word_break,
         )
             .hash(&mut h);
@@ -573,7 +600,9 @@ impl Renderer<'_> {
                     let (resolved, _) = self.resolve_links_with_code(inl);
                     resolved.hash(&mut h);
                     self.hash_emoji(inl, &mut h);
-                    for (_, _, url) in &resolved.links { self.hash_link_look_width(url, &mut h); }
+                    for (_, _, url) in &resolved.links {
+                        self.hash_link_look_width(url, &mut h);
+                    }
                 }
             }
         }

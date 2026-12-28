@@ -116,6 +116,10 @@ impl std::ops::DerefMut for ElCold {
     #[doc(hidden)] pub unmirrored: bool,
     /// `El::lang`: `None` = inherit, `Some(None)` = explicit clear (`""`), `Some(Some(lang))` = canonical tag.
     #[doc(hidden)] pub lang: Option<Option<crate::text::Language>>,
+    /// `El::text_wrap`: inherited wrapping style (`None` = inherit or global default).
+    #[doc(hidden)] pub text_wrap: Option<crate::text::TextWrap>,
+    /// `El::font_synthesis`: `None` = inherit, `Some(policy)` = override for this subtree.
+    #[doc(hidden)] pub font_synthesis: Option<crate::text::FontSynthesis>,
     /// `El::width_leads`: the X axis springs faster when resizing or traveling.
     #[doc(hidden)] pub width_leads: bool,
     /// `El::instant_entrances`: what this subtree gains mounts whole.
@@ -148,6 +152,8 @@ impl std::ops::DerefMut for ElCold {
     #[doc(hidden)] pub scroll_snap: Option<Box<crate::el::ScrollSnapSpec>>,
     /// `El::scroll_physics`: per-viewport touch and phased-trackpad physics override.
     #[doc(hidden)] pub scroll_physics: Option<crate::el::SharedScrollPhysics>,
+    /// `El::key_scroll`: per-viewport keyboard scrolling and `Tx::scroll_page` override.
+    #[doc(hidden)] pub key_scroll: Option<crate::el::KeyScroll>,
     /// `El::bind_path`: runs during flattening once this element's full tree path is known.
     #[allow(clippy::type_complexity)]
     #[doc(hidden)] pub on_path: Option<Rc<dyn Fn(&str, &mut crate::el::PathBind)>>,

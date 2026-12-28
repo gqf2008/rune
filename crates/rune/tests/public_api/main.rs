@@ -21,3 +21,6 @@ mod wrap_zoom;
 mod modal_autofocus;
 mod modal_focus_recovery;
 mod modal_blur_close;
+mod shown_links;
+mod scoped_pointer_move;
+mod deferred_read_mods;

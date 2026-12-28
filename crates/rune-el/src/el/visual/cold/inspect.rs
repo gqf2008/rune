@@ -72,13 +72,13 @@ impl VisualRareExtra {
             #[cfg(feature = "media")] surface,
             surface_place, border_bottom, border_linear, border_dash, border_dash_phase,
             blur_motion, clip_corners, cutouts, icon_stroke_scale, icon_anim_rate, icon_playback,
-            offset_motion, outline, shape, shape_builder, grid, grid_caret_color, grid_color, dot_cycle,
+            offset_motion, outline, shape, shape_builder, grid, grid_caret_color, grid_color, dot_cycle, glyph_run,
             pixels, pixels_fit, pixels_wrap, pixels_tint, web_image, image_filter, image_menu,
             effect, shader, backdrop_blur, backdrop_color_matrix, hover_within, group_fill,
             group_border, hover_share, group_focus, group_motion, cache_key, scale_motion,
             text_color_motion,
             rotate_motion, rotate_y_motion, rotate_x_motion, child_exit, child_exit_motion,
-            child_exit_opacity_motion, enter_delay, exit_delay, flight_fit, flight_in_place,
+            child_exit_opacity_motion, keep_own_exit, enter_delay, exit_delay, flight_fit, flight_in_place,
             launch_fill, hold_landing, row_face, adaptive_stream, press_color, hover_border,
             press_border, brightness, hover_brightness, press_brightness, hover_scale, group_scale,
             hover_radius, group_radius, brightness_motion, color_matrix, ignores_invert_colors,
@@ -100,7 +100,7 @@ impl VisualRareExtra {
             && *icon_anim_rate == crate::AnimRate::ICON_DEFAULT
             && *icon_playback == crate::AnimPlayback::AUTO && offset_motion.is_none()
             && outline.is_none() && shape.is_none() && shape_builder.is_none() && grid.is_none()
-            && grid_caret_color.is_none() && grid_color.is_none() && dot_cycle.is_none()
+            && grid_caret_color.is_none() && grid_color.is_none() && dot_cycle.is_none() && glyph_run.is_none()
             && pixels.is_none() && pixels_fit.is_none() && pixels_wrap.is_none()
             && pixels_tint.is_none() && web_image.is_none()
             && *image_filter == crate::ImageFilter::Linear && image_menu.is_none()
@@ -111,7 +111,7 @@ impl VisualRareExtra {
             && text_color_motion.is_none()
             && rotate_motion.is_none() && rotate_y_motion.is_none() && rotate_x_motion.is_none()
             && child_exit.is_none() && child_exit_motion.is_none()
-            && child_exit_opacity_motion.is_none() && *enter_delay == 0.0 && *exit_delay == 0.0
+            && child_exit_opacity_motion.is_none() && !*keep_own_exit && *enter_delay == 0.0 && *exit_delay == 0.0
             && *flight_fit == FlightFit::Cover && !*flight_in_place && launch_fill.is_none()
             && !*hold_landing && row_face.is_none() && adaptive_stream.is_none()
             && press_color.is_none() && hover_border.is_none() && press_border.is_none()
@@ -165,6 +165,7 @@ impl VisualRareExtra {
             .saturating_add(builder_bytes)
             .saturating_add(grid_bytes)
             .saturating_add(opt_box_bytes(&self.dot_cycle))
+            .saturating_add(opt_box_bytes(&self.glyph_run))
             .saturating_add(opt_box_bytes(&self.reflow_turn))
             .saturating_add(opt_box_bytes(&self.scale_motion))
             .saturating_add(opt_box_bytes(&self.text_color_motion))

@@ -195,6 +195,7 @@ impl ApplicationHandler<Wake> for Browser {
         // The fonts download while the GPU starts; the CPU's first frame needs only them. When no
         // font URLs were requested, mark fonts ready synchronously to avoid an extra microtask and
         // `Wake::Start` event-loop turn before Frame 1.
+        super::page_fonts::register_css_font_urls(&app.css_font_urls);
         let fonts_empty = app.font_urls.is_empty();
         let fonts = (!fonts_empty)
             .then(|| app.font_urls.iter().map(|url| (url.clone(), platform::fetch_bytes(url))).collect::<Vec<_>>());
@@ -300,6 +301,8 @@ impl ApplicationHandler<Wake> for Browser {
                 return;
             }
             Wake::SyncTimer => { self.on_raf_stall_watchdog(event_loop); return; }
+            #[cfg(debug_assertions)]
+            Wake::DevTeardown => { self.end(event_loop); return; }
             _ => {}
         }
         if self.shared.quitting.load(Ordering::Acquire) {
@@ -382,6 +385,8 @@ impl ApplicationHandler<Wake> for Browser {
                 return;
             }
             Wake::Islands | Wake::SyncGroup(_) | Wake::SyncUrl | Wake::IslandResizeRedraw(_) | Wake::SyncTimer => return,
+            #[cfg(debug_assertions)]
+            Wake::DevTeardown => return,
         }
         let Some(window) = self.window.as_ref() else { return };
         let (mut should_end, mut needs_redraw, mut urgent_redraw, mut newly_queued) = (false, false, false, Vec::new());
@@ -742,5 +747,7 @@ impl ApplicationHandler<Wake> for Browser {
         super::windows::clear_wake();
         super::memory::clear_all();
         page::vacate();
+        #[cfg(debug_assertions)]
+        if let Some(guard) = self.dev_teardown.take() { guard.complete(); }
     }
 }

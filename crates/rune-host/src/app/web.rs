@@ -155,20 +155,31 @@ fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn report_font_load_error(url: &str, e: impl std::fmt::Display) {
+    let msg = format!("font {url}: {e}");
+    eprintln!("rune: {msg}");
+    rune_core::diagnostic::emit(
+        rune_core::diagnostic::DiagnosticSubsystem::Image,
+        rune_core::diagnostic::DiagnosticSeverity::Degraded,
+        rune_core::diagnostic::DiagnosticCode::ImageFontLoadFailed,
+        None,
+        &msg,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_font_url(fonts: &mut &'static [&'static [u8]], url: &str) {
     match crate::image::font_file(url) {
         Ok(bytes) => *fonts = with_font(fonts, bytes),
-        Err(e) => {
-            let msg = format!("font {url}: {e}");
-            eprintln!("rune: {msg}");
-            rune_core::diagnostic::emit(
-                rune_core::diagnostic::DiagnosticSubsystem::Image,
-                rune_core::diagnostic::DiagnosticSeverity::Degraded,
-                rune_core::diagnostic::DiagnosticCode::ImageFontLoadFailed,
-                None,
-                &msg,
-            );
-        }
+        Err(e) => report_font_load_error(url, e),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_font_url_with(url: &str, face: crate::text::FontFace) {
+    match crate::image::font_file(url) {
+        Ok(bytes) => { let _ = crate::text::add_font_with(bytes, face); }
+        Err(e) => report_font_load_error(url, e),
     }
 }
 
@@ -430,8 +441,9 @@ impl<S: 'static> App<S> {
     }
 
     /// Registers a configured [`LazyFont`](crate::LazyFont) (family, URL, optional weight,
-    /// italic, and Unicode-range predicates) for on-demand fetching on web. On native it
-    /// behaves like [`Self::font_url`].
+    /// italic, and Unicode-range predicates) for on-demand fetching on web. Non-empty
+    /// `unicode_ranges` also restrict face selection after the font loads. On native it loads
+    /// eagerly and preserves any `unicode_ranges` restriction.
     pub fn font_url_on_demand_with(self, font: crate::text::LazyFont) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
@@ -443,10 +455,55 @@ impl<S: 'static> App<S> {
         {
             let url = font.url.trim();
             if url.is_empty() {
-                self
-            } else {
-                self.font_url(url)
+                return self;
             }
+            let face = crate::text::FontFace::new().unicode_ranges(font.unicode_ranges);
+            if face.is_unrestricted() {
+                self.font_url(url)
+            } else {
+                load_font_url_with(url, face);
+                self
+            }
+        }
+    }
+
+    /// Registers a web font by CSS family name and URL directly with the browser's
+    /// `document.fonts` (`new FontFace(family, "url(...)")`) without fetching or decoding font
+    /// bytes in WebAssembly (so WOFF2 works without enabling Rune's `woff2` feature).
+    ///
+    /// This is the recommended way to load app fonts under the opt-in `web-platform-text` feature,
+    /// alongside host-page `@font-face` rules. Once the browser finishes loading the face, Rune's
+    /// `document.fonts` watcher invalidates platform-face caches and redraws. Use
+    /// [`Self::css_font_url_with`] to pass CSS `weight` and `style` descriptors. On native it
+    /// behaves like [`Self::font_url`].
+    pub fn css_font_url(self, family: &str, url: &str) -> Self {
+        self.css_font_url_with(family, url, "", "")
+    }
+
+    /// [`Self::css_font_url`] with explicit CSS `FontFace` `weight` (for example `"400"` or
+    /// `"100 900"`) and `style` (for example `"normal"` or `"italic"`) descriptors. Empty strings
+    /// omit the descriptor so the browser uses its default. On native it behaves like
+    /// [`Self::font_url`].
+    pub fn css_font_url_with(self, family: &str, url: &str, weight: &str, style: &str) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut app = self;
+            let family = family.trim();
+            let url = url.trim();
+            if !family.is_empty() && !url.is_empty() {
+                app.css_font_urls.push((
+                    family.to_owned(),
+                    url.to_owned(),
+                    weight.trim().to_owned(),
+                    style.trim().to_owned(),
+                ));
+            }
+            app
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (family, weight, style);
+            self.font_url(url)
         }
     }
 

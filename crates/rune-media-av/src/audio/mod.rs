@@ -18,7 +18,7 @@ mod coreaudio_hal;
 mod fake_devices;
 pub(crate) mod input;
 #[cfg(target_os = "ios")]
-mod ios;
+pub(crate) mod ios;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
 mod machine;

@@ -197,6 +197,8 @@ pub struct VisualRareExtra {
     #[doc(hidden)] pub grid_color: Option<Color>,
     /// Single-element wall-clock dot-cycle grid (`El::dot_cycle`).
     #[doc(hidden)] pub dot_cycle: Option<Box<crate::el::DotCycle>>,
+    /// Externally shaped, positioned glyph run (`El::glyph_run`).
+    #[doc(hidden)] pub glyph_run: Option<Box<crate::el::GlyphRun>>,
     /// An RGBA image scaled into the element's rect, over the fill and shape.
     pub pixels: Option<crate::pixels::Pixels>,
     /// How `pixels` keeps its aspect ratio; `None` stretches it to the rect.
@@ -253,6 +255,8 @@ pub struct VisualRareExtra {
     /// `El::child_exit_opacity_motion`: explicit exit effects curve override (`opacity` and `blur`)
     /// for children removed in a commit.
     #[doc(hidden)] pub child_exit_opacity_motion: Option<Box<Anim>>,
+    /// `El::keep_own_exit`: ignore the parent's `child_exit` and exit curve overrides.
+    #[doc(hidden)] pub keep_own_exit: bool,
     /// `El::enter_delay`: seconds a new element holds its insertion effect before entering.
     #[doc(hidden)] pub enter_delay: f32,
     /// `El::exit_delay`: seconds a removed element holds at rest before its exit starts.
@@ -567,6 +571,7 @@ impl Empty for VisualRareExtra {
         grid_caret_color: None,
         grid_color: None,
         dot_cycle: None,
+        glyph_run: None,
         pixels: None,
         pixels_fit: None,
         pixels_wrap: None,
@@ -593,6 +598,7 @@ impl Empty for VisualRareExtra {
         child_exit: None,
         child_exit_motion: None,
         child_exit_opacity_motion: None,
+        keep_own_exit: false,
         enter_delay: 0.0,
         exit_delay: 0.0,
         flight_fit: FlightFit::Cover,
@@ -1102,6 +1108,7 @@ mod pool_tests {
         reject("border_dash_phase", |c| c.border_dash_phase = 1.0);
         reject("enter_delay", |c| c.enter_delay = 0.1);
         reject("exit_delay", |c| c.exit_delay = 0.1);
+        reject("keep_own_exit", |c| c.keep_own_exit = true);
         reject("flight_in_place", |c| c.flight_in_place = true);
         reject("hold_landing", |c| c.hold_landing = true);
         reject("icon_stroke_scale", |c| c.icon_stroke_scale = 2.0);

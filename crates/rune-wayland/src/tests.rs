@@ -37,7 +37,7 @@ use super::wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 #[cfg(feature = "wayland")]
 use super::wp::presentation_time::client::wp_presentation_feedback::WpPresentationFeedback;
 use super::xdg::shell::client::xdg_toplevel::XdgToplevel;
-use super::{Connection, Dispatch, QueueHandle};
+use super::{ConnectError, Connection, Dispatch, QueueHandle};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -74,9 +74,9 @@ fn wl_argument_and_array_abi_layout() {
 #[test]
 fn all_static_wl_interface_tables_are_consistent() {
     #[cfg(all(feature = "wayland", feature = "kde-blur"))]
-    assert_eq!(ALL_INTERFACES.len(), 93);
+    assert_eq!(ALL_INTERFACES.len(), 101);
     #[cfg(all(feature = "wayland", not(feature = "kde-blur")))]
-    assert_eq!(ALL_INTERFACES.len(), 91);
+    assert_eq!(ALL_INTERFACES.len(), 99);
     #[cfg(not(feature = "wayland"))]
     assert_eq!(ALL_INTERFACES.len(), 38);
     for iface in ALL_INTERFACES {
@@ -201,6 +201,19 @@ fn opcodes_signatures_and_destructors_match_spec() {
 
         let lock = ExtSessionLockV1::interface();
         assert!(lock.requests.iter().any(|r| r.name == "unlock_and_destroy" && r.is_destructor));
+
+        use super::wp::color_management::v1::client::{
+            wp_image_description_creator_params_v1::{self, WpImageDescriptionCreatorParamsV1},
+            wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
+        };
+        let creator = WpImageDescriptionCreatorParamsV1::interface();
+        let create_req = &creator.requests[wp_image_description_creator_params_v1::REQ_CREATE_OPCODE as usize];
+        assert_eq!(create_req.name, "create");
+        assert!(create_req.is_destructor);
+        let info = WpImageDescriptionInfoV1::interface();
+        let done_evt = &info.events[wp_image_description_info_v1::EVT_DONE_OPCODE as usize];
+        assert_eq!(done_evt.name, "done");
+        assert!(done_evt.is_destructor);
     }
 
     let dd = WlDataDevice::interface();
@@ -227,6 +240,10 @@ fn opcodes_signatures_and_destructors_match_spec() {
 fn wenum_enums_and_bitflags_behave_correctly() {
     assert_eq!(WEnum::<Transform>::from(1), WEnum::Value(Transform::_90));
     assert_eq!(WEnum::<Transform>::from(999), WEnum::Unknown(999));
+    let known_raw: u32 = WEnum::Value(Transform::_90).into();
+    let unknown_raw: u32 = WEnum::<Transform>::from(999).into();
+    assert_eq!(known_raw, 1);
+    assert_eq!(unknown_raw, 999);
     assert_eq!(u32::from(Transform::Flipped270), 7);
     assert_eq!(Format::Argb8888 as u32, 0);
     assert_eq!(Format::Xrgb8888 as u32, 1);
@@ -242,6 +259,8 @@ fn wenum_enums_and_bitflags_behave_correctly() {
     assert_eq!(Capability::from_bits(caps.bits()), Some(Capability::Keyboard));
     assert_eq!(Capability::from_bits(0x8000_0000), None);
     assert_eq!(WEnum::<Capability>::from(0x8000_0000), WEnum::Unknown(0x8000_0000));
+    assert_eq!(u32::from(WEnum::Value(Capability::Keyboard)), Capability::Keyboard.bits());
+    assert_eq!(u32::from(WEnum::<Capability>::from(0x8000_0000)), 0x8000_0000);
     assert_eq!(u32::from(DndAction::Copy | DndAction::Move), DndAction::Copy.bits() | DndAction::Move.bits());
 }
 
@@ -275,10 +294,38 @@ fn object_id_equality_and_error_formatting() {
         object_interface: "wl_surface".into(),
         message: "invalid buffer".into(),
     };
+    assert_eq!(
+        proto_err.to_string(),
+        "Protocol error 1 on object wl_surface@7: invalid buffer"
+    );
+    let empty_msg = ProtocolError {
+        code: 1,
+        object_id: 3,
+        object_interface: "wl_surface".into(),
+        message: String::new(),
+    };
+    assert_eq!(empty_msg.to_string(), "Protocol error 1 on object wl_surface@3");
     let err = WaylandError::Protocol(proto_err);
     assert!(err.clone().to_string().contains("wl_surface@7"));
     let disp = DispatchError::Backend(err);
     assert!(disp.to_string().contains("invalid buffer"));
+}
+
+#[test]
+fn preload_matches_library_availability_across_threads() {
+    let handle = std::thread::spawn(super::preload);
+    let local = super::preload();
+    let remote = handle.join().expect("preload thread panicked");
+    assert_eq!(local, remote);
+    assert_eq!(local, WaylandLib::get().is_some());
+
+    let (client, _server) = UnixStream::pair().expect("unix socket pair");
+    let conn = Connection::from_socket(client);
+    if local {
+        assert!(conn.is_ok());
+    } else {
+        assert_eq!(conn.err(), Some(ConnectError::NoWaylandLib));
+    }
 }
 
 #[test]

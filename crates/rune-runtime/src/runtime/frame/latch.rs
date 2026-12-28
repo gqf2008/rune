@@ -110,6 +110,7 @@ impl RuntimeCore {
                 || (cold.start_drag_out.is_some() && self.has_held_primary_drag())
                 || cold.drag_window
                 || cold.cursor_override.is_some_and(|c| c != self.pointer.cursor_override)
+                || cold.ime_area_override.is_some_and(|a| self.ime_area_override_changes(a))
                 || (self.host.titlebar.caption.is_some()
                     && cold.color_scheme.is_some_and(|scheme| {
                         let app = crate::runtime::host_hooks::app_color_scheme();
@@ -162,7 +163,7 @@ impl RuntimeCore {
         if (dirty_changed || retained_pending) && !local_only {
             app.notify_state_changed();
         }
-        if dirty_changed && !self.live_visible() {
+        if dirty_changed && self.drops_images_on_state_change() {
             self.drop_images();
         }
         (stale, minimize)
@@ -354,13 +355,17 @@ impl RuntimeCore {
             self.edit.pill_copy = None;
             self.edit.clear_single_caret_cache();
         }
-        if tx.take_cold(|cold| &mut cold.clear_offer) {
-            if self.copy_request.as_ref().is_some_and(|c| !c.is_secret() && c.clipboard_offer().is_some())
-                && let Some(old) = self.copy_request.take()
+        let clear_offer = tx.take_cold(|cold| &mut cold.clear_offer);
+        if !clear_offer.is_empty() {
+            if self.copy_request.as_ref().is_some_and(|c| !c.is_secret() && clear_offer.matches(c.offer_token()))
+                && let Some(mut old) = self.copy_request.take()
             {
                 old.fire_lost();
+                if let Some(id) = old.take_copy_image_id() {
+                    self.copy_image_result(id, Err(crate::CopyImageError::Superseded));
+                }
             }
-            self.edit.clear_offer_request = true;
+            self.edit.clear_offer_request.merge(clear_offer);
         }
         for superseded in tx.take_cold(|cold| &mut cold.superseded_copy_images).into_iter().filter_map(|cb| cb.take()) {
             self.edit.next_clipboard_read += 1;
@@ -398,9 +403,13 @@ impl RuntimeCore {
         self.latch_paste_requests(tx);
         let primary = tx.take_cold(|cold| &mut cold.primary_selection);
         #[cfg(any(target_os = "linux", any(test, feature = "test-helpers")))]
-        if let Some(provider) = primary { self.offer_primary(app, provider); }
+        match primary {
+            Some(crate::clipboard::tx::PrimaryOfferRequest::Text(provider)) => self.offer_primary(app, provider),
+            Some(crate::clipboard::tx::PrimaryOfferRequest::Formats(offer)) => self.offer_primary_formats(app, offer),
+            None => {}
+        }
         #[cfg(not(any(target_os = "linux", any(test, feature = "test-helpers"))))]
-        let _ = primary;
+        if let Some(crate::clipboard::tx::PrimaryOfferRequest::Formats(offer)) = primary { offer.fire_lost(); }
         if let Some(text) = tx.take_cold(|cold| &mut cold.find_copy) {
             self.edit.find_copy_request = Some(text);
         }
@@ -453,12 +462,20 @@ impl RuntimeCore {
         for (tag, fam) in script_updates { self.set_script_fallback(tag, fam.as_deref()); }
         let family_feature_updates = tx.take_cold(|cold| &mut cold.family_feature_updates);
         for (family, feats) in family_feature_updates { self.set_family_feature_list(&family, feats); }
+        let family_size_adjust_updates = tx.take_cold(|cold| &mut cold.family_size_adjust_updates);
+        for (family, factor) in family_size_adjust_updates {
+            match factor {
+                Some(f) => self.set_family_size_adjust(&family, f),
+                None => self.clear_family_size_adjust(&family),
+            }
+        }
         if let Some(srgb) = tx.take_cold(|cold| &mut cold.srgb_blend) { self.set_srgb_blend(srgb); }
         if let Some(depth) = tx.take_cold(|cold| &mut cold.wide_color_depth) { self.set_wide_color_depth(depth); }
         if let Some(paused) = tx.take_cold(|cold| &mut cold.animated_images_paused) { self.set_animated_images_paused(paused); }
         if let Some(on) = tx.take_cold(|cold| &mut cold.wheel_glide) { self.set_wheel_glide(on); }
         if let Some(curve) = tx.take_cold(|cold| &mut cold.wheel_curve) { self.set_wheel_curve(curve); }
         if let Some(on) = tx.take_cold(|cold| &mut cold.trackpad_momentum) { self.set_trackpad_momentum(on); }
+        if let Some(spec) = tx.take_cold(|cold| &mut cold.key_scroll) { self.set_key_scroll(spec); }
         #[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), any(test, feature = "test-helpers")))]
         if let Some(rewind) = tx.take_cold(|cold| &mut cold.rewind) { self.motion.set_rewind(rewind); }
         self.latch_focus(tx);
@@ -482,6 +499,9 @@ impl RuntimeCore {
         }
         if let Some(cursor) = tx.take_cold(|cold| &mut cold.cursor_override) {
             self.pointer.cursor_override = cursor;
+        }
+        if let Some(area) = tx.take_cold(|cold| &mut cold.ime_area_override) {
+            self.set_ime_area_override(area);
         }
         if let Some(title) = tx.take_cold(|cold| &mut cold.title) {
             let changed = self.host.window_title.current() != Some(title.as_str());

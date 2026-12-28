@@ -160,6 +160,7 @@ fn same_visual_rare_extra(
         grid_caret_color,
         grid_color,
         dot_cycle,
+        glyph_run,
         pixels,
         pixels_fit,
         pixels_wrap,
@@ -186,6 +187,7 @@ fn same_visual_rare_extra(
         child_exit,
         child_exit_motion,
         child_exit_opacity_motion,
+        keep_own_exit,
         enter_delay,
         exit_delay,
         flight_fit,
@@ -269,6 +271,7 @@ fn same_visual_rare_extra(
             _ => false,
         }
         && opt_box_eq(&a.dot_cycle, dot_cycle)
+        && opt_box_eq(&a.glyph_run, glyph_run)
         && a.pixels_fit == *pixels_fit && a.pixels_wrap == *pixels_wrap && a.pixels_tint == *pixels_tint && opt_rc_eq(&a.web_image, web_image) && a.image_filter == *image_filter && opt_rc_eq(&a.image_menu, image_menu) && a.effect == *effect && a.backdrop_blur == *backdrop_blur && opt_box_eq(&a.backdrop_color_matrix, backdrop_color_matrix)
         && match (&a.hover_within, hover_within) {
             (None, None) => true,
@@ -286,7 +289,7 @@ fn same_visual_rare_extra(
         && opt_box_eq(&a.scale_motion, scale_motion)
         && opt_box_eq(&a.text_color_motion, text_color_motion)
         && opt_box_eq(&a.rotate_motion, rotate_motion) && opt_box_eq(&a.rotate_y_motion, rotate_y_motion) && opt_box_eq(&a.rotate_x_motion, rotate_x_motion)
-        && opt_box_eq(&a.child_exit, child_exit) && opt_box_eq(&a.child_exit_motion, child_exit_motion) && opt_box_eq(&a.child_exit_opacity_motion, child_exit_opacity_motion) && a.enter_delay == *enter_delay && a.exit_delay == *exit_delay
+        && opt_box_eq(&a.child_exit, child_exit) && opt_box_eq(&a.child_exit_motion, child_exit_motion) && opt_box_eq(&a.child_exit_opacity_motion, child_exit_opacity_motion) && a.keep_own_exit == *keep_own_exit && a.enter_delay == *enter_delay && a.exit_delay == *exit_delay
         && a.flight_fit == *flight_fit
         && a.flight_in_place == *flight_in_place
         && a.launch_fill == *launch_fill
@@ -381,6 +384,8 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         animated_changes,
         unmirrored,
         lang,
+        text_wrap,
+        font_synthesis,
         width_leads,
         instant_entrances,
         mount_whole,
@@ -436,6 +441,7 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         maintain_visible,
         scroll_snap,
         scroll_physics,
+        key_scroll,
         on_path,
         data,
         expanded_memo: _,
@@ -469,6 +475,8 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         && a.animated_changes == *animated_changes
         && a.unmirrored == *unmirrored
         && a.lang == *lang
+        && a.text_wrap == *text_wrap
+        && a.font_synthesis == *font_synthesis
         && a.width_leads == *width_leads
         && a.instant_entrances == *instant_entrances
         && a.mount_whole == *mount_whole
@@ -541,6 +549,7 @@ fn same_el_rare(a: &crate::el::ElRare, b: &crate::el::ElRare, expanded_virtual_r
         && a.maintain_visible == *maintain_visible
         && a.scroll_snap == *scroll_snap
         && a.scroll_physics == *scroll_physics
+        && a.key_scroll == *key_scroll
         && opt_rc_eq(&a.on_path, on_path)
         && crate::el::data::same_el_data(&a.data, data)
 }
@@ -594,6 +603,7 @@ fn same_drop(a: &Option<Box<crate::el::DropSpec>>, b: &Option<Box<crate::el::Dro
                 on_drop,
                 on_drop_handles,
                 on_drop_text,
+                on_drop_offer,
                 accepts,
                 accepts_drag,
                 feedback,
@@ -608,6 +618,7 @@ fn same_drop(a: &Option<Box<crate::el::DropSpec>>, b: &Option<Box<crate::el::Dro
             opt_rc_eq(on_drop, &y.on_drop)
                 && opt_rc_eq(on_drop_handles, &y.on_drop_handles)
                 && opt_rc_eq(on_drop_text, &y.on_drop_text)
+                && opt_rc_eq(on_drop_offer, &y.on_drop_offer)
                 && opt_rc_eq(accepts, &y.accepts)
                 && opt_rc_eq(accepts_drag, &y.accepts_drag)
                 && opt_rc_eq(feedback, &y.feedback)

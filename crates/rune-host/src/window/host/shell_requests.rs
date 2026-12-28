@@ -128,6 +128,10 @@ impl Host {
         if self.release_gpu_minimized.is_some() && self.is_minimized_now() {
             self.note_window_minimized(crate::time::now());
         }
+        #[cfg(target_os = "macos")]
+        if self.is_minimized_now() {
+            self.note_hidden_surface_away(crate::time::now());
+        }
     }
 
     /// `Tx::set_title`: shows a title set since the window last showed one, hidden or covered
@@ -366,6 +370,18 @@ impl Host {
             return;
         }
         if !self.app.apply_network_watch_snapshot(status, watch_gen) {
+            return;
+        }
+        self.drain(event_loop, false);
+        self.publish();
+    }
+
+    /// Handles a desktop OS keyboard input source / IME update inside the window's turn scope.
+    #[doc(hidden)] pub fn input_source_changed_in_turn(&mut self, event_loop: &ActiveEventLoop, source: &crate::InputSource, watch_gen: u64) {
+        if !self.started || self.life.finished() || self.poll_gpu_loss() {
+            return;
+        }
+        if !self.app.apply_input_source_watch_snapshot(source, watch_gen) {
             return;
         }
         self.drain(event_loop, false);

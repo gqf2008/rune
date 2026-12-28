@@ -81,6 +81,7 @@ impl NodeCold {
     #[doc(hidden)] pub input: Option<Box<InputSpec>>,
     pub trace_name: Option<&'static str>,
     pub trace_namespace: Option<(&'static str, &'static str)>,
+    #[doc(hidden)] pub text_wrap: Option<crate::text::TextWrap>,
     #[doc(hidden)] pub ride_bottom: Option<crate::el::RowBottom>,
     #[doc(hidden)] pub live: Vec<crate::live::Bound>,
     /// Bitmask of `live_w_frac` / `live_h_frac` tracks kept readable after `retire_removed_nodes`
@@ -129,6 +130,8 @@ impl NodeCold {
     #[doc(hidden)] pub scroll_snap: Option<Box<crate::el::ScrollSnapSpec>>,
     /// `El::scroll_physics`: per-viewport touch and phased-trackpad physics override.
     #[doc(hidden)] pub scroll_physics: Option<crate::el::SharedScrollPhysics>,
+    /// `El::key_scroll`: per-viewport keyboard scrolling and `Tx::scroll_page` override.
+    #[doc(hidden)] pub key_scroll: Option<crate::el::KeyScroll>,
     /// `El::sticky_top`, `El::sticky_bottom` and `El::stuck_shadow`.
     #[doc(hidden)] pub sticky: Option<Box<crate::el::Sticky>>,
     #[doc(hidden)] pub growth: Option<Box<GrowthSpec>>,
@@ -163,6 +166,8 @@ impl NodeCold {
     #[doc(hidden)] pub hover_within_overflow: Option<Box<(Anim, Anim)>>,
     /// Overflow language when `Node::lang_idx == NodeTables::OVERFLOW`.
     #[doc(hidden)] pub lang_overflow: Option<crate::text::Language>,
+    /// Resolved inherited `El::font_synthesis` policy (default `FontSynthesis::ALL`).
+    #[doc(hidden)] pub font_synthesis: crate::text::FontSynthesis,
     /// Declarative native scroll-chrome driver registered via `PathBind::native_scroll_chrome`.
     #[doc(hidden)] pub scroll_chrome: Option<Rc<dyn crate::present::ScrollChromeDriver>>,
     #[cfg(debug_assertions)]
@@ -361,6 +366,7 @@ impl crate::cold::Empty for NodeRare {
         input: None,
         trace_name: None,
         trace_namespace: None,
+        text_wrap: None,
         ride_bottom: None,
         live: Vec::new(),
         retired_size_frac: 0,
@@ -405,6 +411,7 @@ impl crate::cold::Empty for NodeRare {
         maintain_visible: None,
         scroll_snap: None,
         scroll_physics: None,
+        key_scroll: None,
         sticky: None,
         growth: None,
         glide: None,
@@ -424,6 +431,7 @@ impl crate::cold::Empty for NodeRare {
         motion_overflow: None,
         hover_within_overflow: None,
         lang_overflow: None,
+        font_synthesis: crate::text::FontSynthesis::ALL,
         scroll_chrome: None,
         #[cfg(debug_assertions)]
         scroll_source: None,

@@ -155,10 +155,10 @@ pub mod live {
 pub use rune_core::{
     BackGestureEvent, BackSwipeEdge, BlendMode, BlurPolicy, Color, ColorMatrix, DateFieldFormat, DateOrder,
     DateSep, DecimalSymbols, Diagnostic, DiagnosticCode, DiagnosticGuard, DiagnosticSeverity,
-    DiagnosticSubsystem, GpuResourceUsage, Gradient, HourCycle, NetworkKind, NetworkStatus,
+    DiagnosticSubsystem, GpuResourceUsage, Gradient, HourCycle, InputConversionMode, InputSource, NetworkKind, NetworkStatus,
     RenderTier, RendererKind, Selector, SelectorInvalidator, Waker, Weekday, back_gesture,
     blend_mode, color, color_matrix, diagnostic, dirs, env, gradient, growth, hex, hour_cycle,
-    latest, locale, machine, marks, network, oklch, oklch_mapped, oklch_wide, oklcha,
+    input_source, latest, locale, machine, marks, network, oklch, oklch_mapped, oklch_wide, oklcha,
     oklcha_mapped, oklcha_wide, prefs, selector, sync, task, theme, time, tok, tracked,
 };
 pub use rune_shape as shape;
@@ -189,7 +189,7 @@ pub use rune_paint::{
     MAX_SHADER_UNIFORM_FLOATS, ShaderPending, ShaderSpec, ShaderStatus,
 };
 pub use rune_transfer::clipboard::{
-    ClipboardContent, ClipboardImage, ClipboardOffer, ClipboardReadCancel, ClipboardReadError, ClipboardReadOptions, ClipboardSubscription, ClipboardWrite,
+    ClipboardContent, ClipboardHandoffOutcome, ClipboardImage, ClipboardOffer, ClipboardOfferToken, ClipboardReadCancel, ClipboardReadError, ClipboardReadOptions, ClipboardSubscription, ClipboardWrite,
     CopyError, CopyImageError, SecretCopy, SecretState, WebFile,
 };
 pub use rune_transfer::drag_out::{
@@ -205,11 +205,12 @@ pub use edit::{
 };
 pub use rune_core::keys::KeyPlatform;
 pub use text::{
-    ColorSpan, ColumnPolicy, DecorationLine, DecorationStyle, FontSmoothing, HighlightKey, Icon,
+    ColorSpan, ColumnPolicy, DecorationLine, DecorationStyle, FontFace, FontSmoothing, FontSynthesis, FontWidth, HighlightKey, Icon,
     IconSource,
     InlineAlign, InlineBox, LazyFont, LineHeightMode, LineLayout, LineWidgetHeight, Link,
     LinkPaint, MiddleFit, MiddleTruncate, MiddleTruncateOptions, OwnedIcon, PositionedText, ScriptTag, Span, SpanBox,
-    SpanFamily, SpanStyle, SubpixelOrder, TextCase, TextColumns, TextDecoration, TextHighlight, TextTuning, WordBreak,
+    SpanFamily, SpanStyle, SubpixelOrder, TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder,
+    TextCase, TextColumns, TextDecoration, TextHighlight, TextTuning, TextWrap, WordBreak,
 };
 pub use shape::{Area, FillRule, LineCap, LineJoin, Path, PathCommand, Shape, StrokeStyle};
 pub use theme::Theme;
@@ -226,7 +227,7 @@ pub use chrome::Chrome;
 pub use clipboard::{ClipboardReadKind, ClipboardReadRequest};
 pub use el::MultiCaretClick;
 #[doc(hidden)] pub use el::PathBind;
-pub use el::layout_watch::{IntersectionEntry, IntersectionSpec, LayoutBound, LayoutBounds, ScrollPos, ScrollSource};
+pub use el::layout_watch::{IntersectionEntry, IntersectionSpec, LayoutBound, LayoutBounds, ScrollPhase, ScrollPos, ScrollSource};
 pub use el::motion::{MotionBlur, MotionIntent};
 pub use el::{
     A11yActionHandler, A11yTextAction, AcceptsDragHandler, AcceptsPayloadHandler, ActionHandler, AdaptiveGlyph, Align,
@@ -234,21 +235,22 @@ pub use el::{
     BackGestureHandler, BackdropBlur, BoolHandler, ButtonHandler, CaretShape, CaretStyle, Current, Cursor,
     CursorImage, Cycle, Direction, DotCycle, DotCycleDot, Drag, DragAutoScroll, DragEndHandler,
     DragHandler, DragPayloadHandler, DragPreviewHandler, DropDescription, DropDescriptionKind,
-    DropFeedback, DropFileHandlesHandler, DropFilesHandler, DropInfo, DropTextHandler, EditLens,
+    DropFeedback, DropFileHandlesHandler, DropFilesHandler, DropInfo, DropOffer, DropReadError,
+    DropReadRequest, DropTextHandler, EditLens,
     El, ElementShader, EnterKeyHint, EscapeBand, FieldMenuBuildHandler, FieldMenuPickHandler,
-    FileDragId, FocusGroupAxis, FocusGroupMove, GestureArenaHandler, GridAutoFlow, GridRow,
+    FileDragId, FocusGroupAxis, FocusGroupMove, GestureArenaHandler, GlyphRun, GridAutoFlow, GridRow,
     GridSection, GridSectionItem, GridTrack, GrowthSpec, HasPopup, HelpKey, HostMomentum,
     HostTrackpadScrollPhysics, HoverOffsetHandler,
     ImePurpose, InlineIcon, InlineImage, InlineTextStr, InputCause, InputCopyHandler, InputMode,
     InputPasteHandler, InputPress, InputPressHandler, IntoPressHandler, IntoTextStr, JustifyItems,
-    JustifySelf, KeyHandler, KeyboardDismissMode, LargeContentSpec, LayoutHandler, LineFill,
+    JustifySelf, KeyHandler, KeyScroll, KeyboardDismissMode, LargeContentSpec, LayoutHandler, LineFill,
     LinkFocusHandler, LinkHandler, LinkHoverHandler, LinkSecondaryHandler, LiveRegion,
     MagicTapHandler, MagnifyHandler, MaintainVisibleContentPosition, OptionAsAlt, Orientation, Outline, OverlayTarget,
     OverscrollBehavior, PasteContentHandler, PasteHandler, PayloadDragEndHandler,
     PayloadDragStartHandler, PayloadDropHandler, PayloadHoverHandler, Phase, PhysicalInputHandler,
     PillPressHandler, PillStyle, PointerEvent, PointerHandler, PointerKind, PointerLockHandler,
     PointerMetrics, PointerPress, PressActivation, RadialRadius, RevealUnit, RotateHandler,
-    ScaleMode, ScreenScale, ScrollAnchor, ScrollBoolHandler, ScrollFade, ScrollFling, ScrollGlide,
+    ScaleMode, ScreenScale, ScrollAlign, ScrollAnchor, ScrollBoolHandler, ScrollFade, ScrollFling, ScrollGlide,
     ScrollMotion, ScrollPhysics, ScrollPhysicsBounds, ScrollSnapAlign, ScrollSnapAxis,
     ScrollSnapHandler, ScrollSnapStop, ScrollSnapType, ScrollSpec, SecretEditLens,
     SelectionChangeHandler, SelectionMenuBuildHandler, SelectionMenuPickHandler, SelectionStyle,
@@ -260,7 +262,7 @@ pub use el::{
     ValueHandler, VirtualFill, VirtualItems,
     VisibleRows, VisibleRowsDetailHandler, VisibleRowsHandler, WakeKey, WebTrackpadScrollPhysics, WheelForward, WheelHandler, WritingTools,
     anchor_rect, anchor_rect_in, auto_grow, canvas, canvas_live, canvas_vector, canvas_vector_fit, canvas_with,
-    canvas_with_live, col, col_reverse, edit_access, edit_access_opt, effect, el, grid, hairline,
+    canvas_with_live, col, col_reverse, edit_access, edit_access_opt, effect, el, glyph_run, grid, hairline,
     icon, lottie, lottie_fit, lottie_static, positioned_text, rich, rich_shared, row, row_reverse,
     rule, secret_edit_access, secret_edit_access_opt, secret_input, spacer, text, text_input,
     text_static,
@@ -316,7 +318,7 @@ pub use runtime::{
     DisplayFeatureOcclusion, DisplayFeatureOrientation, DisplayFeatureState, EdrHeadroom,
     ElementInfo, Env, HelpLook, HighlightAnchor, HighlightLayout, HighlightLayoutBatch,
     HighlightLayoutQuery, ImageMenu, KeyboardCurve, KeyboardShift, LayoutNode, Pick, Picked, Provided, RawPointerInput,
-    ResolvedTextStyle, SelectedText, SelectionChange, StaticHtmlError, StaticHtmlOptions,
+    ResolvedTextStyle, SelectedText, SelectionChange, ShownLink, StaticHtmlError, StaticHtmlOptions,
     StaticHtmlSnapshot, TextCaretGeometry, TextHit, TextLine, TextMark, TextSelection, TouchHandleAnchor, TouchPhase,
     TouchSelectionHandle, TouchSelectionKind, TouchSelectionSnapshot, VirtualDocumentCopyRange,
     VirtualDocumentEndpoint, VirtualEndpointGeometry, VirtualEndpointState, VirtualRangeGeometry,
@@ -328,7 +330,8 @@ pub use runtime::{
 pub use share::{Share, ShareError, ShareResult};
 pub use shortcuts::{
     DEFAULT_DOUBLE_PRESS_INTERVAL, DoublePress, GlobalShortcutEvent, PhysicalKeyCode, Shortcut,
-    ShortcutError, ShortcutId, ShortcutModifier, ShortcutPhase, modifier_keycaps,
+    ShortcutError, ShortcutId, ShortcutModifier, ShortcutPhase, keyboard_layout_generation,
+    modifier_keycaps,
 };
 pub use states::{StateAccess, StateRef};
 pub use system_material::{

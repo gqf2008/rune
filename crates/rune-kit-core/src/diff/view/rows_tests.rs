@@ -394,37 +394,37 @@ fn split_hover_tracking_distinguishes_sides_and_rows_with_compact_keys() {
         st.keys[0], st.keys[1], st.keys[2], st.keys[3], st.keys[4], st.keys[5], st.keys[6],
     ];
 
-    assert!(st.hover_text(Side::Old, k1, true));
-    assert!(!st.hover_text(Side::Old, k1, true));
+    assert!(st.hover_text(Side::Old, k1, true, false));
+    assert!(!st.hover_text(Side::Old, k1, true, false));
     assert_eq!(st.copy_side(), Side::Old);
 
     // Entering the right half of the same split row keeps Side::Old, and leaving only the right
     // half must leave (Side::Old, k1) tracked.
-    assert!(!st.hover_text(Side::New, k1, true));
+    assert!(!st.hover_text(Side::New, k1, true, false));
     assert_eq!(st.copy_side(), Side::Old);
-    assert!(!st.hover_text(Side::New, k1, false));
-    assert!(!st.hover_text(Side::New, k2, true));
+    assert!(!st.hover_text(Side::New, k1, false, false));
+    assert!(!st.hover_text(Side::New, k2, true, false));
     assert_eq!(st.copy_side(), Side::Old);
 
     // Once (Side::Old, k1) leaves, entering a Side::New cell switches copy_side to Side::New.
-    assert!(!st.hover_text(Side::Old, k1, false));
-    assert!(st.hover_text(Side::New, k2, true));
+    assert!(!st.hover_text(Side::Old, k1, false, false));
+    assert!(st.hover_text(Side::New, k2, true, false));
     assert_eq!(st.copy_side(), Side::New);
-    assert!(!st.hover_text(Side::New, k2, false));
+    assert!(!st.hover_text(Side::New, k2, false, false));
 
     // Spill past SmallVec's 4 inline slots and verify every entered key remains tracked.
-    assert!(st.hover_text(Side::Old, k1, true));
+    assert!(st.hover_text(Side::Old, k1, true, false));
     for k in [k2, k3, k4, k5] {
-        assert!(!st.hover_text(Side::Old, k, true));
+        assert!(!st.hover_text(Side::Old, k, true, false));
     }
-    assert!(!st.hover_text(Side::New, k6, true));
+    assert!(!st.hover_text(Side::New, k6, true, false));
     for k in [k1, k2, k3, k4] {
-        assert!(!st.hover_text(Side::Old, k, false));
+        assert!(!st.hover_text(Side::Old, k, false, false));
     }
-    assert!(!st.hover_text(Side::New, k6, true));
+    assert!(!st.hover_text(Side::New, k6, true, false));
     assert_eq!(st.copy_side(), Side::Old);
-    assert!(!st.hover_text(Side::Old, k5, false));
-    assert!(st.hover_text(Side::New, k6, true));
+    assert!(!st.hover_text(Side::Old, k5, false, false));
+    assert!(st.hover_text(Side::New, k6, true, false));
     assert_eq!(st.copy_side(), Side::New);
 }
 
@@ -610,20 +610,31 @@ fn word_break_reflows_wrapped_hangul_lines_across_row_memos() {
     struct App {
         diff: DiffState,
         mode: rune::WordBreak,
+        font: rune::TextStyle,
     }
     fn view(s: &App, _: &mut Cx<App>) -> El {
         let k = Kit::neutral(true);
         let dv = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
             .line_numbers(DiffNumbers::New)
+            .code_font(s.font)
             .word_break(s.mode);
         col().w_full().h_full().child(dv.build(s, &k))
     }
 
-    let line = format!("{}\n", "가나다라마바사아자차카타파하".repeat(4));
+    let word = "가나다라마바사아자차";
+    let font = rune::TextStyle::new(13.0, 400.0).lh(20.0);
+    let (_, word_w) = rune::text::content_widths(word, &[], font);
+    let line = format!("{}\n", [word; 6].join(" "));
     let mut diff = DiffState::new(vec![FileDiff::from_texts("a.md", "", &line)]);
     diff.set_wrap(true);
+    let gutter_w = DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff)
+        .line_numbers(DiffNumbers::New)
+        .code_font(font)
+        .annotation_gutter_w(&diff, 0);
+    // Room for ~1.75 words: Normal splits mid-word across fewer rows; KeepHangul breaks at spaces (one word per row).
+    let width = (gutter_w + super::CODE_PAD.0 + super::CODE_PAD.1 + word_w * 1.75).ceil();
 
-    let mut rt = Runtime::new(App { diff, mode: rune::WordBreak::Normal }, view, (220.0, 400.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(App { diff, mode: rune::WordBreak::Normal, font }, view, (width, 400.0), Env::new(true, 1.0));
     rt.frame(0.0);
     settle(&mut rt);
     let text_h = |rt: &Runtime<App>| {
@@ -635,11 +646,168 @@ fn word_break_reflows_wrapped_hangul_lines_across_row_memos() {
     rt.frame(0.0);
     settle(&mut rt);
     let keep_h = text_h(&rt);
-    assert!(keep_h * 1.5 < normal_h, "KeepHangul must keep Hangul word on one line: normal={normal_h}, keep={keep_h}");
+    assert!(keep_h > normal_h, "KeepHangul must keep Hangul words intact across spaces: normal={normal_h}, keep={keep_h}");
 
     rt.update(|s, _| s.mode = rune::WordBreak::Normal);
     rt.frame(0.0);
     settle(&mut rt);
     let back_h = text_h(&rt);
     assert!((back_h - normal_h).abs() < 0.5, "toggling back to Normal must restore height: {normal_h} vs {back_h}");
+}
+
+#[test]
+fn wrapped_long_unbroken_string_continues_on_next_row() {
+    struct App {
+        diff: DiffState,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        col().w_full().h_full().child(
+            DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff).build(s, &k),
+        )
+    }
+
+    let token = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".repeat(2);
+    let old = format!("checksum = \"{token}\"\n");
+    let new = format!("digest = \"{token}\"\n");
+    for (mode, suffix) in [(DiffMode::Unified, "df0.n1/code/text"), (DiffMode::Split, "df0.o1/new/code/text")] {
+        let mut diff = DiffState::new(vec![FileDiff::from_texts("demo.toml", &old, &new)]);
+        diff.set_mode(mode);
+        diff.set_wrap(false);
+        let mut rt = Runtime::new(App { diff }, view, (440.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        settle(&mut rt);
+        let text_h = |rt: &Runtime<App>| {
+            rt.elements().into_iter().find(|e| e.path.ends_with(suffix)).expect("rendered code text").rect[3]
+        };
+        let unwrapped_h = text_h(&rt);
+
+        rt.update(|s, _| s.diff.set_wrap(true));
+        rt.frame(0.0);
+        settle(&mut rt);
+        let wrapped_h = text_h(&rt);
+        assert!(
+            wrapped_h >= unwrapped_h * 2.5,
+            "{mode:?}: long unbroken string must wrap onto multiple rows: unwrapped={unwrapped_h}, wrapped={wrapped_h}"
+        );
+    }
+}
+
+#[test]
+fn handlers_version_rebuilds_memoised_rows_keeping_focus_and_scroll() {
+    struct App {
+        panes: [DiffState; 2],
+        pane: usize,
+        use_version: bool,
+        fetches: Vec<(usize, usize)>,
+        comments: Vec<usize>,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let k = Kit::neutral(true);
+        let pane = s.pane;
+        let mut dv = DiffView::new(move |a: &App| &a.panes[pane], move |a: &mut App| &mut a.panes[pane])
+            .focusable(true)
+            .on_fetch_text(move |a: &mut App, f, _| a.fetches.push((pane, f)))
+            .on_comment(move |a: &mut App, _, _| a.comments.push(pane));
+        if s.use_version {
+            dv = dv.handlers_version(pane);
+        }
+        col().w_full().h_full().child(dv.build(s, &k))
+    }
+
+    let old: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    let mut new_lines: Vec<String> = (1..=60).map(|i| format!("line {i}\n")).collect();
+    new_lines[9] = "changed 10\n".into();
+    for (i, line) in new_lines.iter_mut().enumerate().take(50).skip(20) {
+        *line = format!("changed {}\n", i + 1);
+    }
+    let patch = FileDiff::from_texts("src/a.rs", &old, &new_lines.concat()).patch();
+    let files = crate::diff::parse(&patch);
+
+    // Without handlers_version, moving DiffState to pane 1 leaves the memoised gap row bound to pane 0.
+    let mut stale = Runtime::new(
+        App {
+            panes: [DiffState::new(files.clone()), DiffState::default()],
+            pane: 0,
+            use_version: false,
+            fetches: Vec::new(),
+            comments: Vec::new(),
+        },
+        view,
+        (720.0, 300.0),
+        Env::new(true, 1.0),
+    );
+    stale.frame(0.0);
+    settle(&mut stale);
+    stale.update(|s, _| {
+        s.panes[1] = std::mem::take(&mut s.panes[0]);
+        s.pane = 1;
+    });
+    stale.frame(0.0);
+    settle(&mut stale);
+    assert!(stale.find("diff/scroll/rows/df0.g0/inner/expand/All").is_some());
+    stale.click("diff/scroll/rows/df0.g0/inner/expand/All");
+    assert!(stale.state.fetches.is_empty(), "without handlers_version, stale pane-0 closure sees no diff");
+
+    // With handlers_version, gap and line rows pick up pane 1's closures while focus and scroll stay.
+    let mut rt = Runtime::new(
+        App {
+            panes: [DiffState::new(files), DiffState::default()],
+            pane: 0,
+            use_version: true,
+            fetches: Vec::new(),
+            comments: Vec::new(),
+        },
+        view,
+        (720.0, 300.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    settle(&mut rt);
+    rt.key(rune::KeyEvent::from(rune::Key::Tab));
+    settle(&mut rt);
+    let diff_focused = |rt: &Runtime<App>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some("diff") && e.focused);
+    assert!(diff_focused(&rt), "diff root should take focus");
+
+    rt.update(|s, _| {
+        s.panes[1] = std::mem::take(&mut s.panes[0]);
+        s.pane = 1;
+    });
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert!(diff_focused(&rt), "changing handlers_version must keep focus");
+
+    rt.click("diff/scroll/rows/df0.g0/inner/expand/All");
+    assert_eq!(rt.state.fetches, vec![(1, 0)], "gap row must invoke pane 1's on_fetch_text");
+
+    let plus = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.path.ends_with("/plus") && e.rect[1] > 40.0 && e.rect[1] + e.rect[3] < 280.0)
+        .expect("visible line comment button");
+    let (px, py) = (plus.rect[0] + plus.rect[2] * 0.5, plus.rect[1] + plus.rect[3] * 0.5);
+    rt.pointer_move(px, py);
+    settle(&mut rt);
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    settle(&mut rt);
+    assert_eq!(rt.state.comments, vec![1], "line row must invoke pane 1's on_comment");
+
+    rt.wheel(300.0, 150.0, -160.0);
+    settle(&mut rt);
+    let rows_top = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with("diff/scroll/rows")).expect("rows element").rect[1];
+    let rows_y = rows_top(&rt);
+    assert!(rows_y < -20.0, "expected diff to scroll down, got rows_y={rows_y}");
+    rt.update(|s, _| {
+        s.panes[0] = std::mem::take(&mut s.panes[1]);
+        s.pane = 0;
+    });
+    rt.frame(0.0);
+    settle(&mut rt);
+    let rows_y_after = rows_top(&rt);
+    assert!(
+        (rows_y_after - rows_y).abs() < 0.5,
+        "changing handlers_version must keep scroll position: before={rows_y}, after={rows_y_after}"
+    );
 }

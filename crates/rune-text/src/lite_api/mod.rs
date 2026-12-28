@@ -146,12 +146,14 @@ pub use cursor::{
     visual_step,
 };
 pub use deco::{
-    Deco, DecoPattern, PaintedDeco, PaintedDecoKind, PillIcon, SPAN_RADIUS, band_glyphs_exceed,
-    bare_icons, bare_icons_in_lines, certified_run_x_limits, custom_fragment_byte_range, line_end,
-    line_fragment_byte_range, ltr_units, mono_center_shift_px, pill_chip_boxes, pill_chips,
-    pill_chips_with_images, pill_chips_with_images_in_lines, snap_custom_range,
-    snap_range_to_clusters, span_box_decorations, span_box_decorations_in_lines, underline_edges,
-    underline_edges_with_end, wrapped_edge_pads,
+    Deco, DecoPattern, PaintedDeco, PaintedDecoKind, PillIcon, SPAN_RADIUS, UnderlineBounds,
+    auto_underline_offset, auto_underline_thickness, band_glyphs_exceed, bare_icons,
+    bare_icons_in_lines, certified_run_x_limits, custom_fragment_byte_range,
+    for_each_skip_ink_segment, line_end, line_fragment_byte_range, ltr_units, mono_center_shift_px,
+    pill_chip_boxes, pill_chips, pill_chips_with_images, pill_chips_with_images_in_lines,
+    snap_custom_range, snap_range_to_clusters, span_box_decorations, span_box_decorations_in_lines,
+    underline_bounds, underline_edges, underline_edges_with_end, underline_metrics,
+    wrapped_edge_pads,
 };
 pub use dir::{
     Direction, Flow, TextDir, collapse_whitespace, collapse_whitespace_owned, first_strong_char,
@@ -173,7 +175,7 @@ pub use fontdb::woff2::{
     MAX_WOFF2_DECOMPRESSED_BYTES, Woff2Error, decode_woff2, decode_woff2_with_limit, is_woff2,
 };
 pub use fonts::face_weights::{self, FaceWeights, set_face_weights};
-pub use fonts::full_faces::{self, add_font, add_static_font};
+pub use fonts::full_faces::{self, add_font, add_font_with, add_static_font, add_static_font_with};
 pub use fonts::on_demand::{
     self, LazyFont, register_lazy_font, register_lazy_font_for, register_lazy_font_with,
 };
@@ -182,19 +184,23 @@ pub use fonts::system_fonts::{
     set_system_fonts, system_fonts_enabled,
 };
 pub use fonts::{
-    FamilyFeatureMap, ScriptFallbackMap, ScriptTag, TextEmojiFallback, ThreadLanguageGuard, build_family_feature_map,
-    build_script_map, choose_all_family_features, choose_emoji_family, choose_families,
-    choose_family_feature_list, choose_family_features, choose_script_fallback,
-    choose_script_fallbacks, clear_family_features, clear_script_fonts, compare_names,
-    is_keyboard_symbol, is_pictographic, normalize_emoji_family, normalize_family_feature_key,
-    normalize_feature_list, parse_script_families, register_lazy_pua_fonts, resolved_family_of,
-    set_all_family_features, set_family_features, set_language, set_script_fonts,
+    FamilyFeatureMap, FamilySizeAdjustMap, FontFace, ScriptFallbackMap, ScriptTag,
+    TextEmojiFallback, ThreadLanguageGuard, build_family_feature_map, build_script_map,
+    choose_all_family_features, choose_all_family_size_adjust, choose_emoji_family,
+    choose_families, choose_family_feature_list, choose_family_features, choose_family_size_adjust,
+    choose_script_fallback, choose_script_fallbacks, clear_family_features,
+    clear_family_size_adjust, clear_script_fonts, compare_names, is_keyboard_symbol,
+    is_pictographic, normalize_emoji_family, normalize_family_feature_key,
+    normalize_family_size_adjust, normalize_feature_list, parse_script_families,
+    register_lazy_pua_fonts, resolved_family_of, set_all_family_features, set_family_features,
+    set_family_size_adjust, set_language, set_script_fonts,
 };
 pub use hash::{
     HangingIndent, LineLayout, Source as CaseSource, TextCase, byte_ordered, directed, elide_key,
     last_line_fill, layout_height, layout_height_with_mode, mix_element_features,
     mix_family_features, mix_inline_boxes, mix_language, mix_line_height_mode, mix_line_layouts,
-    mix_line_widgets, mix_mono_tab_columns, mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, mix_word_break,
+    mix_line_widgets, mix_mono_tab_columns, mix_no_wrap_ranges, mix_span_boxes, mix_span_styles,
+    mix_font_extras, mix_text_box_trim, mix_word_break,
     pretty_wrap, set_pretty_wrap, shape_key, shape_key_certified, spec_height,
     spec_height_with_mode, stream_height_lag, text_hash, text_hash_certified, text_width,
     trim_line_layouts,
@@ -207,7 +213,8 @@ pub use icon::{
 };
 pub use layout::{
     CachedElision, ColumnLayout, ColumnPolicy, ColumnSlice, DEFAULT_MONO_TAB_COLUMNS, Keep,
-    LayoutId, RichLayoutOptions, Run, RunLayout, TabularGlyphs, TextColumns, TextInput, WordBreak,
+    FontSynthesis, FontWidth, LayoutId, RichLayoutOptions, Run, RunLayout, TabularGlyphs, TextBoxEdge, TextBoxOver,
+    TextBoxTrim, TextBoxUnder, TextColumns, TextInput, TextWrap, WordBreak,
 };
 pub use locales::{GenericFamily, Language, Script, Synthesis};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

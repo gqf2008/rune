@@ -20,6 +20,8 @@ use crate::a11y::roles;
 #[doc(hidden)] pub mod actions;
 #[cfg(any(any(test, feature = "test-helpers"), target_arch = "wasm32"))]
 #[doc(hidden)] pub mod focus;
+#[cfg(any(any(test, feature = "test-helpers"), target_arch = "wasm32"))]
+#[doc(hidden)] pub mod hook;
 #[cfg(any(feature = "json", target_arch = "wasm32", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub mod patch;
 #[cfg(any(any(test, feature = "test-helpers"), target_arch = "wasm32"))]
@@ -66,6 +68,7 @@ struct FrameStamp {
     is_page: bool,
     #[doc(hidden)] pub web_automation: bool,
     web_focus_default: bool,
+    labelled_buttons_keep_text: bool,
     #[doc(hidden)] pub has_portal: bool,
     scroll_digest: u64,
     positioned_digest: u64,

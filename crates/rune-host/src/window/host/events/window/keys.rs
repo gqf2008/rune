@@ -135,6 +135,8 @@ impl Host {
         }
         #[cfg(target_os = "windows")]
         if !focused { self.cancel_direct_manipulation(); }
+        #[cfg(target_os = "macos")]
+        if !focused { self.drain_momentum_pace(); }
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         let keep_app_drag = !focused
             && self.wayland
@@ -189,8 +191,12 @@ impl Host {
                     crate::time::now() + crate::window::surface::pacing::OCCLUDED_RETRY,
                 ));
             }
-        } else if !focused && !self.life.finished() && self.is_minimized_now() {
+            if !self.is_away_for_hidden_surface() && self.note_hidden_surface_shown() && let Some(w) = self.win.as_ref() {
+                w.request_redraw();
+            }
+        } else if !focused && !self.life.finished() && self.is_away_for_hidden_surface() {
             self.shrink_macos_unseen_drawable();
+            self.note_hidden_surface_away(crate::time::now());
         }
         if self.release_gpu_minimized.is_some() && !self.life.finished() && self.win.is_some() {
             if focused && !self.is_minimized_now() {
@@ -205,8 +211,24 @@ impl Host {
     #[doc(hidden)] pub fn on_modifiers_changed(&mut self, m: winit::event::Modifiers) {
         let Some(l) = self.win.as_mut() else { return };
         let app = &mut *self.app;
+        #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "dbus")))]
+        let prev_mods = self.mods;
         #[cfg_attr(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(unused_mut))]
         let mut redraw = app.modifiers(&mut self.mods, m.state());
+        #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "dbus")))]
+        {
+            use winit::keyboard::ModifiersState;
+            #[cfg(target_os = "windows")]
+            let mask = ModifiersState::SHIFT | ModifiersState::CAPS_LOCK;
+            #[cfg(all(target_os = "linux", feature = "dbus"))]
+            let mask = ModifiersState::SHIFT
+                | ModifiersState::CAPS_LOCK
+                | ModifiersState::CONTROL
+                | ModifiersState::SUPER;
+            if (prev_mods ^ m.state()).intersects(mask) {
+                crate::platform::input_source::mark_dirty_in_turn();
+            }
+        }
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if self.wayland && app.rt().dragging_files() {
             redraw |= app.rt_mut().update_drag_mods(crate::window::map_mods(self.mods));
@@ -275,6 +297,10 @@ impl Host {
         }
         #[cfg(target_os = "windows")]
         self.sync_windows_input_pane_focus();
+        #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "dbus")))]
+        if focused {
+            crate::platform::input_source::mark_dirty_in_turn();
+        }
     }
 
     #[doc(hidden)] pub fn on_keyboard_input(&mut self, event_loop: &ActiveEventLoop, event: winit::event::KeyEvent) {
@@ -291,6 +317,17 @@ impl Host {
         #[cfg(target_os = "windows")]
         if event.state == ElementState::Pressed {
             self.note_windows_hardware_key();
+        }
+        #[cfg(target_os = "windows")]
+        if matches!(
+            event.physical_key,
+            winit::keyboard::PhysicalKey::Code(
+                winit::keyboard::KeyCode::ShiftLeft
+                    | winit::keyboard::KeyCode::ShiftRight
+                    | winit::keyboard::KeyCode::CapsLock
+            )
+        ) {
+            crate::platform::input_source::mark_dirty_in_turn();
         }
         let Some(l) = self.win.as_mut() else { return };
         let app = &mut *self.app;

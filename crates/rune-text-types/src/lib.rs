@@ -12,6 +12,7 @@ pub mod css;
 pub mod direction;
 pub mod edit;
 pub mod engine_types;
+pub mod external_glyph;
 pub mod font_types;
 pub mod hash;
 pub mod icon;
@@ -52,19 +53,23 @@ pub use engine_types::{
     Alignment, AlignmentOptions, BaseDirection, BoundingBox, BreakReason, InlineBoxKind,
     LineHeight, VerticalAlign,
 };
+pub use external_glyph::{ExternalFont, ExternalGlyph};
+pub use font_types::FontFace;
 pub use font_types::LazyFont;
 pub use font_types::TextEmojiFallback;
 #[doc(hidden)]
 pub use font_types::{
-    FamilyFeatureMap, ScriptFallbackMap, ScriptTag, build_family_feature_map, build_script_map,
-    is_keyboard_symbol, is_pictographic, normalize_emoji_family, normalize_family_feature_key,
-    normalize_feature_list, parse_script_families,
+    FamilyFeatureMap, FamilySizeAdjustMap, ScriptFallbackMap, ScriptTag, build_family_feature_map,
+    build_script_map, is_keyboard_symbol, is_pictographic, normalize_emoji_family,
+    normalize_family_feature_key, normalize_family_size_adjust, normalize_feature_list,
+    normalize_unicode_ranges, parse_script_families, unicode_ranges_contain,
 };
 #[doc(hidden)]
 pub use hash::{
     byte_ordered, directed, elide_key, mix_element_features, mix_family_features, mix_inline_boxes,
     mix_language, mix_line_height_mode, mix_line_layouts, mix_line_widgets, mix_mono_tab_columns,
-    mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, mix_word_break, shape_key, shape_key_certified,
+    mix_font_extras, mix_no_wrap_ranges, mix_span_boxes, mix_span_styles, mix_text_box_trim, mix_word_break,
+    shape_key, shape_key_certified,
 };
 pub use hash::{text_hash, text_hash_certified};
 pub use icon::{
@@ -74,6 +79,7 @@ pub use icon::{
 };
 #[doc(hidden)]
 pub use icon::{Facing, IconCacheKey, IconKind};
+pub use locale::{FontSynthesis, FontWidth};
 #[doc(hidden)]
 pub use locale::{GenericFamily, Language, Script, Synthesis};
 pub use positioned::PositionedText;
@@ -95,7 +101,8 @@ pub use span::{
     CertifiedSpans, ColorSpan, DecorationLine, DecorationStyle, HighlightKey, InlineAlign,
     InlineBox,
     LineHeightMode, LineWidgetHeight, Link, LinkPaint, PillChip, PillMetrics, Replace, SPAN_RADIUS,
-    Span, SpanBox, SpanFamily, SpanProof, SpanProofStats, SpanStyle, TextDecoration, TextHighlight, WordBreak,
+    Span, SpanBox, SpanFamily, SpanProof, SpanProofStats, SpanStyle, TextBoxEdge, TextBoxOver,
+    TextBoxTrim, TextBoxUnder, TextDecoration, TextHighlight, TextWrap, WordBreak,
     reset_span_proof_stats, span_proof_stats,
 };
 pub use spec::{

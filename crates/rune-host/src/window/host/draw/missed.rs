@@ -229,6 +229,8 @@ impl Host {
     /// reports with no event lands here first, and the frame that next draws settles.
     #[doc(hidden)] pub fn covered_frame(&mut self) {
         self.reset_frame_hold();
+        #[cfg(target_os = "macos")]
+        self.drain_momentum_pace();
         let Some(l) = self.win.as_mut() else { return };
         l.timer_frame.no_longer_quiet();
         l.timer_frame.drawn();
@@ -240,21 +242,23 @@ impl Host {
         // While the Windows session is inactive or OS-notified system occlusion is active, retain
         // repaint intent as `Deferred` without re-arming a wake timer until recovery.
         #[cfg(target_os = "windows")]
-        if shown && self.life.covered() && !l.minimized() {
-            let defer = self.life.covered_by(Cover::System)
-                || crate::platform::win32::hwnd(&l.window)
-                    .is_some_and(crate::platform::win32::dpi_drag::cached_system_occluded)
-                || crate::platform::win32::occlusion::is_session_inactive_for_desktop();
+        let draws_covered = if shown && self.life.covered() && !l.minimized() {
+            let defer = crate::window::win32::look::covered_draw_deferred(self.life, l);
             l.covered_draw = crate::window::win32::look::step_covered_draw_asked(
                 l.covered_draw,
                 defer,
                 crate::time::now(),
             );
-        }
+            crate::window::win32::look::draws_while_covered(self.life, false, defer)
+        } else {
+            false
+        };
         self.land_frame();
         self.land_opacity_if_occluded();
         if shown {
             self.app.set_live_visible(false);
+            #[cfg(target_os = "windows")]
+            self.app.rt_mut().set_draws_while_covered(draws_covered);
             self.app.covered_wake();
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
             if let Some(l) = self.win.as_ref() {

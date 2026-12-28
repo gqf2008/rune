@@ -50,6 +50,17 @@ impl IdlePaintStamp {
         }
     }
 
+    #[inline]
+    #[doc(hidden)] pub fn matches_ignoring_live_text(self, other: Self) -> bool {
+        Self {
+            live_paint_text_gen: 0,
+            ..self
+        } == Self {
+            live_paint_text_gen: 0,
+            ..other
+        }
+    }
+
     #[cfg(all(
         debug_assertions,
         not(any(feature = "retained-paint", test, feature = "test-helpers")),
@@ -71,11 +82,18 @@ impl RuntimeCore {
     /// versioned shape nodes in [`Self::compute_idle_paint_stamp`].
     #[inline]
     #[doc(hidden)] pub fn idle_stamp_scalars_match(&self, prev: IdlePaintStamp) -> bool {
+        prev.live_paint_text_gen == self.frame.live_paint_text_gen
+            && self.idle_stamp_scalars_match_ignoring_live_text(prev)
+    }
+
+    /// Like [`Self::idle_stamp_scalars_match`], ignoring `live_paint_text_gen` for fixed-box
+    /// in-place `El::live_text` splicing.
+    #[inline]
+    #[doc(hidden)] pub fn idle_stamp_scalars_match_ignoring_live_text(&self, prev: IdlePaintStamp) -> bool {
         prev.commits == self.commit.commits
             && prev.nodes_gen == self.tree.nodes_gen()
             && prev.node_count == self.tree.live_len()
             && prev.build_gen == self.tree.build_gen
-            && prev.live_paint_text_gen == self.frame.live_paint_text_gen
             && prev.live_layout_gen == self.frame.live_layout_gen
             && prev.composition_gen == self.edit.composition_gen
             && prev.touch_selection_rev == self.edit.touch_selection_rev
@@ -165,6 +183,7 @@ impl RuntimeCore {
             h.write_u32(c.to_bits());
         }
         self.kbd.focus.path().hash(&mut h);
+        self.kbd.focus_gen.hash(&mut h);
         self.kbd.armed_space.node().map(|id| id.0).hash(&mut h);
         (
             self.kbd.focus.keyboard(),
@@ -196,6 +215,13 @@ impl RuntimeCore {
             h.write_u8(1);
             h.write_u64(id.0);
             link.hash(&mut h);
+        } else {
+            h.write_u8(0);
+        }
+        if let Some((id, span)) = self.hovered_span_hover() {
+            h.write_u8(1);
+            h.write_u64(id.0);
+            span.hash(&mut h);
         } else {
             h.write_u8(0);
         }

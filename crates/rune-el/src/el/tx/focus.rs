@@ -10,6 +10,7 @@ use crate::Tx;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)] pub enum FocusAsk {
     Focus,
+    FocusReveal,
     FocusPath,
     WhenShown,
     Return,
@@ -66,6 +67,22 @@ impl Tx {
     /// handle keyed `"grip"` inside each row of a list) never collide across rows.
     pub fn focus_in(&mut self, scope: impl Into<String>, key: impl Into<String>, ring: bool) {
         rune_core::render_used::mark_layer_isolation(); self.cold_mut().focus_to = Some((Some(scope.into()), key.into(), ring, FocusAsk::Focus));
+    }
+
+    /// [`Tx::focus`], and scrolls the element into view in every enclosing scroll viewport on both
+    /// axes on the frame that focuses it, leaving room for its active focus ring as Tab does.
+    ///
+    /// Scrolls nothing when the element already has focus or is already in view (ring included),
+    /// yields to a scroll requested by the same handler or an `on_focus_change` callback, stops at
+    /// out-of-flow anchored overlays (such as popovers), and lets a text field with
+    /// [`El::reveal_caret_on_focus`] reveal its caret instead.
+    pub fn focus_and_reveal(&mut self, key: impl Into<String>, ring: bool) {
+        rune_core::render_used::mark_layer_isolation(); self.cold_mut().focus_to = Some((None, key.into(), ring, FocusAsk::FocusReveal));
+    }
+
+    /// [`Tx::focus_in`], with the same reveal as [`Tx::focus_and_reveal`].
+    pub fn focus_in_and_reveal(&mut self, scope: impl Into<String>, key: impl Into<String>, ring: bool) {
+        rune_core::render_used::mark_layer_isolation(); self.cold_mut().focus_to = Some((Some(scope.into()), key.into(), ring, FocusAsk::FocusReveal));
     }
 
     /// [`Tx::focus_in`] scoped strictly to elements inside an ancestor whose canonical element
@@ -297,5 +314,21 @@ impl Tx {
         let cold = self.cold_mut();
         cold.select = Some(SelectRequest::Clear);
         cold.select_from_change = false;
+    }
+
+    /// Override the active [`El::ime_cursor`] candidate-window rect in view points
+    /// (`[x, y, width, height]`), or pass `None` to return to the element's drawn bounds.
+    ///
+    /// Useful for off-screen-rendered hosts (such as an embedded browser or canvas editor) whose
+    /// real text caret lives inside a surface marked with [`El::ime_cursor`]. The override applies
+    /// only while an [`El::ime_cursor`] element is active and no built-in `text_input` has focus,
+    /// is always suppressed on [`El::secure`] focus, and clears automatically when keyboard focus
+    /// moves to another element. Non-finite rectangles clear the override, and negative widths or
+    /// heights clamp to `0.0`. When called multiple times in one turn, the last call wins.
+    pub fn set_ime_area_override(&mut self, area: Option<[f32; 4]>) {
+        if area.is_some() {
+            crate::el::used::mark_edit();
+        }
+        self.cold_mut().ime_area_override = Some(area);
     }
 }

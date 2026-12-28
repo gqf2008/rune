@@ -150,6 +150,7 @@ fn diff_visual_rare_extra(
         grid_caret_color,
         grid_color,
         dot_cycle,
+        glyph_run,
         pixels,
         pixels_fit,
         pixels_wrap,
@@ -176,6 +177,7 @@ fn diff_visual_rare_extra(
         child_exit,
         child_exit_motion,
         child_exit_opacity_motion,
+        keep_own_exit,
         enter_delay,
         exit_delay,
         flight_fit,
@@ -266,6 +268,7 @@ fn diff_visual_rare_extra(
     cmp_opt_eq!(a.grid_caret_color, grid_caret_color, "grid_caret_color");
     cmp_opt_eq!(a.grid_color, grid_color, "grid_color");
     cmp_opt_box!(a.dot_cycle, dot_cycle, "dot_cycle");
+    cmp_opt_box!(a.glyph_run, glyph_run, "glyph_run");
     let same_pixels = match (&a.pixels, pixels) {
         (None, None) => true,
         (Some(pa), Some(pb)) => Arc::ptr_eq(&pa.source, &pb.source),
@@ -313,6 +316,7 @@ fn diff_visual_rare_extra(
         child_exit_opacity_motion,
         "child_exit_opacity_motion"
     );
+    cmp_eq!(a.keep_own_exit, keep_own_exit, "keep_own_exit");
     cmp_f32!(a.enter_delay, enter_delay, "enter_delay");
     cmp_f32!(a.exit_delay, exit_delay, "exit_delay");
     cmp_eq!(a.flight_fit, flight_fit, "flight_fit");

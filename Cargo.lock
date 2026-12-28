@@ -1936,6 +1936,7 @@ dependencies = [
  "procwatch",
  "rune",
  "rune-core",
+ "rune-shape",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -2388,6 +2389,9 @@ dependencies = [
 [[package]]
 name = "rune-url"
 version = "0.1.0"
+dependencies = [
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-vector"

@@ -86,9 +86,22 @@ pub use crate::fonts::family_features::normalize_feature_list;
 pub use crate::fonts::family_features::set_all_family_features;
 pub use crate::fonts::family_features::set_family_features;
 #[doc(hidden)]
+pub use crate::fonts::family_size_adjust::FamilySizeAdjustMap;
+#[doc(hidden)]
+pub use crate::fonts::family_size_adjust::choose_all_family_size_adjust;
+#[doc(hidden)]
+pub use crate::fonts::family_size_adjust::choose_family_size_adjust;
+pub use crate::fonts::family_size_adjust::clear_family_size_adjust;
+#[doc(hidden)]
+pub use crate::fonts::family_size_adjust::normalize_family_size_adjust;
+pub use crate::fonts::family_size_adjust::set_family_size_adjust;
+#[doc(hidden)]
 pub use crate::fonts::full_faces;
 pub use crate::fonts::full_faces::add_font;
+pub use crate::fonts::full_faces::add_font_with;
 pub use crate::fonts::full_faces::add_static_font;
+pub use crate::fonts::full_faces::add_static_font_with;
+pub use rune_text_types::font_types::FontFace;
 #[doc(hidden)]
 pub use crate::fonts::language::ThreadLanguageGuard;
 pub use crate::fonts::language::set_language;
@@ -219,6 +232,10 @@ pub use crate::layout::hash::mix_language;
 #[doc(hidden)]
 pub use crate::layout::hash::mix_line_height_mode;
 #[doc(hidden)]
+pub use crate::layout::hash::mix_font_extras;
+#[doc(hidden)]
+pub use crate::layout::hash::mix_text_box_trim;
+#[doc(hidden)]
 pub use crate::layout::hash::mix_word_break;
 #[doc(hidden)]
 pub use crate::layout::hash::mix_line_layouts;
@@ -266,7 +283,8 @@ pub use crate::layout::pretty::pretty_wrap;
 pub use crate::layout::pretty::set_pretty_wrap;
 pub use crate::layout::rich::DEFAULT_MONO_TAB_COLUMNS;
 pub use crate::layout::rich::RichLayoutOptions;
-pub use crate::layout::rich::WordBreak;
+pub use crate::layout::rich::{TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder, TextWrap, WordBreak};
+pub use rune_text_types::{FontSynthesis, FontWidth};
 #[doc(hidden)]
 pub use crate::layout::rich::TextInput;
 pub use crate::layout::run::Run;
@@ -325,11 +343,23 @@ pub use crate::layout::span::span_proof_stats;
 #[doc(hidden)]
 pub use crate::layout::tabular::TabularGlyphs;
 #[doc(hidden)]
+pub use crate::layout::underline::UnderlineBounds;
+#[doc(hidden)]
+pub use crate::layout::underline::auto_underline_offset;
+#[doc(hidden)]
+pub use crate::layout::underline::auto_underline_thickness;
+#[doc(hidden)]
+pub use crate::layout::underline::for_each_skip_ink_segment;
+#[doc(hidden)]
 pub use crate::layout::underline::line_end;
+#[doc(hidden)]
+pub use crate::layout::underline::underline_bounds;
 #[doc(hidden)]
 pub use crate::layout::underline::underline_edges;
 #[doc(hidden)]
 pub use crate::layout::underline::underline_edges_with_end;
+#[doc(hidden)]
+pub use crate::layout::underline::underline_metrics;
 #[doc(hidden)]
 pub use crate::measure::ContentWidthsBatch;
 pub use crate::measure::FamiliesGuard;
