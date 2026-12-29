@@ -179,17 +179,27 @@ impl Shared {
                 }
                 res
             };
-            let chapters = if meta.is_ok() {
-                super::chapters::read_source_chapters(&self.source)
+            let (chapters, video_streams) = if meta.is_ok() {
+                let ch = super::chapters::read_source_chapters(&self.source);
+                let vs = if self.kind == Kind::Video {
+                    super::stream_info::read_source_streams(&self.source).video
+                } else {
+                    Vec::new()
+                };
+                (ch, vs)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             {
                 let mut c = lock(&self.ctl);
                 c.open(meta);
                 c.chapters_loaded = true;
+                c.video_streams_loaded = true;
                 if !chapters.is_empty() {
                     c.set_chapters(chapters);
+                }
+                if !video_streams.is_empty() {
+                    c.merge_video_streams(video_streams);
                 }
             }
             drop(native);
@@ -255,6 +265,7 @@ impl Shared {
             self.sync_text_tracks();
             self.clamp_due_for_text_tracks(due, active)
         };
+        let due = self.sync_grade_cadence(surface, clock, due, active);
         let (pulled, clear_surface) = {
             let mut c = lock(&self.ctl);
             let clear_surface = matches!(c.run, Run::Failed { drawn: false, .. });
@@ -458,6 +469,10 @@ pub(crate) struct Control {
     pub(super) chapters_loaded: bool,
     /// Discovered audio tracks and pending selection intent.
     pub(super) audio_tracks: super::audio_track::AudioTrackState,
+    /// Discovered video stream metadata once opened.
+    pub(super) video_streams: Vec<super::VideoStreamInfo>,
+    /// Whether a container-header video-stream scan has already run or been scheduled.
+    pub(super) video_streams_loaded: bool,
     pub(super) run: Run,
     pub(super) stage: Stage,
     /// Fences poster requests: a request for a new time or a native player taking over moves
@@ -470,12 +485,36 @@ pub(crate) struct Control {
     /// The poster attempt started for a paused seek, until its frame lands or is overtaken.
     pub(super) poster_seeking: Option<rune_core::machine::Attempt>,
     pub(super) generation: u64,
+    /// Monotonic counter bumped on playback discontinuities (seek, step, loop, rate change, or
+    /// restart from end) so temporal post-processing flushes stale frame history.
+    pub(super) discontinuity: u64,
     pub(super) frame_id: u64,
     /// Headless: `(frame_index, max_side_px)` of the picture currently on the surface.
     pub(super) shown: Option<(i64, u32)>,
 }
 
 impl Control {
+    #[inline]
+    pub(super) fn bump_discontinuity(&mut self) {
+        self.discontinuity = self.discontinuity.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(super) fn set_rate_value(&mut self, rate: f32) {
+        if self.rate.to_bits() != rate.to_bits() {
+            self.bump_discontinuity();
+        }
+        self.rate = rate;
+    }
+
+    #[inline]
+    pub(super) fn wrap_loop(&mut self, wrapped_time: f64) {
+        if wrapped_time < self.time {
+            self.bump_discontinuity();
+        }
+        self.time = wrapped_time;
+    }
+
     /// Replaces the discovered audio-track list and active track ID, bumping `generation` on change.
     #[cfg_attr(
         not(any(
@@ -524,6 +563,42 @@ impl Control {
         } else {
             false
         }
+    }
+
+    /// Replaces cached video stream metadata, bumping `generation` on change.
+    #[cfg_attr(
+        not(any(
+            all(target_os = "macos", feature = "macos-media"),
+            all(target_os = "ios", feature = "ios-media"),
+            all(target_os = "windows", feature = "windows-media"),
+            target_os = "linux",
+            test,
+        )),
+        allow(dead_code)
+    )]
+    pub(super) fn set_video_streams(&mut self, streams: Vec<super::VideoStreamInfo>) -> bool {
+        if self.kind == Kind::Audio || self.video_streams == streams {
+            return false;
+        }
+        self.video_streams = streams;
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
+    /// Merges missing video stream fields from `streams` into cached metadata, bumping
+    /// `generation` on change.
+    pub(super) fn merge_video_streams(&mut self, streams: Vec<super::VideoStreamInfo>) -> bool {
+        if self.kind == Kind::Audio || streams.is_empty() {
+            return false;
+        }
+        let mut next = self.video_streams.clone();
+        super::stream_info::merge_video_streams(&mut next, &streams);
+        if next == self.video_streams {
+            return false;
+        }
+        self.video_streams = next;
+        self.generation = self.generation.wrapping_add(1);
+        true
     }
 
     /// Replaces cached chapter markers with the normalized list, bumping `generation` on change.
@@ -588,6 +663,8 @@ impl Default for Control {
             chapters: Vec::new(),
             chapters_loaded: false,
             audio_tracks: super::audio_track::AudioTrackState::default(),
+            video_streams: Vec::new(),
+            video_streams_loaded: false,
             run: Run::default(),
             stage: Stage::default(),
             posters: Seq::default(),
@@ -595,6 +672,7 @@ impl Default for Control {
             poster_at: None,
             poster_seeking: None,
             generation: 0,
+            discontinuity: 0,
             frame_id: 0,
             shown: None,
         }

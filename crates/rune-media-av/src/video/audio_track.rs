@@ -1,10 +1,10 @@
 //! Audio-track introspection and switching API for [`Player`].
 //!
 //! Tracks are discovered once a [`Player`] opens on backends that support switching (macOS and iOS
-//! via AVFoundation, Windows via Media Foundation, and Linux via GStreamer `playbin3`/`playbin`).
-//! Backends that do not yet support audio-track switching (Android, web, and feature-off or
-//! unsupported targets) report an empty list, `None`, and `false` rather than inventing an
-//! anonymous track.
+//! via AVFoundation, Windows via Media Foundation, Linux via GStreamer `playbin3`/`playbin`, and
+//! Android via `MediaExtractor` for single-source video clips). Backends that do not yet support
+//! audio-track switching (web and feature-off or unsupported targets) report an empty list, `None`,
+//! and `false` rather than inventing an anonymous track.
 
 #![forbid(unsafe_code)]
 
@@ -31,6 +31,16 @@ pub struct AudioTrackInfo {
     /// Short codec name (for example `"aac"`, `"mp3"`, `"opus"`, `"ac3"`, `"flac"`, or `"pcm"`)
     /// when exposed by the backend.
     pub codec: Option<String>,
+    /// Short lowercase codec profile (for example `"lc"`, `"he-aac"`, or `"he-aac-v2"`) when
+    /// exposed by the container or backend.
+    pub profile: Option<String>,
+    /// Short channel-layout label (for example `"mono"`, `"stereo"`, `"5.1"`, or `"7.1"`) when
+    /// explicitly reported by the container or backend (never guessed from channel count alone).
+    pub channel_layout: Option<String>,
+    /// Sample rate in Hz (for example `44100` or `48000`) when exposed by the container or backend.
+    pub sample_rate: Option<u32>,
+    /// Average or estimated bitrate in bits per second when exposed by the container or backend.
+    pub bitrate: Option<u64>,
     /// Whether the container or backend marks this track as the default selection.
     pub is_default: bool,
 }
@@ -113,9 +123,13 @@ impl Player {
     /// - **Linux (GStreamer):** lists audio streams from `playbin3`'s `stream-collection` message
     ///   (with title, language, channel count, codec, and default flag), falling back to
     ///   `n-audio` indices on legacy `playbin`.
-    /// - **Android, web (`wasm32`), [`Player::video_only`], and unsupported targets:** returns an
-    ///   empty `Vec` (Android's `MediaExtractor` bridge does not yet switch audio tracks, and
-    ///   `HTMLMediaElement.audioTracks` is disabled by default in Chrome and Firefox).
+    /// - **Android (`MediaExtractor`):** lists audio tracks for single-source video clips with
+    ///   MIME-derived codec, `KEY_LANGUAGE`, optional `track-name`/`title` label when exposed by
+    ///   the extractor, channel count, and `KEY_IS_DEFAULT`. HLS playlists (routed to Android's
+    ///   framework `MediaPlayer`), paired [`Player::tracks`], audio-only [`Player::audio`], and
+    ///   failed clips return an empty `Vec`.
+    /// - **Web (`wasm32`), [`Player::video_only`], and unsupported targets:** returns an empty
+    ///   `Vec` (`HTMLMediaElement.audioTracks` is disabled by default in Chrome and Firefox).
     pub fn audio_tracks(&self) -> Vec<AudioTrackInfo> {
         if self.shared.video_only {
             return Vec::new();

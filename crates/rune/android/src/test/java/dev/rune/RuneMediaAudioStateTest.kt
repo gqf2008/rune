@@ -436,6 +436,116 @@ private fun testTrackSlotSerializesGainAgainstReplaceAndRelease() {
     }
 }
 
+private fun testPairedPlaybackHelpers() {
+    assertEq(resolvePairedDurationUs(6_000_000L, 10_000_000L), 10_000_000L, "longer audio wins")
+    assertEq(resolvePairedDurationUs(10_000_000L, 6_000_000L), 6_000_000L, "shorter audio wins")
+    assertEq(resolvePairedDurationUs(6_000_000L, 0L), 6_000_000L, "unknown audio falls back to video")
+    assertEq(resolvePairedDurationUs(-1L, -1L), 0L, "negative durations clamp to 0")
+
+    assertEq(clampPairedVideoSeekUs(8_000_000L, 6_000_000L), 6_000_000L, "clamp past shorter video")
+    assertEq(clampPairedVideoSeekUs(3_000_000L, 6_000_000L), 3_000_000L, "within video duration")
+    assertEq(clampPairedVideoSeekUs(8_000_000L, 0L), 8_000_000L, "unknown video duration unclamped")
+    assertEq(clampPairedVideoSeekUs(-500L, 6_000_000L), 0L, "negative seek clamps to 0")
+
+    assertTrue(!isPlaybackEnded(hasPairedAudio = true, videoEos = true, audioEos = false)) {
+        "paired holds last video frame until audio ends"
+    }
+    assertTrue(isPlaybackEnded(hasPairedAudio = true, videoEos = false, audioEos = true)) {
+        "paired ends when shorter audio ends"
+    }
+    assertTrue(!isPlaybackEnded(hasPairedAudio = false, videoEos = false, audioEos = true)) {
+        "single-source waits for video EOS"
+    }
+    assertTrue(isPlaybackEnded(hasPairedAudio = false, videoEos = true, audioEos = true)) {
+        "single-source ends when both finish"
+    }
+
+    assertTrue(
+        shouldSampleAudioPosition(
+            videoEnabled = true,
+            videoLegEnded = true,
+            ready = true,
+            ended = false,
+            seeking = false,
+            hasPendingSeek = false,
+            playing = true,
+        ),
+    ) { "paired trailing audio drives position after video EOS" }
+    assertTrue(
+        !shouldSampleAudioPosition(
+            videoEnabled = true,
+            videoLegEnded = false,
+            ready = true,
+            ended = false,
+            seeking = false,
+            hasPendingSeek = false,
+            playing = true,
+        ),
+    ) { "active video leg keeps video PTS" }
+    assertTrue(
+        !shouldSampleAudioPosition(
+            videoEnabled = false,
+            videoLegEnded = false,
+            ready = true,
+            ended = false,
+            seeking = true,
+            hasPendingSeek = false,
+            playing = true,
+        ),
+    ) { "do not sample audio position while seeking" }
+}
+
+private fun testAudioTrackSelectionHelpers() {
+    assertEq(pickInitialAudioTrackIndex(emptyList()), -1, "empty list -> -1")
+    val t1 = RuneAudioTrackEntry(1, "audio/mp4a-latm", "eng", "English", 2, isDefault = false)
+    val t2 = RuneAudioTrackEntry(3, "audio/mp4a-latm", "jpn", "Japanese", 2, isDefault = true)
+    assertEq(pickInitialAudioTrackIndex(listOf(t1, t2)), 3, "prefers default track")
+    val t2NoDef = t2.copy(isDefault = false)
+    assertEq(pickInitialAudioTrackIndex(listOf(t1, t2NoDef)), 1, "falls back to first track")
+
+    val tracks = listOf(t1, t2)
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, -1, -1, 3, ready = true, hasError = false),
+        AudioTrackSwitchDecision.NO_OP,
+        "already active is no-op",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, -1, -1, 1, ready = true, hasError = false),
+        AudioTrackSwitchDecision.SWITCH,
+        "known different track switches",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, 1, -1, 3, ready = true, hasError = false),
+        AudioTrackSwitchDecision.SWITCH,
+        "switching back while another switch is in flight queues switch",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, 1, -1, 1, ready = true, hasError = false),
+        AudioTrackSwitchDecision.NO_OP,
+        "re-requesting in-flight track is no-op",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, -1, -1, 99, ready = true, hasError = false),
+        AudioTrackSwitchDecision.REJECT,
+        "unknown track rejected",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, -1, -1, 1, ready = false, hasError = false),
+        AudioTrackSwitchDecision.REJECT,
+        "not ready rejected",
+    )
+    assertEq(
+        decideAudioTrackSwitch(tracks, 3, -1, -1, 1, ready = true, hasError = true),
+        AudioTrackSwitchDecision.REJECT,
+        "failed player rejected",
+    )
+
+    assertEq(encodeActiveAudioTrack(3, -1, -1), 3L, "settled active")
+    assertEq(encodeActiveAudioTrack(3, 1, -1), ACTIVE_AUDIO_TRACK_PENDING, "switching -> pending")
+    assertEq(encodeActiveAudioTrack(3, -1, 1), ACTIVE_AUDIO_TRACK_PENDING, "queued -> pending")
+    assertEq(encodeActiveAudioTrack(-1, -1, -1), -1L, "no active track")
+}
+
 fun main() {
     testFocusClassification()
     testClockTracksHeardPositionSmoothlyAcrossBurstWrites()
@@ -445,5 +555,7 @@ fun main() {
     testTrackSlotAppliesGainImmediatelyAndAcrossReplacement()
     testTrackSlotAppliesGainWhileWorkerWriteBlocks()
     testTrackSlotSerializesGainAgainstReplaceAndRelease()
-    println("RuneMediaAudioStateTest: all 8 tests passed")
+    testPairedPlaybackHelpers()
+    testAudioTrackSelectionHelpers()
+    println("RuneMediaAudioStateTest: all 10 tests passed")
 }

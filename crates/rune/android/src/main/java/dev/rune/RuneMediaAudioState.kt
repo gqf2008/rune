@@ -30,6 +30,105 @@ internal fun shouldReportBuffering(
     return previousLeftFrames >= 0L && leftFrames >= previousLeftFrames
 }
 
+/**
+ * Resolves the combined duration (in microseconds) for a paired video + audio session
+ * (`Player::tracks`). A positive audio-leg duration wins so audio ending drives `Ended`, matching
+ * the desktop backends.
+ */
+internal fun resolvePairedDurationUs(videoDurationUs: Long, audioDurationUs: Long): Long =
+    if (audioDurationUs > 0L) audioDurationUs else videoDurationUs.coerceAtLeast(0L)
+
+/**
+ * Clamps a seek target for the video leg of a paired session to [videoDurationUs] when known and
+ * positive, so seeking into trailing audio past a shorter video leg does not seek beyond EOF.
+ */
+internal fun clampPairedVideoSeekUs(targetUs: Long, videoDurationUs: Long): Long {
+    val clean = targetUs.coerceAtLeast(0L)
+    return if (videoDurationUs > 0L) clean.coerceAtMost(videoDurationUs) else clean
+}
+
+/**
+ * Returns `true` when playback has reached end-of-stream. For paired sessions, the audio leg drives
+ * completion while a shorter video leg holds its last decoded frame; single-source sessions wait
+ * for both active legs.
+ */
+internal fun isPlaybackEnded(hasPairedAudio: Boolean, videoEos: Boolean, audioEos: Boolean): Boolean =
+    if (hasPairedAudio) audioEos else (videoEos && audioEos)
+
+/**
+ * Returns `true` when the reported playback position should be sampled directly from the audio
+ * clock (audio-only clips, or paired clips whose shorter video leg has already ended).
+ */
+internal fun shouldSampleAudioPosition(
+    videoEnabled: Boolean,
+    videoLegEnded: Boolean,
+    ready: Boolean,
+    ended: Boolean,
+    seeking: Boolean,
+    hasPendingSeek: Boolean,
+    playing: Boolean,
+): Boolean =
+    (!videoEnabled || videoLegEnded) && ready && !ended && !seeking && !hasPendingSeek && playing
+
+/** Sentinel returned by `RuneMediaPlayer.getActiveAudioTrack` while a track switch is in flight. */
+internal const val ACTIVE_AUDIO_TRACK_PENDING: Long = -2L
+
+/** Pure-Kotlin descriptor for one `MediaExtractor` audio track (zero `android.*` imports). */
+internal data class RuneAudioTrackEntry(
+    val index: Int,
+    val mime: String,
+    val language: String?,
+    val label: String?,
+    val channels: Int,
+    val isDefault: Boolean,
+)
+
+/** Selects the initial audio track index: first track marked default, else the first audio track. */
+internal fun pickInitialAudioTrackIndex(tracks: List<RuneAudioTrackEntry>): Int =
+    tracks.firstOrNull { it.isDefault }?.index ?: tracks.firstOrNull()?.index ?: -1
+
+/** Decision for a `RuneMediaPlayer.selectAudioTrack` request. */
+internal enum class AudioTrackSwitchDecision {
+    REJECT,
+    NO_OP,
+    SWITCH,
+}
+
+/** Validates an incoming audio-track switch against the discovered list and in-flight state. */
+internal fun decideAudioTrackSwitch(
+    tracks: List<RuneAudioTrackEntry>,
+    activeIndex: Int,
+    switchingIndex: Int,
+    pendingIndex: Int,
+    requestedIndex: Int,
+    ready: Boolean,
+    hasError: Boolean,
+): AudioTrackSwitchDecision {
+    if (!ready || hasError || requestedIndex < 0) return AudioTrackSwitchDecision.REJECT
+    if (tracks.none { it.index == requestedIndex }) return AudioTrackSwitchDecision.REJECT
+    val effective = when {
+        pendingIndex >= 0 -> pendingIndex
+        switchingIndex >= 0 -> switchingIndex
+        else -> activeIndex
+    }
+    return if (effective == requestedIndex) {
+        AudioTrackSwitchDecision.NO_OP
+    } else {
+        AudioTrackSwitchDecision.SWITCH
+    }
+}
+
+/** Encodes the active/pending audio-track index for the JNI bridge. */
+internal fun encodeActiveAudioTrack(
+    activeIndex: Int,
+    switchingIndex: Int,
+    pendingIndex: Int,
+): Long = when {
+    pendingIndex >= 0 || switchingIndex >= 0 -> ACTIVE_AUDIO_TRACK_PENDING
+    activeIndex >= 0 -> activeIndex.toLong()
+    else -> -1L
+}
+
 /** Clamps a finite linear audio volume into `0f..=1f`, mapping non-finite values to `0f`. */
 internal fun sanitizeAudioVolume(value: Float): Float =
     if (value.isFinite()) value.coerceIn(0f, 1f) else 0f

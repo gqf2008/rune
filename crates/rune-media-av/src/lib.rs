@@ -149,9 +149,9 @@ pub use frame::WarmupPlan;
 pub use frame::WeakVideoFrame;
 pub use grade::{
     AscCdl, BuiltInPass, CustomPass, FilmGrain, GradeChain, GradeConfig, GradeError, GradeInput,
-    GradeOutput, GradePassReport, GradeRunner, GradeStage, GradingSpace, Lut3d, LutError,
-    LutInterpolation, LutStage, PipelineCacheStats, PipelineKey, PreviewBlur, PrimaryGrade,
-    RgbaImageF32, TargetPool, TargetPoolStats, WipeComposite, WipeMode,
+    GradeOutput, GradePassReport, GradeRunner, GradeStage, GradeTemporalInput, GradingSpace, Lut3d,
+    LutError, LutInterpolation, LutStage, MAX_TEMPORAL_HISTORY, PipelineCacheStats, PipelineKey,
+    PreviewBlur, PrimaryGrade, RgbaImageF32, TargetPool, TargetPoolStats, WipeComposite, WipeMode,
 };
 pub use native_surface::NativeSurface;
 pub use native_surface::SurfaceFit;
@@ -269,13 +269,23 @@ pub use thumbnail::ThumbnailStripRequest;
 pub use thumbnail::TimestampTarget;
 pub use thumbnail::plan_gop_batches;
 pub use thumbnail::resolve_thumbnail_layout;
+pub use video::AudioStreamInfo;
 pub use video::AudioTrackInfo;
 pub use video::ByteStream;
 pub use video::Chapter;
+pub use video::ColorPrimaries;
+pub use video::ColorRange;
+pub use video::ColorTransfer;
+pub use video::ContentLightLevel;
+pub use video::DolbyVisionInfo;
+pub use video::GradeCadence;
+pub use video::HdrMetadata;
 pub use video::LiveSegmentFormat;
 pub use video::LiveSegmentWriter;
 pub use video::LiveStreamError;
 pub use video::LiveStreamWriter;
+pub use video::MasteringDisplayInfo;
+pub use video::MatrixCoefficients;
 pub use video::MediaInfo;
 pub use video::MediaRequest;
 pub use video::MediaSource;
@@ -298,6 +308,8 @@ pub use video::ThumbnailRequest;
 pub use video::Thumbnails;
 pub use video::TrackSource;
 pub use video::Video;
+pub use video::VideoColorInfo;
+pub use video::VideoStreamInfo;
 pub use video::probe_media;
 pub use voice::FakeVoice;
 pub use voice::Voice;
