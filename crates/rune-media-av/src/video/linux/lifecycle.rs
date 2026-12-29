@@ -663,6 +663,132 @@ impl StallWatch {
     }
 }
 
+/// Outcome of a UI `note_pulled` call against parked and undrawn worker flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PullWake {
+    /// Worker stays asleep or is already running normally.
+    None,
+    /// Wake the worker to resume an undrawn-paused, suppressed, or playing parked pipeline.
+    Wake,
+    /// Enqueue an exact seek to the current position and wake the worker to restore a paused
+    /// frame that `ParkToNull` dropped before it was drawn.
+    RestoreParkedFrame,
+}
+
+/// Decides whether `note_pulled` should wake the worker or enqueue a restore seek for a paused
+/// frame dropped during `ParkToNull`. Always consumes `parked_undrawn`.
+#[inline]
+pub(super) fn decide_pull_wake(
+    parked_undrawn: &mut bool,
+    undrawn_suppressed: &mut bool,
+    undrawn_paused: bool,
+    parked: bool,
+    want_playing: bool,
+    has_pending_seek: bool,
+    has_error: bool,
+) -> PullWake {
+    let restore =
+        std::mem::take(parked_undrawn) && !want_playing && !has_pending_seek && !has_error;
+    let wake = *undrawn_suppressed || undrawn_paused || (parked && want_playing);
+    if wake {
+        *undrawn_suppressed = false;
+    }
+    if restore {
+        PullWake::RestoreParkedFrame
+    } else if wake {
+        PullWake::Wake
+    } else {
+        PullWake::None
+    }
+}
+
+/// Tracks a single in-flight video seek that has not yet yielded a frame so it can be retried once
+/// if a decoder (such as OpenH264 after EOS) finishes the first flushing seek with EOS or an empty
+/// paused preroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SeekRetry<T> {
+    #[default]
+    Idle,
+    Armed(T),
+}
+
+impl<T> SeekRetry<T> {
+    pub(super) fn arm(&mut self, seek: T, allow: bool) {
+        *self = if allow { Self::Armed(seek) } else { Self::Idle };
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::Idle;
+    }
+
+    pub(super) fn take_on_eos(&mut self) -> Option<T> {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Armed(seek) => Some(seek),
+            Self::Idle => None,
+        }
+    }
+
+    pub(super) fn take_on_empty_preroll(&mut self, applied_playing: bool) -> Option<T> {
+        if applied_playing { None } else { self.take_on_eos() }
+    }
+}
+
+/// Runs a flushing seek and pulls its preroll sample, repeating the seek once if the first preroll
+/// is empty (for decoders such as OpenH264 that reset on the first seek after EOS).
+pub(super) fn seek_preroll_with_retry<T>(
+    mut seek: impl FnMut() -> Result<(), String>,
+    mut pull_preroll: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, String> {
+    seek()?;
+    if let Some(sample) = pull_preroll() {
+        return Ok(Some(sample));
+    }
+    seek()?;
+    Ok(pull_preroll())
+}
+
+/// Bus events relevant to headless `StillDecoder::scan_until`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum StillScanEvent {
+    Eos,
+    Error(String),
+    Other,
+}
+
+/// Scans decoded samples forward up to `max_time`, draining any samples already queued in
+/// `appsink` after `StillScanEvent::Eos` (with a zero-timeout pull) before returning.
+pub(super) fn drive_still_scan<F>(
+    max_scan: usize,
+    max_time: f64,
+    pull_timeout_ns: u64,
+    current: &mut Option<(f64, F)>,
+    next: &mut Option<(f64, F)>,
+    mut pop_bus: impl FnMut() -> Option<StillScanEvent>,
+    mut pull_frame: impl FnMut(u64) -> Result<Option<(f64, F)>, String>,
+) -> Result<(), String> {
+    let shows = |t: f64| t <= max_time + 1e-6;
+    let mut eos = false;
+    for _ in 0..max_scan {
+        while let Some(ev) = pop_bus() {
+            match ev {
+                StillScanEvent::Error(message) => return Err(message),
+                StillScanEvent::Eos => eos = true,
+                StillScanEvent::Other => {}
+            }
+        }
+        let timeout_ns = if eos { 0 } else { pull_timeout_ns };
+        let Some((t, frame)) = pull_frame(timeout_ns)? else {
+            break;
+        };
+        if !shows(t) && current.is_some() {
+            *next = Some((t, frame));
+            break;
+        }
+        *current = Some((t, frame));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     use super::{DmabufLifecycle, MediaStreamSlot};
