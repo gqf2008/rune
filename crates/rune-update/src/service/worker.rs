@@ -93,8 +93,8 @@ pub(super) enum Job {
         switch: ChannelSwitch,
         feed: Option<Arc<dyn Feed>>,
     },
-    Stage(Attempt),
-    Install(Attempt, Option<String>, Option<u64>),
+    Stage(Attempt, Option<String>),
+    Install(Attempt, Option<String>, Option<u64>, Option<Vec<u8>>),
     External(Attempt, String),
     PersistReady(String),
     PersistClear,
@@ -181,6 +181,7 @@ pub(super) struct Worker {
     pub(super) hooks: Arc<dyn UpdateHooks>,
     pub(super) initial_delay: Duration,
     pub(super) check_interval: Duration,
+    pub(super) download_recheck_interval: Option<Duration>,
 }
 
 impl Worker {
@@ -358,18 +359,34 @@ impl Worker {
                     ControlFlow::Break(())
                 }
             }
-            Job::Stage(a) => {
+            Job::Stage(a, staging_version) => {
                 if self.is_cancelled(a) {
                     return ControlFlow::Continue(());
                 }
                 let Some(platform) = slot.as_ref() else {
                     return ControlFlow::Break(());
                 };
+                let recheck = match (self.download_recheck_interval, staging_version) {
+                    (Some(interval), Some(version)) => super::recheck::spawn_recheck(
+                        Arc::clone(platform),
+                        Arc::clone(&self.store),
+                        Arc::clone(&self.stopped),
+                        Arc::clone(&self.cancelled_before),
+                        a,
+                        version,
+                        interval,
+                    ),
+                    _ => None,
+                };
                 let stage_res = platform.stage(&|step, done, total| {
+                    if let Some(ref guard) = recheck {
+                        guard.set_downloading(step.downloads());
+                    }
                     if !self.is_cancelled(a) {
                         self.staged(step, done, total);
                     }
                 });
+                let superseded = recheck.and_then(super::recheck::RecheckGuard::finish);
                 if self.is_cancelled(a) {
                     return ControlFlow::Continue(());
                 }
@@ -377,6 +394,13 @@ impl Worker {
                     Ok(()) => {
                         let _ = self.send(Message::StagedDigest(a, platform.staged_digest()));
                         Event::StageSucceeded(a)
+                    }
+                    Err(_) if superseded.is_some() => {
+                        let Some((newer, digest)) = superseded else {
+                            return ControlFlow::Continue(());
+                        };
+                        let _ = self.send(Message::CandidateDigest(a, newer.clone(), digest));
+                        Event::StageSuperseded(a, newer)
                     }
                     Err(e) => match platform
                         .fallback_download_url()
@@ -397,13 +421,17 @@ impl Worker {
                     ControlFlow::Break(())
                 }
             }
-            Job::Install(a, target_version, click_epoch_us) => {
+            Job::Install(a, target_version, click_epoch_us, handover_state) => {
                 let Some(platform) = slot.as_ref() else {
                     return ControlFlow::Break(());
                 };
                 let staged_dig = platform.staged_digest();
                 let pending = platform.pending_version_digest();
-                let event = match platform.install_with_click_epoch_us(click_epoch_us) {
+                let install_res = match handover_state.as_deref() {
+                    Some(state) => platform.install_handover(state, click_epoch_us),
+                    None => platform.install_with_click_epoch_us(click_epoch_us),
+                };
+                let event = match install_res {
                     Ok(()) => Event::RestartSucceeded(a),
                     Err(e) => {
                         let classified = platform.peek_last_apply_failure();

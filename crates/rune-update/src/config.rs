@@ -27,6 +27,26 @@ pub const DEFAULT_MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default timeout for full or delta payload streaming downloads (1 hour).
 pub const DEFAULT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// Default timeout waiting for a live-handover replacement to enter `main` and draw its first
+/// frame before rolling the bundle swap back (20 seconds).
+pub const DEFAULT_HANDOVER_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How an active update restart transitions from the running process to the replacement build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RestartStyle {
+    /// Quit the running process, swap the bundle, and launch the replacement (default).
+    #[default]
+    Standard,
+    /// Keep the running window on screen (with user input frozen) while the bundle is swapped and
+    /// the replacement draws its first frame underneath at the same placement, then hand over
+    /// activation and quit.
+    ///
+    /// Supported on macOS when a single visible, non-fullscreen, non-minimized window is open.
+    /// Falls back automatically to [`Self::Standard`] on other platforms or when zero, multiple,
+    /// fullscreen, or minimized windows are open.
+    Handover,
+}
+
 /// Complete configuration for an application's self-updater instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdaterConfig {
@@ -74,12 +94,29 @@ pub struct UpdaterConfig {
     pub user_agent: Option<String>,
     /// Optional timeout for manifest HTTP checks (defaults to [`DEFAULT_MANIFEST_TIMEOUT`]).
     pub manifest_timeout: Option<Duration>,
-    /// Optional timeout for payload/delta downloads (defaults to [`DEFAULT_DOWNLOAD_TIMEOUT`]).
+    /// Optional total timeout for payload/delta downloads. Defaults to
+    /// [`DEFAULT_DOWNLOAD_TIMEOUT`] when [`Self::download_idle_timeout`] is `None`, or no total
+    /// limit when [`Self::download_idle_timeout`] is set.
     pub download_timeout: Option<Duration>,
+    /// Optional per-read idle timeout for payload and delta downloads. When set, a download fails
+    /// if no bytes arrive for this duration (reset whenever bytes are received), and leaving
+    /// [`Self::download_timeout`] as `None` disables the total-transfer deadline.
+    pub download_idle_timeout: Option<Duration>,
+    /// Optional interval for re-checking the feed while a download is in progress. When set and a
+    /// verified, non-quarantined newer release appears, the current download is cancelled and the
+    /// newer release begins staging while keeping any already-staged update and all waiters
+    /// (defaults to `None`).
+    pub download_recheck_interval: Option<Duration>,
     /// Whether interrupted full-payload downloads are persisted as `.part` files and resumed on
     /// subsequent attempts via HTTP `Range` and `If-Range` (defaults to `false`, keeping the
     /// zero-temp-file streaming path).
     pub resume_downloads: bool,
+    /// How an active update restart transitions into the replacement build (defaults to
+    /// [`RestartStyle::Standard`]).
+    pub restart_style: RestartStyle,
+    /// Optional timeout waiting for a [`RestartStyle::Handover`] replacement to enter `main` and
+    /// draw its first frame (defaults to [`DEFAULT_HANDOVER_TIMEOUT`]).
+    pub handover_timeout: Option<Duration>,
     /// Cryptographic and OS code-signing trust policy.
     pub trust: TrustPolicy,
 }
@@ -116,7 +153,11 @@ impl UpdaterConfig {
             user_agent: None,
             manifest_timeout: None,
             download_timeout: None,
+            download_idle_timeout: None,
+            download_recheck_interval: None,
             resume_downloads: false,
+            restart_style: RestartStyle::Standard,
+            handover_timeout: None,
             trust: TrustPolicy::default(),
         }
     }
@@ -175,10 +216,36 @@ impl UpdaterConfig {
         self
     }
 
+    /// Sets a per-read idle timeout for payload and delta downloads (reset whenever bytes arrive).
+    ///
+    /// When set and [`Self::download_timeout`] is `None`, no total-transfer deadline is imposed on
+    /// transports implementing [`crate::transport::Transport::get_with_idle_timeout`].
+    pub fn with_download_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.download_idle_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how often to re-check the feed during an active download so a verified newer release
+    /// cancels and supersedes the in-flight download.
+    pub fn with_download_recheck_interval(mut self, interval: Duration) -> Self {
+        self.download_recheck_interval = Some(interval);
+        self
+    }
+
     /// Enables or disables persisting and resuming interrupted full-payload downloads via HTTP
     /// `Range` / `If-Range`.
     pub fn with_resume_downloads(mut self, enabled: bool) -> Self {
         self.resume_downloads = enabled;
+        self
+    }
+
+    pub fn with_restart_style(mut self, style: RestartStyle) -> Self {
+        self.restart_style = style;
+        self
+    }
+
+    pub fn with_handover_timeout(mut self, timeout: Duration) -> Self {
+        self.handover_timeout = Some(timeout);
         self
     }
 
@@ -200,6 +267,22 @@ impl UpdaterConfig {
 
     pub fn effective_download_timeout(&self) -> Duration {
         self.download_timeout.unwrap_or(DEFAULT_DOWNLOAD_TIMEOUT)
+    }
+
+    /// Returns the effective total-transfer timeout for payload and delta downloads, or `None`
+    /// when [`Self::download_idle_timeout`] is set without an explicit [`Self::download_timeout`].
+    pub fn effective_download_total_timeout(&self) -> Option<Duration> {
+        if let Some(total) = self.download_timeout {
+            Some(total)
+        } else if self.download_idle_timeout.is_some() {
+            None
+        } else {
+            Some(DEFAULT_DOWNLOAD_TIMEOUT)
+        }
+    }
+
+    pub fn effective_handover_timeout(&self) -> Duration {
+        self.handover_timeout.unwrap_or(DEFAULT_HANDOVER_TIMEOUT)
     }
 
     /// Validates required identity fields and rejects control characters in prefixes or names.
@@ -232,6 +315,16 @@ impl UpdaterConfig {
         {
             return Err(UpdateError::format(
                 "UpdaterConfig.companion_dll is invalid",
+            ));
+        }
+        if self.download_idle_timeout == Some(Duration::ZERO) {
+            return Err(UpdateError::format(
+                "UpdaterConfig.download_idle_timeout must be non-zero",
+            ));
+        }
+        if self.download_recheck_interval == Some(Duration::ZERO) {
+            return Err(UpdateError::format(
+                "UpdaterConfig.download_recheck_interval must be non-zero",
             ));
         }
         Ok(())

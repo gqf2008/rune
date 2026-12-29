@@ -85,7 +85,24 @@ mod channel_switch_tests;
     feature = "sha",
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
+mod idle_timeout_tests;
+#[cfg(all(
+    feature = "in-app",
+    feature = "sha",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
 mod resume_download_tests;
+#[cfg(all(
+    feature = "in-app",
+    feature = "sha",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod supersede_download_tests;
+#[cfg(all(
+    feature = "in-app",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod handover_service_tests;
 #[cfg(all(
     feature = "in-app",
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
@@ -103,6 +120,12 @@ mod path_confinement_tests;
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
 mod tar_zst_torture;
+
+#[cfg(all(
+    feature = "packaging",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod tar_zst_pack_tests;
 
 #[cfg(all(
     feature = "diff",
