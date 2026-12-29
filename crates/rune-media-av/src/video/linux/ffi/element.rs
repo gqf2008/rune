@@ -11,16 +11,12 @@ use crate::video::linux::abi::{
     GST_SEEK_TYPE_NONE, GST_SEEK_TYPE_SET, G_TYPE_BOOLEAN, G_TYPE_DOUBLE, G_TYPE_INT,
     G_TYPE_STRING, GValue, GstApi, GstState, GstStateChange, has_property,
 };
-use crate::video::linux::lifecycle::MediaStreamSlot;
+use crate::video::linux::lifecycle::{APPSRC_MAX_CHUNK, MediaStreamSlot, appsrc_read_len};
 use crate::video::linux::state::{
     GST_CLOCK_TIME_NONE, format_missing_element_error, is_playsink_element_name,
 };
 
 use super::{GstBusRef, GstCapsRef, GstSampleRef};
-
-// Chunk bounds for `appsrc` reads.
-const APPSRC_DEFAULT_CHUNK: usize = 64 * 1024;
-const APPSRC_MAX_CHUNK: usize = 256 * 1024;
 
 /// Owned, sunk reference to a `GstElement` (always released with `gst_object_unref` on `Drop`).
 pub(crate) struct GstElementRef {
@@ -498,6 +494,13 @@ impl GstElementRef {
         super::dmabuf::connect_skip_audio_autoplug(self.api, self.ptr);
     }
 
+    pub(in crate::video::linux) fn connect_restrict_appsrc_autoplug(
+        &self,
+        stream: MediaStreamSlot,
+    ) -> bool {
+        super::restrict::connect_restrict_appsrc_autoplug(self.api, self.ptr, stream)
+    }
+
     /// Connects `playbin3`/`playbin`'s `source-setup` signal to attach custom HTTP headers to any
     /// source element exposing an `extra-headers` property (such as `souphttpsrc`).
     pub(in crate::video::linux) fn connect_source_setup_headers(&self, headers: Vec<(String, String)>) {
@@ -629,6 +632,8 @@ unsafe extern "C" fn on_source_setup_stream(
         // SAFETY: `user_data` points to a live `StreamSetupCtx` owned by the signal closure.
         let ctx = unsafe { &*user_data.cast::<StreamSetupCtx>() };
         let Some(stream) = ctx.stream.get() else {
+            // SAFETY: `source` is the `appsrc` element created by `playbin` for `appsrc://`.
+            let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(source) };
             return;
         };
         let len = i64::try_from(stream.len()).unwrap_or(-1);
@@ -709,11 +714,7 @@ unsafe extern "C" fn on_appsrc_need_data(
             let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
             return;
         }
-        let want = if length == 0 {
-            APPSRC_DEFAULT_CHUNK
-        } else {
-            (length as usize).clamp(4096, APPSRC_MAX_CHUNK)
-        };
+        let want = appsrc_read_len(length);
         let remaining = usize::try_from(total - pos).unwrap_or(APPSRC_MAX_CHUNK);
         let mut buf = vec![0u8; want.min(remaining)];
         let read = match stream.read_at(pos, &mut buf) {
