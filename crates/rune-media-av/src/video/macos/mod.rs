@@ -2,6 +2,7 @@
 //! posters and headless frames, and a bare AVPlayer for audio.
 
 mod asset;
+mod audio_tracks;
 mod compose;
 mod park;
 #[cfg(target_os = "macos")]
@@ -174,6 +175,10 @@ pub(super) struct Player {
     pub(super) looper_failed: bool,
     /// Latched when `AVPlayerLooper` advances across a loop seam; drained by `Port::take_loop_wrap`.
     pub(super) loop_wrapped: bool,
+    /// Whether audio tracks have been read from the ready `AVPlayerItem`.
+    pub(super) audio_tracks_read: bool,
+    /// Last `AudioTrackState::request_gen` applied to this player.
+    pub(super) applied_audio_track_gen: u64,
 }
 
 /// Active (or draining-after-disable) `AVPlayerLooper` and its per-replica video outputs.
@@ -234,6 +239,8 @@ impl Player {
             want_looping: false,
             looper_failed: false,
             loop_wrapped: false,
+            audio_tracks_read: false,
+            applied_audio_track_gen: 0,
         }
     }
 }
@@ -242,6 +249,9 @@ impl Drop for Player {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         let Some(objects) = self.objects.take() else { return };
+        for stream in &objects._stream {
+            stream.cancel();
+        }
         if MainThreadMarker::new().is_some() {
             port::release_objects(objects);
             return;
@@ -273,7 +283,7 @@ pub(super) fn created(shared: &Arc<Shared>) {
         }
         return;
     }
-    if shared.source.is_live() {
+    if shared.source.is_live() && !shared.source.is_live_segments() {
         lock(&shared.ctl).fail(stream::LIVE_UNSUPPORTED_ERROR.to_owned());
         return;
     }

@@ -47,6 +47,9 @@
 mod android;
 #[cfg(target_os = "android")]
 use self::android as backend;
+mod audio_track;
+#[cfg(test)]
+mod audio_track_tests;
 mod chapters;
 mod control;
 #[cfg(all(
@@ -89,6 +92,7 @@ mod playout;
 #[cfg_attr(not(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media"))), allow(dead_code))]
 mod phases;
 mod live;
+mod live_segments;
 mod player;
 mod probe;
 mod source;
@@ -164,6 +168,7 @@ mod windows {
     pub(crate) fn unlayer(_: &Arc<Shared>, _: &NativeSurface) {}
 }
 
+pub use audio_track::AudioTrackInfo;
 pub use chapters::Chapter;
 pub(crate) use control::Control;
 pub use control::fold;
@@ -186,6 +191,8 @@ pub use probe::MediaInfo;
 pub use probe::probe_media;
 pub use live::LiveStreamError;
 pub use live::LiveStreamWriter;
+pub use live_segments::LiveSegmentFormat;
+pub use live_segments::LiveSegmentWriter;
 pub use source::ByteStream;
 pub use source::MediaRequest;
 pub use source::MediaSource;
@@ -491,6 +498,8 @@ pub(crate) fn headless_clock() -> Option<f64> {
 
 #[cfg(test)]
 mod clock_tests;
+#[cfg(test)]
+mod live_segments_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
