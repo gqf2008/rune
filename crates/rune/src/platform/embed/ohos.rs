@@ -142,6 +142,7 @@ impl OhosLayerHost {
             spec.wide_color_depth,
             transparent,
             spec.frame_latency,
+            rune_gpu::Features::empty(),
         ) {
             Ok(built) => built,
             Err(err) => return Err((spec, String::from(err))),
@@ -267,6 +268,7 @@ impl OhosLayerHost {
             self.core.wide_color_depth,
             self.core.transparent,
             self.core.frame_latency,
+            self.core.requested_features,
         )
         .map_err(String::from)?;
         self.rt.release_compositor_gpu();

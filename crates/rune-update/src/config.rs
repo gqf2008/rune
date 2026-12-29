@@ -100,10 +100,19 @@ pub struct UpdaterConfig {
     pub initial_delay: Duration,
     /// Interval between scheduled background checks.
     pub check_interval: Duration,
+    /// Optional interval between scheduled background refresh checks while an update is already
+    /// `Ready` (or `DownloadRequired`). When `None`, uses the channel default from
+    /// `schedule::ready_refresh_interval` (6 hours on `dev`, 1 hour on other channels).
+    pub ready_refresh_interval: Option<Duration>,
     /// Whether periodic background checks are enabled.
     pub auto_check: bool,
     /// Whether to trigger installation automatically once an update enters `Ready`.
     pub auto_install_on_ready: bool,
+    /// Optional quiet period after an update lands. While active, background checks, downloads,
+    /// and install-on-quit continue, `auto_install_on_ready` waits until the deadline, and
+    /// `Snapshot::quiet_until` exposes the deadline. A manual check ends it; a first install does
+    /// not start one (defaults to `None`).
+    pub quiet_after_update: Option<Duration>,
     /// Whether quitting while a verified update is staged installs it on the way out.
     pub install_on_quit: bool,
     /// Optional explicit directory for staging updates and writing apply receipts/logs.
@@ -167,8 +176,10 @@ impl UpdaterConfig {
             prewarm: true,
             initial_delay: DEFAULT_INITIAL_DELAY,
             check_interval: DEFAULT_CHECK_INTERVAL,
+            ready_refresh_interval: None,
             auto_check: true,
             auto_install_on_ready: false,
+            quiet_after_update: None,
             install_on_quit: false,
             updates_dir: None,
             user_agent: None,
@@ -244,6 +255,24 @@ impl UpdaterConfig {
     /// transports implementing [`crate::transport::Transport::get_with_idle_timeout`].
     pub fn with_download_idle_timeout(mut self, timeout: Duration) -> Self {
         self.download_idle_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how often scheduled background checks refresh the feed while an update is already
+    /// `Ready` (or `DownloadRequired`), overriding the per-channel default.
+    ///
+    /// Checks remain scheduled (non-manual) and keep respecting focus-deferral rules; the staged
+    /// update stays ready until a newer release finishes staging.
+    pub fn with_ready_refresh_interval(mut self, interval: Duration) -> Self {
+        self.ready_refresh_interval = Some(interval);
+        self
+    }
+
+    /// Sets an optional quiet period after an update lands during which `auto_install_on_ready`
+    /// waits and `Snapshot::quiet_until` reports the deadline. Passing `Duration::ZERO` disables
+    /// the quiet period.
+    pub fn with_quiet_after_update(mut self, duration: Duration) -> Self {
+        self.quiet_after_update = Some(duration);
         self
     }
 
@@ -347,6 +376,11 @@ impl UpdaterConfig {
         if self.download_idle_timeout == Some(Duration::ZERO) {
             return Err(UpdateError::format(
                 "UpdaterConfig.download_idle_timeout must be non-zero",
+            ));
+        }
+        if self.ready_refresh_interval == Some(Duration::ZERO) {
+            return Err(UpdateError::format(
+                "UpdaterConfig.ready_refresh_interval must be non-zero",
             ));
         }
         if self.download_recheck_interval == Some(Duration::ZERO) {

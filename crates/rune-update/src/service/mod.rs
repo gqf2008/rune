@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::time::now;
@@ -18,20 +19,22 @@ use crate::hooks::{DefaultHooks, ProfileLease, UpdateHooks};
 use crate::machine::{self, Attempt, Effect, Event, Plan, State, View};
 use crate::model::BuildChannel;
 use crate::platform::Platform;
-use crate::schedule::{
-    AutoCheckEffect, AutoCheckEvent, AutoCheckState, StageBackoff, ready_refresh_interval,
-};
+use crate::schedule::{AutoCheckEffect, AutoCheckEvent, AutoCheckState, StageBackoff};
 use crate::store::{FailedApply, MemoryUpdateStore, UpdateStore};
 
+mod cadence;
 mod channel;
 mod handover;
+pub(crate) mod quiet;
 mod quit;
 use self::handover::HandoverCoord;
+use self::quiet::QuietCoord;
 mod recheck;
 mod worker;
 
 pub use self::worker::{
-    Answer, MakePlatform, Progress, QuitDecision, QuitRequester, Snapshot, Ticket,
+    Answer, InstallOrigin, MakePlatform, Progress, QuitDecision, QuitRequester,
+    QuitRequesterWithOrigin, Snapshot, Ticket,
 };
 use self::worker::{
     ChannelSwitchPayload, Job, Message, PendingChannelSwitch, Published, Worker, wake_all,
@@ -51,7 +54,7 @@ pub struct UpdaterService {
     apply_error: Option<String>,
     platform: OnceCell<Arc<dyn Platform>>,
     hooks: Arc<dyn UpdateHooks>,
-    quit_requester: Option<QuitRequester>,
+    quit_requester: Option<QuitRequesterWithOrigin>,
     pending_quit_attempt: Option<Attempt>,
     pending_install_click_epoch_us: Option<u64>,
     jobs: rune_core::task::Queue<Job>,
@@ -66,11 +69,16 @@ pub struct UpdaterService {
     own: HashSet<Ticket>,
     answers: HashMap<Ticket, Answer>,
     build_channel: BuildChannel,
+    ready_refresh_override: Option<Duration>,
+    ready_tick_seq: Arc<AtomicU64>,
     auto_check_enabled: bool,
     auto_install_on_ready: bool,
     auto_install_attempted: Option<(String, Option<String>)>,
+    auto_install_held: Option<(String, Option<String>)>,
+    auto_install_deferred_at_quit: bool,
     install_on_quit_opt_in: bool,
     handover: HandoverCoord,
+    quiet: QuietCoord,
     auto_check: AutoCheckState,
     stage_backoff: StageBackoff,
     failed_apply: Option<FailedApply>,
@@ -126,6 +134,7 @@ impl UpdaterService {
             initial_delay: config.initial_delay,
             check_interval: config.check_interval,
             download_recheck_interval: config.download_recheck_interval,
+            quiet_after_update: config.quiet_after_update.filter(|d| !d.is_zero()),
         };
         let mut platform_slot: Option<Arc<dyn Platform>> = None;
         let mut active_channel = config.feed_channel.clone();
@@ -140,6 +149,7 @@ impl UpdaterService {
             staging: None,
             version: config.current_version.clone(),
             channel: config.feed_channel.clone(),
+            quiet_until: None,
         };
         let mut service = Self {
             state,
@@ -149,7 +159,9 @@ impl UpdaterService {
             apply_error: None,
             platform: OnceCell::new(),
             hooks,
-            quit_requester,
+            quit_requester: quit_requester.map(|req| -> QuitRequesterWithOrigin {
+                Arc::new(move |attempt, _origin, reply| req(attempt, reply))
+            }),
             pending_quit_attempt: None,
             pending_install_click_epoch_us: None,
             jobs,
@@ -164,11 +176,16 @@ impl UpdaterService {
             own: HashSet::new(),
             answers: HashMap::new(),
             build_channel: config.build_channel,
+            ready_refresh_override: config.ready_refresh_interval.filter(|d| !d.is_zero()),
+            ready_tick_seq: Arc::new(AtomicU64::new(0)),
             auto_check_enabled: config.auto_check,
             auto_install_on_ready: config.auto_install_on_ready,
             auto_install_attempted: None,
+            auto_install_held: None,
+            auto_install_deferred_at_quit: false,
             install_on_quit_opt_in: config.install_on_quit,
             handover: HandoverCoord::new(config.restart_style, config.handover_space_policy),
+            quiet: QuietCoord::new(),
             auto_check: AutoCheckState::default(),
             stage_backoff: StageBackoff::Ready,
             failed_apply: None,
@@ -312,6 +329,7 @@ impl UpdaterService {
 
     pub fn check(&mut self) -> Ticket {
         self.stage_backoff.reset();
+        self.end_quiet_period();
         let t = self.ticket();
         self.dispatch(Event::CheckRequested(t));
         t
@@ -384,6 +402,11 @@ impl UpdaterService {
 
     pub fn set_auto_check_enabled(&mut self, enabled: bool) {
         self.auto_check_enabled = enabled;
+        if enabled {
+            self.arm_ready_refresh_tick_if_configured();
+        } else {
+            self.cancel_ready_refresh_tick();
+        }
     }
 
     pub fn set_install_on_quit(&mut self, enabled: bool) {
@@ -420,19 +443,20 @@ impl UpdaterService {
         let had_pending_quit = self.pending_quit_attempt.is_some();
         loop {
             match self.messages.try_recv() {
-                Ok(Message::Started(platform, event, failed_apply, init_staged_digest)) => {
-                    self.snapshot.version = platform.version().to_owned();
-                    self.failed_apply = failed_apply;
+                Ok(Message::Started(started)) => {
+                    self.snapshot.version = started.platform.version().to_owned();
+                    self.failed_apply = started.failed_apply;
                     if let Event::Started {
                         persisted: Some(ref ver),
                         ..
-                    } = event
+                    } = started.event
                     {
-                        self.staged_digest = Some((ver.clone(), init_staged_digest));
+                        self.staged_digest = Some((ver.clone(), started.staged_digest));
                     }
-                    self.platform.set(platform).ok();
+                    self.platform.set(started.platform).ok();
+                    self.apply_initial_quiet(started.quiet_state);
                     self.revision += 1;
-                    self.dispatch(event);
+                    self.dispatch(started.event);
                     self.flush_pending_channel_switch();
                 }
                 Ok(Message::CandidateDigest(attempt, ver, digest)) => {
@@ -451,17 +475,11 @@ impl UpdaterService {
                 Ok(Message::FailedApply(failed_apply)) => {
                     self.failed_apply = failed_apply;
                 }
-                Ok(Message::Tick) => {
-                    if self.auto_check_enabled {
-                        let ready_refresh = ready_refresh_interval(self.build_channel);
-                        if self.auto_check.step(AutoCheckEvent::Tick {
-                            now: now(),
-                            ready_refresh,
-                        }) == AutoCheckEffect::CheckNow
-                        {
-                            self.start_scheduled_check();
-                        }
-                    }
+                Ok(Message::Tick) => self.handle_scheduled_tick(false),
+                Ok(Message::ReadyTick) => self.handle_scheduled_tick(true),
+                Ok(Message::QuietExpired) => {
+                    self.auto_install_held = None;
+                    self.refresh_quiet_expiry(true);
                 }
                 Ok(Message::Event(event)) => {
                     if event == Event::Unavailable {
@@ -483,25 +501,8 @@ impl UpdaterService {
                 self.progress_revision += 1;
             }
         }
-        if (self.auto_install_on_ready || self.platform.get().is_some_and(|p| p.auto_install()))
-            && let View::Ready(ref ver) = self.snapshot.state
-            && !self.is_staged_quarantined(ver)
-        {
-            let staged_key = (ver.clone(), self.staged_digest_for(ver));
-            if self.auto_install_attempted.as_ref() != Some(&staged_key) {
-                if self.handover.should_defer_for_space() {
-                    self.handover.auto_install_deferred = true;
-                    self.arm_active_space_watch();
-                } else {
-                    self.handover.auto_install_deferred = false;
-                    self.disarm_active_space_watch();
-                    self.auto_install_attempted = Some(staged_key);
-                    let t = self.ticket();
-                    self.own.insert(t);
-                    self.dispatch(Event::InstallRequested(t));
-                }
-            }
-        }
+        self.refresh_quiet_expiry(false);
+        self.maybe_start_auto_install();
         self.revision != before
             || self.handoff_quit
             || (!had_pending_quit && self.pending_quit_attempt.is_some())
@@ -572,8 +573,16 @@ impl UpdaterService {
         );
         match &event {
             Event::ApplyFailed(why) => self.apply_error = Some(why.clone()),
-            Event::QuitApproved(a) | Event::QuitCancelled(a) | Event::QuitDeferred(a) => {
+            Event::QuitApproved(a) | Event::QuitCancelled(a) => {
                 if self.pending_quit_attempt == Some(*a) {
+                    self.pending_quit_attempt = None;
+                    self.auto_install_deferred_at_quit = false;
+                }
+            }
+            Event::QuitDeferred(a) => {
+                if self.pending_quit_attempt == Some(*a) {
+                    self.auto_install_deferred_at_quit =
+                        self.current_install_origin() == InstallOrigin::Automatic;
                     self.pending_quit_attempt = None;
                 }
             }
@@ -623,8 +632,10 @@ impl UpdaterService {
             {
                 self.auto_check
                     .step(AutoCheckEvent::EnteredReady { now: now() });
+                self.arm_ready_refresh_tick_if_configured();
             } else if was_ready && !is_ready {
                 self.auto_check.step(AutoCheckEvent::LeftReady);
+                self.cancel_ready_refresh_tick();
             }
         }
         if stage_succeeded && let View::Ready(ref ver) = view {
@@ -691,8 +702,10 @@ impl UpdaterService {
                 if let Some(requester) = self.quit_requester.clone() {
                     let tx = self.msg_tx.clone();
                     let wakers = self.wakers.clone();
+                    let origin = self.current_install_origin();
                     requester(
                         a,
+                        origin,
                         Box::new(move |decision| {
                             let ev = match decision {
                                 QuitDecision::Approved => Event::QuitApproved(a),
@@ -771,7 +784,7 @@ impl UpdaterService {
                 Job::Stage(a, _) => Event::StageFailed(a, reason),
                 Job::Install(a, _, _, _) => Event::RestartFailed(a, reason),
                 Job::External(a, _) => Event::ExternalFailed(a, reason),
-                Job::PersistReady(_) | Job::PersistClear => return,
+                Job::PersistReady(_) | Job::PersistClear | Job::PersistQuiet(_) => return,
             };
             self.dispatch(event);
         }
