@@ -46,6 +46,10 @@ pub struct MediaInfo {
     /// [`ColorGamut::DisplayP3`] when the track uses Display P3, DCI-P3, or Rec.2020 primaries on
     /// macOS; otherwise [`ColorGamut::Srgb`].
     pub gamut: ColorGamut,
+    /// Chapter markers embedded in the container, sorted by [`Chapter::start`](super::Chapter::start)
+    /// in seconds on the same clock as [`duration`](Self::duration). Empty when the media has no
+    /// chapters or when chapter metadata cannot be read (probing still succeeds).
+    pub chapters: Vec<super::Chapter>,
 }
 
 impl MediaInfo {
@@ -85,6 +89,7 @@ impl MediaInfo {
             natural_size: meta.size.filter(|&(w, h)| w > 0 && h > 0),
             has_sound: meta.sound,
             gamut,
+            chapters: Vec::new(),
         }
     }
 }
@@ -104,17 +109,24 @@ pub fn probe_media(source: impl Into<MediaSource>) -> Result<MediaInfo, String> 
 }
 
 pub(super) fn probe_with_headers(source: &MediaSource, headers: &[(String, String)]) -> Result<MediaInfo, String> {
+    if source.is_live() {
+        return Err("live media streams cannot be probed synchronously".into());
+    }
     #[cfg(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media")))]
     {
         super::macos::probe_info(source, headers)
     }
     #[cfg(all(target_os = "windows", feature = "windows-media"))]
     {
-        super::windows::probe_info(source, headers)
+        let mut info = super::windows::probe_info(source, headers)?;
+        info.chapters = super::chapters::read_source_chapters(source);
+        Ok(info)
     }
     #[cfg(target_os = "android")]
     {
-        super::android::probe_info(source, headers)
+        let mut info = super::android::probe_info(source, headers)?;
+        info.chapters = super::chapters::read_source_chapters(source);
+        Ok(info)
     }
     #[cfg(not(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media"), all(target_os = "windows", feature = "windows-media"), target_os = "android")))]
     {

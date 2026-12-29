@@ -47,6 +47,7 @@
 mod android;
 #[cfg(target_os = "android")]
 use self::android as backend;
+mod chapters;
 mod control;
 #[cfg(all(
     any(
@@ -66,6 +67,9 @@ mod control;
     allow(dead_code)
 )]
 mod foreign;
+mod grade;
+#[cfg(test)]
+mod grade_tests;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod linux;
@@ -84,6 +88,7 @@ mod pcm;
 mod playout;
 #[cfg_attr(not(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media"))), allow(dead_code))]
 mod phases;
+mod live;
 mod player;
 mod probe;
 mod source;
@@ -159,6 +164,7 @@ mod windows {
     pub(crate) fn unlayer(_: &Arc<Shared>, _: &NativeSurface) {}
 }
 
+pub use chapters::Chapter;
 pub(crate) use control::Control;
 pub use control::fold;
 pub use control::fold_unpulled;
@@ -168,6 +174,9 @@ pub use control::Pulled;
 pub(crate) use control::Seek;
 pub use control::Shared;
 pub use control::Snapshot;
+#[doc(hidden)]
+pub use grade::{PlayerGrader, any_grade_active};
+pub use grade::{MAX_GRADE_OUTPUT_SCALE, MIN_GRADE_OUTPUT_SCALE};
 pub use player::Clock;
 pub use player::Kind;
 pub use player::Player;
@@ -175,12 +184,23 @@ pub use player::PlayerState;
 pub use player::Video;
 pub use probe::MediaInfo;
 pub use probe::probe_media;
+pub use live::LiveStreamError;
+pub use live::LiveStreamWriter;
 pub use source::ByteStream;
 pub use source::MediaRequest;
 pub use source::MediaSource;
 pub use source::MediaStream;
 pub use source::ReadCancel;
 pub use source::ReadCancelGuard;
+pub use source::TrackSource;
+pub use text_track::SubtitleAlign;
+pub use text_track::SubtitleBorderStyle;
+pub use text_track::SubtitleCue;
+pub use text_track::SubtitleFade;
+pub use text_track::SubtitleMargins;
+pub use text_track::SubtitlePosition;
+pub use text_track::SubtitleRun;
+pub use text_track::SubtitleStyle;
 pub use thumbnails::Thumbnail;
 pub use thumbnails::ThumbnailPrecision;
 pub use thumbnails::ThumbnailRequest;
@@ -472,6 +492,8 @@ pub(crate) fn headless_clock() -> Option<f64> {
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
 #[path = "source_tests.rs"]
@@ -480,6 +502,8 @@ mod source_tests;
 mod tests;
 #[cfg(test)]
 mod thumbnails_tests;
+#[cfg(test)]
+mod tracks_tests;
 #[cfg(test)]
 #[cfg(not(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media"))))]
 #[path = "macos/pip_state.rs"]

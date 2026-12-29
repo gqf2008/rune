@@ -247,6 +247,10 @@ impl AndroidMediaHost for LiveAndroidHost<'_> {
 
 #[cfg(target_os = "android")]
 pub(super) fn created(shared: &Arc<Shared>) {
+    if shared.audio.is_some() {
+        lock(&shared.ctl).fail("paired video and audio sources (Player::tracks) aren't supported on Android yet".into());
+        return;
+    }
     if let Err(err) = validate_source_syntax(&shared.source, &shared.headers) {
         lock(&shared.ctl).fail(err);
         return;
@@ -338,6 +342,7 @@ pub(super) fn drive(shared: &Arc<Shared>) {
         );
     }
     deferred_close.close_all();
+    super::chapters::spawn_if_needed(shared);
     shared.settle(true);
 }
 
@@ -417,6 +422,7 @@ pub(super) fn pull(shared: &Arc<Shared>, surface: &NativeSurface, _target: Insta
         (active, host.pending_push)
     };
     deferred_close.close_all();
+    super::chapters::spawn_if_needed(shared);
     if let Some((frame, orient, frame_id)) = pending_push
         && let Err(err) = frame.push_oriented_to(surface, frame_id, orient)
     {

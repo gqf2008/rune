@@ -101,6 +101,7 @@ impl Drop for Native {
         self.clock.set(None);
         if let Some(pipe) = self.pipe.take() {
             pipe.lock().stop = true;
+            pipe.cancel.cancel();
             pipe.poke();
         }
     }
@@ -256,6 +257,7 @@ impl Native {
         let weak = Arc::downgrade(shared);
         let job = Job {
             source: shared.source.clone(),
+            audio_source: shared.audio.as_ref().map(|a| a.source.clone()),
             kind: shared.kind,
             // Picture times count on through loops; the clip starts at its own time.
             start: c.duration.filter(|d| d.is_finite() && *d > 0.0).map_or(at, |d| at.rem_euclid(d)),
@@ -299,6 +301,10 @@ impl Native {
                         c.open(Ok(facts.meta));
                     }
                     self.event(shared, c, Event::Opened);
+                }
+                News::Chapters(chapters) => {
+                    c.chapters_loaded = true;
+                    c.set_chapters(chapters);
                 }
                 News::AudioLost => {
                     if let Some(facts) = &mut self.facts {
