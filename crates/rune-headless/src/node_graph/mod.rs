@@ -91,6 +91,7 @@ pub use types::GraphPortId;
 pub use types::GridStyle;
 pub use types::GroupLayout;
 pub use types::GroupPadding;
+pub use types::MarqueeAction;
 pub use types::NodeGraphChange;
 pub use types::NodeMove;
 pub use types::NodeRenderCtx;
@@ -116,6 +117,8 @@ pub use view::NodeGraphNodeActivateHandler;
 pub use view::NodeGraphReparentValidator;
 
 #[cfg(test)]
+mod box_zoom_tests;
+#[cfg(test)]
 mod erased_tests;
 #[cfg(test)]
 mod features_tests;
@@ -125,6 +128,8 @@ mod keyboard_tests;
 mod look_tests;
 #[cfg(test)]
 mod multigraph_tests;
+#[cfg(test)]
+mod rtl_tests;
 #[cfg(test)]
 mod style_tests;
 #[cfg(test)]
