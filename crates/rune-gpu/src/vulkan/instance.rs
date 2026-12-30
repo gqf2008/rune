@@ -485,7 +485,9 @@ pub struct VulkanAdapter {
     pub(crate) limits: Limits,
     pub(crate) features: Features,
     pub(crate) shader_f16_support: super::shader_f16::VulkanShaderF16Support,
+    pub(crate) subgroup_support: super::subgroup::VulkanSubgroupSupport,
     pub(crate) fdm_support: super::exports::density_map::VulkanFragmentDensityMapSupport,
+    pub(crate) indirect_caps: super::indirect::VulkanIndirectCaps,
     pub(crate) supported_extensions: Vec<CString>,
     pub(crate) memory_properties: vk::PhysicalDeviceMemoryProperties,
     pub(crate) drm_node_ids: Option<crate::types::DrmNodeIds>,
@@ -639,10 +641,12 @@ impl VulkanAdapter {
         );
         features |= shader_f16_support.adapter_features();
         super::multiview::probe_adapter(&instance, physical_device, device_api_version, &mut features, &mut limits);
+        let subgroup_support = super::subgroup::probe_adapter(&instance, physical_device, device_api_version, &mut features);
         let fdm_support = super::exports::density_map::probe(&instance, physical_device, device_api_version, &supported_extensions);
         features |= fdm_support.adapter_features();
         features |= super::format_features::probe(&instance, physical_device, device_api_version, &supported_extensions);
-        features |= Features::PIPELINE_CACHE;
+        let (indirect_features, indirect_caps) = super::indirect::probe_adapter(&instance, physical_device, device_api_version, &vk_features, &supported_extensions, props.limits.max_draw_indirect_count);
+        features |= indirect_features | Features::PIPELINE_CACHE;
 
         Ok(Some(Self {
             instance,
@@ -662,7 +666,9 @@ impl VulkanAdapter {
             limits,
             features,
             shader_f16_support,
+            subgroup_support,
             fdm_support,
+            indirect_caps,
             supported_extensions,
             memory_properties,
             drm_node_ids,
@@ -683,6 +689,7 @@ impl VulkanAdapter {
         info.device = self.info.device;
         info.device_pci_bus_id = self.info.device_pci_bus_id.clone();
         info.driver = "Vulkan".to_owned();
+        self.subgroup_support.apply_to_info(&mut info);
         info
     }
 

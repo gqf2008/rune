@@ -82,6 +82,8 @@ pub(crate) mod a11y_host;
 #[cfg(feature = "full-runtime")]
 pub mod app_drag;
 #[cfg(feature = "full-runtime")]
+pub mod auth_session;
+#[cfg(feature = "full-runtime")]
 pub mod clipboard;
 #[cfg(feature = "full-runtime")]
 pub mod clock;
@@ -149,6 +151,8 @@ pub mod motion_gate {
 #[cfg(feature = "full-runtime")]
 pub mod network_info;
 pub mod native_view;
+#[cfg(feature = "full-runtime")]
+pub mod pay;
 #[cfg(feature = "full-runtime")]
 pub mod permission;
 #[cfg(feature = "full-runtime")]
@@ -299,6 +303,8 @@ pub use app_drag::{
     ActiveAppDragInfo, AppDragId, AppDragPreview, DEFAULT_DRAG_PREVIEW_OPACITY, DragPayload,
     PayloadDragOutcome, PayloadHover, PayloadHoverPhase,
 };
+#[cfg(feature = "full-runtime")]
+pub use auth_session::{AuthResult, AuthSessionOptions};
 #[cfg(feature = "full-runtime")]
 pub use clipboard::{
     ClipboardChange, ClipboardContent, ClipboardHandoffOutcome, ClipboardImage, ClipboardOffer, ClipboardOfferToken, ClipboardOwner, ClipboardReadCancel, ClipboardReadError, ClipboardReadKind, ClipboardReadOptions, ClipboardReadRequest,
@@ -702,6 +708,10 @@ pub use overlay::sizing::ContentSizing;
 pub use overlay::wayland_layer::{ExclusiveZone, WaylandLayer};
 #[cfg(feature = "full-runtime")]
 pub use overlay::{Availability, CommittedOutcome, OverlayHandle, OverlaySpec, ScreenEdge};
+#[cfg(feature = "full-runtime")]
+pub use pay::{
+    PaymentEnvironment, PaymentItem, PaymentNetwork, PaymentRequest, PaymentResult,
+};
 #[cfg(feature = "full-runtime")]
 pub use pixels::Pixels;
 #[cfg(feature = "full-runtime")]

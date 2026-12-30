@@ -28,6 +28,7 @@ mod helper_scope;
 mod helpers;
 mod ptr_ident;
 mod stage_in;
+mod subgroup;
 mod texture;
 use bindings::{
     FnScope, PrivateGlobal, ResolvedGlobals, collect_fn_names, collect_top_level_names,
@@ -303,9 +304,8 @@ impl<'a> MslWriter<'a> {
 
     fn write_module(&mut self) -> Result<(), WgslError> {
         self.out.push_str("#include <metal_stdlib>\nusing namespace metal;\n\n");
-        if self.calls_sign {
-            self.out.push_str(MSL_SIGN_HELPERS);
-        }
+        if self.calls_sign { self.out.push_str(MSL_SIGN_HELPERS); }
+        if self.globals.iter().any(|g| matches!(g.ty, Type::BindingArray { .. }) && g.slot.texture.is_none()) { self.out.push_str(helpers::MSL_BINDING_ARRAY_HELPER); }
         let helper_insert = self.out.len();
 
         // Top-level constants

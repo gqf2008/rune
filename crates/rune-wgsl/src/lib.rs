@@ -22,6 +22,8 @@ pub mod sksl;
 #[cfg(feature = "spv")]
 pub mod spv;
 
+#[cfg(all(test, feature = "hlsl", feature = "msl", feature = "spv"))]
+mod binding_array_tests;
 #[cfg(all(test, feature = "hlsl", feature = "spv"))]
 mod compositor_tests;
 #[cfg(all(test, feature = "hlsl"))]
@@ -30,6 +32,8 @@ mod hlsl_interp_tests;
 mod lexer_ast_tests;
 #[cfg(all(test, feature = "hlsl", feature = "msl", feature = "spv"))]
 mod matrix_tests;
+#[cfg(all(test, feature = "hlsl", feature = "msl", feature = "spv"))]
+mod subgroup_tests;
 #[cfg(all(test, feature = "hlsl", feature = "msl", feature = "spv"))]
 mod tests;
 
@@ -64,6 +68,7 @@ impl WgslCapabilities {
     pub const IMMEDIATES: Self = Self(1 << 1);
     pub const EXTERNAL_TEXTURE: Self = Self(1 << 2);
     pub const MULTIVIEW: Self = Self(1 << 3);
+    pub const SUBGROUPS: Self = Self(1 << 4);
 
     #[inline]
     pub const fn empty() -> Self {
@@ -76,7 +81,8 @@ impl WgslCapabilities {
             Self::DUAL_SOURCE_BLENDING.0
                 | Self::IMMEDIATES.0
                 | Self::EXTERNAL_TEXTURE.0
-                | Self::MULTIVIEW.0,
+                | Self::MULTIVIEW.0
+                | Self::SUBGROUPS.0,
         )
     }
 
@@ -139,6 +145,12 @@ impl ValidatedModule {
     #[inline]
     pub fn enables_f16(&self) -> bool {
         self.ast.enables.iter().any(|ext| ext == "f16")
+    }
+
+    /// Returns `true` when the module contains an `enable subgroups;` directive.
+    #[inline]
+    pub fn enables_subgroups(&self) -> bool {
+        self.ast.enables.iter().any(|ext| ext == "subgroups")
     }
 
     /// Returns `true` when any entry point in the module reads `@builtin(view_index)`.

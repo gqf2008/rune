@@ -32,7 +32,7 @@ pub use rune_el::open_url::check_history_url;
 pub use rune_el::open_url::check_same_tab;
 pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
 #[doc(hidden)] pub use rune_el::open_url::{
-    Link, Opened, OpenedFn, check, check_href, check_image_url, format_failure_log,
+    Link, Opened, OpenedFn, check, check_href, check_http_url, check_image_url, format_failure_log,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)] pub use rune_el::open_url::{check_link, has_scheme, opened, redact_url_for_log};
@@ -47,8 +47,19 @@ pub use rune_el::open_url::{HistoryAction, HistoryRequest, OpenUrlError};
         open(&link.url)
     };
     #[cfg(target_os = "ios")]
-    let opened = rune_host::platform::target_hooks::ios_open_url(&link.url, link.redact_logs);
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    let opened = if link.in_app {
+        rune_host::platform::target_hooks::ios_open_in_app_browser(&link.url)
+    } else {
+        rune_host::platform::target_hooks::ios_open_url(&link.url, link.redact_logs)
+    };
+    #[cfg(target_os = "android")]
+    let opened = if link.in_app {
+        rune_host::platform::target_hooks::android_open_in_app_browser(&link.url)
+            .map_err(OpenUrlError::Failed)
+    } else {
+        open(&link.url)
+    };
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     let opened = open(&link.url);
     if let Err(e) = &opened {
         eprintln!("{}", format_failure_log(&link.url, link.redact_logs, e));

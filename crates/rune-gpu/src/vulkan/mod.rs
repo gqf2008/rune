@@ -22,6 +22,7 @@ pub mod device;
 pub(crate) mod icd_pin;
 #[cfg(all(test, target_os = "linux"))]
 mod icd_pin_tests;
+pub(crate) mod indirect;
 pub mod instance;
 pub mod exports;
 pub(crate) mod external_barrier;
@@ -49,6 +50,9 @@ mod shader_f16_tests;
 pub(crate) mod spv_entry;
 #[cfg(test)]
 mod spv_entry_tests;
+pub(crate) mod subgroup;
+#[cfg(test)]
+mod subgroup_tests;
 pub mod query;
 pub mod readback;
 pub mod surface;
