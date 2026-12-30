@@ -5,8 +5,8 @@
 use rune::{El, Tx};
 use rune_headless::node_graph::{
     ArrowKeys, ConnectionRequest, GraphEdgeId, GraphNode, GraphNodeId, GridStyle,
-    HeadlessNodeGraph, MarqueeAction, NodeGraphChange, NodeGraphLook, NodeGraphState,
-    NodeRenderCtx,
+    HeadlessNodeGraph, MarqueeAction, NodeGraphChange, NodeGraphLabel, NodeGraphLabelsFn,
+    NodeGraphLook, NodeGraphState, NodeRenderCtx,
     PortRenderCtx, PortShape, PortSpec, PortStyle,
 };
 
@@ -73,6 +73,19 @@ impl<S: 'static> NodeGraph<S> {
     /// Accessible name for the node graph canvas region.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.inner = self.inner.label(label);
+        self
+    }
+
+    /// Overrides built-in accessible labels, descriptions, and live-region announcements
+    /// (`None` or blank falls back to English).
+    pub fn labels(mut self, f: impl Fn(NodeGraphLabel<'_>) -> Option<String> + 'static) -> Self {
+        self.inner = self.inner.labels(f);
+        self
+    }
+
+    /// Installs a pre-wrapped optional label-override closure.
+    pub fn labels_rc(mut self, labels: Option<NodeGraphLabelsFn>) -> Self {
+        self.inner = self.inner.labels_rc(labels);
         self
     }
 
@@ -163,6 +176,14 @@ impl<S: 'static> NodeGraph<S> {
     /// selection active.
     pub fn read_only(mut self, read_only: bool) -> Self {
         self.inner = self.inner.read_only(read_only);
+        self
+    }
+
+    /// Controls whether connection port handles are displayed (default `true`). When `false`,
+    /// port elements are omitted and edge marker endpoints trim with radius `0.0` so edges meet
+    /// node borders flush.
+    pub fn show_ports(mut self, show: bool) -> Self {
+        self.inner = self.inner.show_ports(show);
         self
     }
 

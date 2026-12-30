@@ -13,6 +13,7 @@ use super::edges::{
     EDGE_LABEL_MIN_SCALE, EdgeLabelCtx, default_headless_edge_label, push_edge_overlays,
 };
 use super::geometry::{ancestor_depth, rects_intersect};
+use super::labels::{NodeGraphLabel, NodeGraphLabelsFn, resolve_label};
 use super::look::{NodeGraphLook, PortRenderCtx, PortShape, PortStyle};
 use super::machine::{NodeGraphEvent, NodeGraphPhase};
 use super::navigation::{ArrowKeys, KeyTarget};
@@ -54,6 +55,7 @@ pub struct ErasedNodeGraph {
     lens: Lens<NodeGraphState>,
     key: String,
     label: Option<String>,
+    labels: Option<NodeGraphLabelsFn>,
     grid: GridStyle,
     look: NodeGraphLook,
     port_shape: PortShape,
@@ -62,6 +64,7 @@ pub struct ErasedNodeGraph {
     padding: f32,
     overscan: f32,
     read_only: bool,
+    show_ports: bool,
     show_edge_labels: bool,
     follow_focus: bool,
     arrow_keys: ArrowKeys,
@@ -83,6 +86,7 @@ pub struct ErasedNodeGraph {
 pub(super) struct SharedCtx {
     pub graph_key: String,
     pub lens: Lens<NodeGraphState>,
+    pub labels: Option<NodeGraphLabelsFn>,
     pub wheel_mode: Option<WheelMode>,
     pub marquee_action: MarqueeAction,
     pub validator: Option<NodeGraphConnectionValidator>,
@@ -90,12 +94,17 @@ pub(super) struct SharedCtx {
     pub on_change: Option<NodeGraphChangeHandler>,
     pub on_node_activate: Option<NodeGraphNodeActivateHandler>,
     pub read_only: bool,
+    pub show_ports: bool,
     pub follow_focus: bool,
     pub arrow_keys: ArrowKeys,
     pub nudge_step: f32,
 }
 
 impl SharedCtx {
+    pub(super) fn label_text(&self, label: NodeGraphLabel<'_>) -> String {
+        resolve_label(self.labels.as_ref(), label)
+    }
+
     pub(super) fn validate_extra(&self, state: StateRef<'_>, req: &ConnectionRequest) -> bool {
         self.validator.as_ref().is_none_or(|f| f(state, req))
     }
@@ -132,6 +141,7 @@ impl ErasedNodeGraph {
             lens,
             key: "node-graph".into(),
             label: None,
+            labels: None,
             grid: GridStyle::default(),
             look: NodeGraphLook::default(),
             port_shape: PortShape::Circle,
@@ -140,6 +150,7 @@ impl ErasedNodeGraph {
             padding: 32.0,
             overscan: 120.0,
             read_only: false,
+            show_ports: true,
             show_edge_labels: true,
             follow_focus: true,
             arrow_keys: ArrowKeys::Nudge,
@@ -168,6 +179,19 @@ impl ErasedNodeGraph {
     /// Accessible name for the node graph canvas region.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = crate::nonblank(label);
+        self
+    }
+
+    /// Overrides built-in accessible labels, descriptions, and live-region announcements
+    /// (`None` or blank falls back to English).
+    pub fn labels(mut self, f: impl Fn(NodeGraphLabel<'_>) -> Option<String> + 'static) -> Self {
+        self.labels = Some(Rc::new(f));
+        self
+    }
+
+    /// Installs a pre-wrapped optional label-override closure.
+    pub fn labels_rc(mut self, labels: Option<NodeGraphLabelsFn>) -> Self {
+        self.labels = labels;
         self
     }
 
@@ -267,6 +291,9 @@ impl ErasedNodeGraph {
         self.read_only = read_only;
         self
     }
+
+    /// Shows or hides port handles (default `true`); when `false`, edge markers trim at radius `0.0`.
+    pub fn show_ports(mut self, show: bool) -> Self { self.show_ports = show; self }
 
     /// Controls whether midpoint edge label pills are displayed (default `true`).
     pub fn show_edge_labels(mut self, show: bool) -> Self {
@@ -478,6 +505,7 @@ impl ErasedNodeGraph {
         let (scale, [ox, oy]) =
             state.measure_viewport(viewport, self.padding, self.min_scale, self.max_scale);
         state.set_cached_port_style_for(self.port_style_for.clone());
+        state.set_cached_show_ports(self.show_ports);
         state.prepare_build(look, self.grid, self.overscan);
 
         let effective_wheel_mode = self.wheel_mode.unwrap_or_else(|| state.wheel_mode());
@@ -486,6 +514,7 @@ impl ErasedNodeGraph {
         let shared = Rc::new(SharedCtx {
             graph_key: self.key.clone(),
             lens: self.lens,
+            labels: self.labels,
             wheel_mode: self.wheel_mode,
             marquee_action: self.marquee_action,
             validator: self.validator,
@@ -493,6 +522,7 @@ impl ErasedNodeGraph {
             on_change: self.on_change,
             on_node_activate: self.on_node_activate,
             read_only: self.read_only,
+            show_ports: self.show_ports,
             follow_focus: self.follow_focus,
             arrow_keys: self.arrow_keys,
             nudge_step: self.nudge_step,
@@ -513,7 +543,7 @@ impl ErasedNodeGraph {
             let selected = state.is_node_selected(&node.id);
             let dragging = state.is_node_actively_dragged(&node.id);
             let drop_target = state.phase().drop_target() == Some(&node.id);
-            let cull_rect = if node.ports.is_empty() {
+            let cull_rect = if !self.show_ports || node.ports.is_empty() {
                 eff_rect
             } else {
                 let pad = if has_per_port_styles {
@@ -658,21 +688,15 @@ impl ErasedNodeGraph {
 
         el().key(self.key.clone())
             .role("group")
-            .role_description("node graph")
-            .label(self.label.unwrap_or_else(|| "Node graph".into()))
-            .description(format!(
-                "{} nodes, {} edges. Drag to pan, {}, {}, Delete to remove selection.",
-                state.nodes().len(),
-                state.edges().len(),
-                match self.marquee_action {
-                    MarqueeAction::Select => "Shift+drag to box select",
-                    MarqueeAction::Zoom => "Shift+drag to box zoom",
-                },
-                match effective_wheel_mode {
-                    WheelMode::Pan => "Ctrl/Cmd+scroll to zoom",
-                    WheelMode::Zoom => "Scroll to zoom, Shift/Ctrl/Cmd+scroll to pan",
-                }
-            ))
+            .role_description(shared.label_text(NodeGraphLabel::CanvasRole))
+            .label(self.label.unwrap_or_else(|| shared.label_text(NodeGraphLabel::Canvas)))
+            .description(shared.label_text(NodeGraphLabel::CanvasDescription {
+                nodes: state.nodes().len(),
+                edges: state.edges().len(),
+                marquee_action: self.marquee_action,
+                wheel_mode: effective_wheel_mode,
+                read_only: shared.read_only,
+            }))
             .multiselectable(true)
             .w_full()
             .grow(1.0)

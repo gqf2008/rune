@@ -6,6 +6,7 @@ use std::rc::Rc;
 use rune::{El, StateAccess, StateRef, Tx};
 
 use super::super::edges::EdgeLabelCtx;
+use super::super::labels::{NodeGraphLabel, NodeGraphLabelsFn};
 use super::super::look::{NodeGraphLook, PortRenderCtx, PortShape, PortStyle};
 use super::super::navigation::ArrowKeys;
 use super::super::state::NodeGraphState;
@@ -63,8 +64,10 @@ impl<S: 'static> NodeGraph<S> {
     delegate_builder_methods!(
         0 => "ErasedNodeGraph";
         ((impl Into<String>): key, label)
+        (labels(f: impl Fn(NodeGraphLabel<'_>) -> Option<String> + 'static))
+        (labels_rc(labels: Option<NodeGraphLabelsFn>))
         ((f32): edge_width, port_radius, port_hit_size, min_scale, max_scale, padding, overscan, nudge_step)
-        ((bool): read_only, show_edge_labels, follow_focus, focusable_edges)
+        ((bool): read_only, show_ports, show_edge_labels, follow_focus, focusable_edges)
         (grid(grid: GridStyle))
         (look(look: NodeGraphLook))
         (with_look(f: impl Fn(&mut NodeGraphLook) + 'static))

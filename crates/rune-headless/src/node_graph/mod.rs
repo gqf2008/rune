@@ -12,11 +12,13 @@ mod edges;
 mod geometry;
 mod groups;
 mod interaction;
+mod labels;
 mod layers;
 mod look;
 mod machine;
 mod markers;
 mod navigation;
+mod node_drag;
 mod ports;
 mod routing;
 mod scratch;
@@ -43,6 +45,8 @@ pub use geometry::rects_intersect;
 pub use geometry::snap_point;
 pub use geometry::snap_point_xy;
 pub use geometry::step_edge_points;
+pub use labels::NodeGraphLabel;
+pub use labels::NodeGraphLabelsFn;
 pub use look::DEFAULT_EDGE_WIDTH;
 pub use look::DEFAULT_PORT_HIT_SIZE;
 pub use look::EdgeStroke;
@@ -125,9 +129,15 @@ mod features_tests;
 #[cfg(test)]
 mod keyboard_tests;
 #[cfg(test)]
+mod labels_tests;
+#[cfg(test)]
 mod look_tests;
 #[cfg(test)]
 mod multigraph_tests;
+#[cfg(test)]
+mod node_drag_tests;
+#[cfg(test)]
+mod ports_tests;
 #[cfg(test)]
 mod rtl_tests;
 #[cfg(test)]
