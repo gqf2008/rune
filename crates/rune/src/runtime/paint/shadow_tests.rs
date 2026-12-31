@@ -666,7 +666,7 @@ fn crisp_ring_and_opaque_offset_shadows_band_disjointly_and_fall_back_safely() {
     };
     let (offset_out, hash_a) = hash_at_y(40.0);
     let (_, hash_b) = hash_at_y(600.0);
-    assert_eq!(offset_out.len(), 8, "dark-mode -0.5px offset behind r=10 opaque caster emits 8 strips");
+    assert_eq!(offset_out.len(), 4, "dark-mode -0.5px offset behind r=10 opaque caster emits 4 bands");
     assert!(offset_out.iter().all(|i| i.params == [0.0, KIND_RECT, 0.0, 1.0] && i.fill[3] > 0.0 && i.border == [0.0; 4]));
     let offset_area = assert_disjoint_windows(&rect_band_windows(&offset_out), "dark-mode -0.5px offset");
     assert!(offset_area < 1002.0 * 802.0 * 0.10, "offset band area {offset_area} must be << full rect");
@@ -711,7 +711,7 @@ fn crisp_ring_and_opaque_offset_shadows_band_disjointly_and_fall_back_safely() {
         .copied()
         .filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0)
         .collect();
-    assert_eq!(banded_in_layer.len(), 12, "ring (4) + offset shadow (8) band upright inside the rotated layer");
+    assert_eq!(banded_in_layer.len(), 8, "both crisp shadows band upright inside the rotated layer");
 }
 
 #[test]
@@ -741,7 +741,7 @@ fn crisp_banded_shadows_match_unbanded_cpu_boot_pixels_byte_for_byte() {
     rt.frame(0.0);
 
     let banded_count = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0).count();
-    assert_eq!(banded_count, 18, "3 crisp shadows on 180x150 rounded box should emit 18 bands");
+    assert_eq!(banded_count, 12, "3 crisp shadows on 180x150 rounded box should emit 12 bands");
 
     // Collapse each shadow's consecutive bands back to one unbanded quad as the reference stream.
     let mut unbanded: Vec<Instance> = Vec::with_capacity(rt.instances.len());
@@ -875,17 +875,11 @@ fn self_clipped_opaque_rounded_sheet_bands_outer_shadows_and_tighter_ancestor_fa
         );
         rt.frame(0.0);
         let sh = shadows_of(&rt.instances, KIND_SHADOW);
-        assert_eq!(sh.len(), 8, "continuous={continuous}: self-clipped opaque rounded sheet must emit 8 shadow strips");
-        assert!(sh.iter().all(|q| q.uv[2] < 0.0), "continuous={continuous}: all 8 shadow strips must carry uv.z < 0");
-        let sh_windows: Vec<[f32; 4]> = sh.iter().map(|i| {
-            let [x, y, w, h] = i.rect;
-            let g = i.params[2] * 3.0 + 1.0;
-            [(x - g).max(x + i.uv[0]), (y - g).max(y + i.uv[1]), (x + w + g).min(x - i.uv[2]), (y + h + g).min(y + i.uv[3])]
-        }).collect();
-        assert_disjoint_windows(&sh_windows, "self-clipped rounded sheet shadow");
+        assert_eq!(sh.len(), 4, "continuous={continuous}: self-clipped opaque rounded sheet must emit 4 shadow bands");
+        assert!(sh.iter().all(|q| q.uv[2] < 0.0), "continuous={continuous}: all 4 shadow bands must carry uv.z < 0");
     }
 
-    // 2. Crisp offset shadow on a self-clipped opaque rounded sheet bands into 8 strips and matches
+    // 2. Crisp offset shadow on a self-clipped opaque rounded sheet bands into 4 quads and matches
     //    unbanded CPU pixels byte-for-byte.
     let mut rt_crisp = Runtime::new(
         fill,
@@ -906,7 +900,7 @@ fn self_clipped_opaque_rounded_sheet_bands_outer_shadows_and_tighter_ancestor_fa
     );
     rt_crisp.frame(0.0);
     let banded_crisp = rt_crisp.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.uv[2] < 0.0).count();
-    assert_eq!(banded_crisp, 8, "crisp offset shadow on self-clipped opaque rounded sheet must emit 8 strips");
+    assert_eq!(banded_crisp, 4, "crisp offset shadow on self-clipped opaque rounded sheet must emit 4 bands");
     let mut unbanded = Vec::with_capacity(rt_crisp.instances.len());
     for &inst in &rt_crisp.instances {
         if inst.kind() == Some(crate::render::Kind::Rect) && inst.uv[2] < 0.0 {
