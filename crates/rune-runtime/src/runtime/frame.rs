@@ -168,6 +168,7 @@ impl RuntimeCore {
                         | Action::ScrollSnap(..)
                         | Action::GrowthSettled(..)
                         | Action::AnimComplete { .. }
+                        | Action::SequenceEnd(..)
                         | Action::FarFromBottom(..)
                         | Action::NearTop(..)
                 )
@@ -365,6 +366,7 @@ impl RuntimeCore {
         let _ = self.take_share_answers();
         let _ = self.take_auth_session_answers();
         let _ = self.take_open_with_results();
+        let _ = self.take_open_url_results();
         let _ = self.take_trash_answers();
         // A coarse headless step still polls at its timer deadlines, independent of FPS, as an
         // idle window wakes for them. Like a window's timer floor (`window::timer_deadline`),
@@ -400,6 +402,7 @@ impl RuntimeCore {
                         | Action::NearTop(..)
                         | Action::SelectionChange(..)
                         | Action::AnimComplete { .. }
+                        | Action::SequenceEnd(..)
                 ) || (!q.input && matches!(q.action, Action::Hover(..)))
             };
             let mut taken = self.take_action_queue().into_vec();
