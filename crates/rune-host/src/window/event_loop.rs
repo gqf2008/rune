@@ -120,7 +120,7 @@ impl LaunchConfig {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-pub fn run<S: 'static>(app: App<S>, args: Args) -> Result<(), String> {
+pub fn run<S: 'static>(mut app: App<S>, args: Args) -> Result<(), String> {
     #[cfg(target_env = "ohos")]
     {
         let inspect = args.inspect_socket.map(|p| p.to_string_lossy().into_owned());
@@ -134,12 +134,14 @@ pub fn run<S: 'static>(app: App<S>, args: Args) -> Result<(), String> {
     {
         let config = LaunchConfig::for_app(&app);
         let start_prewarm_init = app.prewarm_init_starter();
+        let on_stall = app.on_stall.take();
         let key = app.primary_window_key().to_owned();
         run_configured(
             Box::new(move |_| vec![WindowSpec::from_app(key, app).into()]),
             args,
             config,
             start_prewarm_init,
+            on_stall,
         )
     }
 }
@@ -163,7 +165,14 @@ pub fn run<S: 'static>(app: App<S>, args: Args) -> Result<(), String> {
         crate::platform::target_hooks::ohos_run_windows(factory, inspect)
     }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-    run_configured(factory, args, LaunchConfig::for_windows(options, cpu_first), None)
+    run_configured(
+        factory,
+        args,
+        LaunchConfig::for_windows(options, cpu_first),
+        None,
+        #[cfg(not(target_arch = "wasm32"))]
+        None,
+    )
 }
 
 /// Without a display (no `WAYLAND_DISPLAY` or `DISPLAY`, a refused X11 connection) the event
@@ -231,6 +240,7 @@ fn run_configured(
     args: Args,
     config: LaunchConfig,
     start_prewarm_init: Option<Box<dyn FnOnce()>>,
+    on_stall: Option<crate::watchdog::OnStall>,
 ) -> Result<(), String> {
     let _ = (config.accessory, config.open_inactive, config.single_instance_dbus);
     if args.inspect_socket.is_some() {
@@ -513,7 +523,9 @@ fn run_configured(
     );
     let _io_source_guard = crate::app::io_source::enter_running(event_loop.io_source_registry());
     crate::marks::mark("loop.run");
-    let stall_watchdog = config.stall_watchdog.and_then(crate::watchdog::StallWatchdog::start);
+    let stall_watchdog = config
+        .stall_watchdog
+        .and_then(|threshold| crate::watchdog::StallWatchdog::start_with_hook(threshold, on_stall));
     let result = event_loop.run_app(&mut windows);
     drop(stall_watchdog);
     crate::marks::mark("loop.exited");

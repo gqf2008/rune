@@ -173,7 +173,7 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
             let Some(vp_parent) = self.paint.spatial.find_vp_parent_sid(vp_idx) else { self.spill_active_spatial(); return 1.0; };
             let eff_inset = if tail { inset - h } else { inset };
             let target = if edge == StickyEdge::Top { frame[0] + eff_inset } else { frame[1] - eff_inset };
-            if self.tree.node(vp_idx).scroll_edges.fade > 0.0 || is_frac(local_rect[0]) || is_frac(local_rect[1]) || is_frac(target) || self.paint.spatial.active_rigid_sid().is_some_and(|rsid| vp_parent < rsid && self.paint.spatial.rigid_has_axis_residual(rsid, 1, s)) {
+            if self.tree.node(vp_idx).scroll_edges.fade > 0.0 || pcold.snap_phase_exact != 0.0 || is_frac(local_rect[0]) || is_frac(local_rect[1]) || is_frac(target) || self.paint.spatial.active_rigid_sid().is_some_and(|rsid| vp_parent < rsid && self.paint.spatial.rigid_has_axis_residual(rsid, 1, s)) {
                 self.spill_active_spatial();
                 return 1.0;
             }
@@ -312,8 +312,12 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
         if chained_anc { let g = self.paint.inh_mod_of(a.pinh).group; if !super::cold::register_chained_fade_scope_cold(self, a.i, parent_sid, sid, a.r, g) { self.spill_active_spatial(); return false; } }
         self.paint.spatial.active_stack.push((a.i, sid));
         (*a.dx, *a.dy, *a.next_rigid) = a.pre_offset;
-        (nc.in_scroll, nc.scroll_dy_err, nc.scroll_rigid_err) = (pc_orig.in_scroll, pc_orig.scroll_dy_err, pc_orig.scroll_rigid_err);
-        (nc.snap_phase, nc.snap_phase_err, nc.snap_phase_exact, nc.snap_shift_int) = (pc_orig.snap_phase, pc_orig.snap_phase_err, pc_orig.snap_phase_exact, pc_orig.snap_shift_int);
+        // `SpatialEntry::snap_phase_px` carries the rigid half (`snap_phase + snap_phase_err`) of
+        // the viewport's reflow phase; preserve `snap_phase_exact` (and `in_scroll` while active)
+        // so content-local descendants subtract the matching phase before 1/64-px quantization.
+        let phase_exact = nc.snap_phase_exact;
+        (nc.in_scroll, nc.scroll_dy_err, nc.scroll_rigid_err) = (pc_orig.in_scroll || phase_exact != 0.0, pc_orig.scroll_dy_err, pc_orig.scroll_rigid_err);
+        (nc.snap_phase, nc.snap_phase_err, nc.snap_phase_exact, nc.snap_shift_int) = (pc_orig.snap_phase, pc_orig.snap_phase_err, phase_exact, pc_orig.snap_shift_int);
         (nc.rigid_corr, nc.rigid_gliding) = (pc_orig.rigid_corr, pc_orig.rigid_gliding);
         (*a.clip, *a.hit_clip) = (NO_CLIP, NO_CLIP);
         (*a.fade, *a.fade_origin, *a.hit_fade, *a.hit_origin) = ([0.0; 4], NO_CLIP, [0.0; 4], NO_CLIP);
@@ -339,6 +343,11 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
         true
     }
 
+    #[inline]
+    fn snapshot_spatial_rigid_scopes(&mut self, s: f32) {
+        rigid::snapshot_rigid_scopes(self, s);
+    }
+
     fn finish_spatial_frame(&mut self, s: f32, vp: [f32; 4], build_changed: bool) {
         self.paint.spatial.frame_enabled = false;
         self.paint.spatial.active_stack.clear(); self.paint.spatial.pretagged = (0, 0..0);
@@ -351,7 +360,6 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
             return;
         }
         self.paint.spatial.flatten(s);
-        rigid::snapshot_rigid_scopes(self, s);
         if crate::runtime::paint::keep::chunks::CHUNKS_ENABLED {
             crate::runtime::paint::keep::chunks::rebuild_spatial_draw_chunks(self);
             let inst_stamp = self.instances_digest_key();
@@ -708,6 +716,7 @@ fn non_spatial_scroll_mix(scrolls: &HashMap<NodeId, ScrollState>, entries: &[Spa
     fn tag_spatial_node_instances(&mut self, i: usize, first_instance: usize, blocked: bool);
     fn try_open_scroll_spatial_scope(&mut self, a: SpatialScrollArgs<'_>) -> bool;
     fn abort_spatial_pass_for_retry(&mut self, layers: &mut Vec<(usize, usize, usize)>, active_cache: &mut Option<ActiveCache>) -> bool;
+    fn snapshot_spatial_rigid_scopes(&mut self, s: f32);
     fn finish_spatial_frame(&mut self, s: f32, vp: [f32; 4], build_changed: bool);
     fn try_spatial_pure_scroll(&mut self, s: f32) -> bool;
     fn finish_spatial_pure_scroll_interaction(&mut self, hit_changed: bool) -> bool;
