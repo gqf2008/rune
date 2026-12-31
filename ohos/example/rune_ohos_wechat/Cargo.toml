@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "rune_ohos_wechat"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rune_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune = { path = "../../../crates/rune" }
+wechat-hub = { git = "https://github.com/gqf2008/agent-wechat.git", rev = "06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31" }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+[[bin]]
+name = "wechat-ohos-host"
+path = "src/bin/wechat-ohos.rs"
