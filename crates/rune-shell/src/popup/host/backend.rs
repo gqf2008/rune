@@ -213,6 +213,11 @@ const _: () = assert!(std::mem::size_of::<BackendEvent>() <= 56);
         allow(dead_code)
     )]
     pub dismiss_on_escape: bool,
+    #[cfg_attr(
+        not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11")),
+        allow(dead_code)
+    )]
+    pub dismiss_on_outside_click: bool,
     #[cfg_attr(not(any(test, feature = "test-hooks", target_os = "macos")), allow(dead_code))]
     pub native_shadow: bool,
     pub shadow_insets: f32,
@@ -292,6 +297,15 @@ const _: () = assert!(std::mem::size_of::<BackendEvent>() <= 56);
     /// (`0.0` when `shadow_insets == 0.0` or when an opaque WSI fallback clamped insets to zero).
     fn effective_shadow_insets(&self, _id: PopupId) -> f32 {
         0.0
+    }
+    /// Creates an OS accessibility adapter for mapped popup `id`, waking the parent host with
+    /// `wake`. Callers must drop the returned adapter strictly before [`Self::destroy`].
+    fn create_a11y_adapter(
+        &mut self,
+        _id: PopupId,
+        _wake: crate::Waker,
+    ) -> Option<crate::a11y_host::Adapter> {
+        None
     }
     fn destroy(&mut self, id: PopupId);
     fn drain_events(&mut self) -> Vec<BackendEvent>;
