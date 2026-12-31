@@ -20,6 +20,8 @@ mod dispatch;
 #[cfg(not(target_arch = "wasm32"))]
 mod focus;
 mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod scroll;
 use dispatch::{dispatch_shared_event, prepare_and_present_shared};
 
 /// Maximum backend events queued for shared-state popups between `&mut S` sync turns.
@@ -352,6 +354,18 @@ impl PopupHost {
             std::panic::resume_unwind(payload);
         }
         any_mutated
+    }
+
+    pub(super) fn shared_popup_a11y_focused(&self, id: PopupId, os_focused: bool) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            focus::shared_popup_a11y_focused(self, id, os_focused)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            os_focused
+        }
     }
 }
 
