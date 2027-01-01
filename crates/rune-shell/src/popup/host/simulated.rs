@@ -2,11 +2,14 @@
 //! tree/pixel inspection methods.
 
 use std::cell::Cell;
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use crate::frame::capture::FramePixels;
 use crate::input::host_events::{CompactOptF32, WheelInput, WheelSourceKind};
+use crate::render::{Instance, SpatialNode};
 use crate::runtime::{ClickError, ElementInfo, RoleQueryError};
 use crate::time::Instant;
 use crate::{GesturePhase, KeyEvent, KeyModifierState, Mods, PointerButton};
@@ -21,6 +24,26 @@ use super::{NEXT_HOST_ID, PopupHost, expand_surface_rect};
 mod backend;
 #[doc(hidden)] pub use backend::SimulatedBackend;
 use backend::{SIM_SEAT, paint_popup_core_rgba8};
+
+/// Read-only view of an open popup's last painted frame, returned by [`PopupHost::popup_scene`].
+///
+/// Mirrors the window-level paint readbacks on `Runtime` (`instances`, `spatial_nodes()`,
+/// `env.scale`, `clear_color()`, and `srgb_blend()`).
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct PopupScene<'a> {
+    /// Laid-out primitive instances emitted for the popup's last painted frame.
+    pub instances: &'a [Instance],
+    /// Flattened per-frame spatial node table referenced by [`Self::instances`] (`&[]` when
+    /// inactive or disabled).
+    pub spatial_nodes: &'a [SpatialNode],
+    /// Device-pixel scale factor the popup's last frame was laid out and painted at.
+    pub scale: f32,
+    /// Clear colour for the popup's last painted frame (`Runtime::clear_color`).
+    pub clear_color: [f32; 4],
+    /// Whether the popup's last painted frame blends in sRGB space (`Runtime::srgb_blend`).
+    pub srgb_blend: bool,
+}
 
 impl PopupHost {
     #[cfg(not(target_arch = "wasm32"))]
@@ -116,6 +139,7 @@ impl PopupHost {
         self.poll_a11y_receive(now);
         self.flush_dirty_popups(&deferred, now);
         self.sync_a11y();
+        self.sync_drop_targets();
         if !self.has_retryable_frames() {
             self.reset_frame_retry();
         }
@@ -291,6 +315,74 @@ impl PopupHost {
         true
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    fn push_simulated_file_drop(&mut self, id: PopupId, step: crate::window::FileStep) -> bool {
+        if !self
+            .entries
+            .get(&id)
+            .is_some_and(|e| e.state.is_open() && !e.passive)
+        {
+            return false;
+        }
+        let Some(sim) = self.simulated_mut() else {
+            return false;
+        };
+        sim.push_event(BackendEvent::FileDrop {
+            id,
+            step: Box::new(step),
+        });
+        self.flush_simulated_events();
+        true
+    }
+
+    /// Sends a simulated external file drag enter or move carrying `paths` to popup `id`, at
+    /// popup surface-local logical coordinates `at` (or `None` to fall back to the popup's
+    /// current pointer position), mirroring `Runtime::drag_files`.
+    ///
+    /// Standalone popups step immediately; shared-state popups opened with [`Self::open_shared`]
+    /// deliver the event on the next parent `Runtime::frame` or [`Self::poll_shared`].
+    ///
+    /// Returns `false` if this host is not simulated, `id` is not open, or `id` is passive.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    pub fn simulate_drag_files(
+        &mut self,
+        id: PopupId,
+        paths: Vec<PathBuf>,
+        at: Option<(f32, f32)>,
+    ) -> bool {
+        self.push_simulated_file_drop(id, crate::window::FileStep::Enter(paths, at))
+    }
+
+    /// Sends a simulated external file drag leave/cancel to popup `id`, mirroring
+    /// `Runtime::drag_files_leave`.
+    ///
+    /// Standalone popups step immediately; shared-state popups opened with [`Self::open_shared`]
+    /// deliver the event on the next parent `Runtime::frame` or [`Self::poll_shared`].
+    ///
+    /// Returns `false` if this host is not simulated, `id` is not open, or `id` is passive.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    pub fn simulate_drag_files_leave(&mut self, id: PopupId) -> bool {
+        self.push_simulated_file_drop(id, crate::window::FileStep::Leave)
+    }
+
+    /// Sends a simulated external file drop carrying `paths` to popup `id`, at popup
+    /// surface-local logical coordinates `at` (or `None` to fall back to the popup's current
+    /// pointer position), mirroring `Runtime::drop_files`.
+    ///
+    /// Standalone popups step immediately; shared-state popups opened with [`Self::open_shared`]
+    /// deliver the event on the next parent `Runtime::frame` or [`Self::poll_shared`].
+    ///
+    /// Returns `false` if this host is not simulated, `id` is not open, or `id` is passive.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    pub fn simulate_drop_files(
+        &mut self,
+        id: PopupId,
+        paths: Vec<PathBuf>,
+        at: Option<(f32, f32)>,
+    ) -> bool {
+        self.push_simulated_file_drop(id, crate::window::FileStep::Drop(paths, at))
+    }
+
     /// Sends a simulated keyboard-focus change to popup `id` and immediately steps the popup.
     ///
     /// Returns `false` if this host is not simulated or `id` is not open.
@@ -360,6 +452,25 @@ impl PopupHost {
             .filter(|e| e.state.is_open())
             .and_then(|e| e.content.as_deref())
             .map_or_else(Vec::new, |c| c.core().elements())
+    }
+
+    /// Returns a read-only view of popup `id`'s last painted frame (instances, spatial nodes,
+    /// scale, clear colour, and blend mode), or `None` when `id` is not open or has no retained
+    /// content yet.
+    pub fn popup_scene(&self, id: PopupId) -> Option<PopupScene<'_>> {
+        let core = self
+            .entries
+            .get(&id)
+            .filter(|e| e.state.is_open())
+            .and_then(|e| e.content.as_deref())?
+            .core();
+        Some(PopupScene {
+            instances: core.instances(),
+            spatial_nodes: core.spatial_nodes(),
+            scale: core.env.scale,
+            clear_color: core.clear_color(),
+            srgb_blend: core.srgb_blend(),
+        })
     }
 
     /// Returns the centre of the element matching `key` inside popup `id` (in popup view points),
