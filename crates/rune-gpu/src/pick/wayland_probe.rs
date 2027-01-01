@@ -18,20 +18,20 @@ use std::ffi::OsStr;
 use std::sync::Mutex;
 
 /// Maximum cached `(adapter_pci, compositor_pci)` probe outcomes per process.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) const MAX_CACHED_PROBES: usize = 16;
 
 /// Maximum retained UTF-8 byte budget for cached probe keys and rejection messages.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) const MAX_CACHED_BYTES: usize = 8 * 1024;
 
 /// Maximum UTF-8 byte length of a single formatted rejection message stored in the cache.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) const MAX_ERROR_BYTES: usize = 512;
 
 /// Outcome of a single disposable-connection Wayland swapchain probe.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) enum ProbeOutcome {
     /// The compositor accepted the probe swapchain without a protocol error.
     Accepted,
@@ -44,7 +44,7 @@ pub(super) enum ProbeOutcome {
 
 /// Returns whether `info` should be probed on a disposable Wayland connection before creating a
 /// swapchain on the app's main `wl_display`.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) fn needs_probe(
     info: &crate::AdapterInfo,
     compositor_pci: Option<&str>,
@@ -74,7 +74,7 @@ pub(super) fn needs_probe(
 }
 
 /// Builds the normalized cache key for an `(adapter_pci, compositor_pci)` pair.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) fn cache_key(adapter_pci: &str, compositor_pci: &str) -> String {
     format!(
         "{}->{}",
@@ -84,7 +84,7 @@ pub(super) fn cache_key(adapter_pci: &str, compositor_pci: &str) -> String {
 }
 
 /// Truncates `text` to at most `max_bytes` on a UTF-8 character boundary.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text;
@@ -102,7 +102,7 @@ pub(super) fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
 ///
 /// Only a Wayland protocol error produces [`ProbeOutcome::Rejected`], preventing false positives
 /// on drivers or compositors that refuse an unmapped probe surface without killing the display.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) fn classify_probe_result(
     info: &crate::AdapterInfo,
     compositor_pci: &str,
@@ -126,15 +126,15 @@ pub(super) fn classify_probe_result(
 
 /// Entry- and byte-bounded FIFO cache of definitive [`ProbeOutcome`] values.
 #[derive(Default)]
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) struct ProbeCache {
     entries: VecDeque<(String, Result<(), String>)>,
     bytes: usize,
 }
 
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 impl ProbeCache {
-    #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))]
     const fn new() -> Self {
         Self {
             entries: VecDeque::new(),
@@ -191,7 +191,7 @@ impl ProbeCache {
 }
 
 /// Runs `probe` outside `cache`'s lock when `needs_probe` is true and no cached outcome exists.
-#[cfg_attr(not(any(test, all(target_os = "linux", not(feature = "test-gpu-noop")))), allow(dead_code))]
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))), allow(dead_code))]
 pub(super) fn probe_with_cache(
     cache: &Mutex<ProbeCache>,
     info: &crate::AdapterInfo,
@@ -239,7 +239,7 @@ pub fn probe_wayland_cross_gpu_present(
     device: &crate::Device,
     compositor_pci: Option<&str>,
 ) -> Result<(), String> {
-    #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))]
     {
         static CACHE: Mutex<ProbeCache> = Mutex::new(ProbeCache::new());
         let display = rune_core::env::var_os("WAYLAND_DISPLAY");
@@ -256,14 +256,14 @@ pub fn probe_wayland_cross_gpu_present(
             |main_pci| linux::run_probe(&device.0.shared, info, main_pci),
         )
     }
-    #[cfg(not(all(target_os = "linux", not(feature = "test-gpu-noop"))))]
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop"))))]
     {
         let _ = (info, device, compositor_pci);
         Ok(())
     }
 }
 
-#[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(feature = "test-gpu-noop")))]
 #[allow(unsafe_code)]
 pub(super) mod linux {
     use core::ffi::c_void;

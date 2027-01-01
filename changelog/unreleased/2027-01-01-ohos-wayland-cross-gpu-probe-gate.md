@@ -1,0 +1,1 @@
+- OpenHarmony: skip the Linux Wayland cross-GPU dmabuf probe on OHOS targets (`target_env = "ohos"`) so `rune-gpu` and `rune-host` cross-compile for `aarch64-unknown-linux-ohos` again.
