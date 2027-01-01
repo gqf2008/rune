@@ -105,7 +105,7 @@ pub fn messages(thread: &str) -> Vec<MessageInfo> {
         "filehelper" => vec![
             msg(thread, "1", false, None, None, MsgKind::Text, "这是一份发给自己备忘的示例内容。", hm_ago(70)),
             msg(thread, "2", true, None, None, MsgKind::Text, "设计稿 v2 已定稿，周五前交付。", hm_ago(66)),
-            msg(thread, "3", true, None, None, MsgKind::Image, "[图片]", hm_ago(3)),
+            msg(thread, "3", true, None, None, MsgKind::Image, "设计稿截图.png", hm_ago(3)),
         ],
         "wxid_zhangwei" => vec![
             msg(thread, "1", false, Some("wxid_zhangwei"), None, MsgKind::Text, "周末有空吗？想约你一起去看新上映的电影。", hm_ago(74)),
@@ -114,7 +114,7 @@ pub fn messages(thread: &str) -> Vec<MessageInfo> {
             msg(thread, "4", true, None, None, MsgKind::Text, "可以，那就周六下午三点，电影院门口见。", hm_ago(69)),
             msg(thread, "5", false, Some("wxid_zhangwei"), None, MsgKind::Text, "好，我提前买票。", hm_ago(18)),
             msg(thread, "6", false, Some("wxid_zhangwei"), None, MsgKind::Text, "好的，明天上午十点见 👍", hm_ago(12)),
-            msg(thread, "7", false, Some("wxid_zhangwei"), None, MsgKind::Image, "[图片]", hm_ago(11)),
+            msg(thread, "7", false, Some("wxid_zhangwei"), None, MsgKind::Image, "滨江公园的晚霞.jpg", hm_ago(11)),
         ],
         "group_product@chatroom" => vec![
             msg(thread, "1", false, None, None, MsgKind::System, "你邀请 李娜、王强 加入了群聊", hm_ago(300)),
@@ -123,11 +123,13 @@ pub fn messages(thread: &str) -> Vec<MessageInfo> {
             msg(thread, "4", true, None, None, MsgKind::Text, "同意，我把按钮颜色加深一档，下午出个新版本。", hm_ago(36)),
             msg(thread, "5", false, Some("lina"), Some("李娜"), MsgKind::File, "首页设计稿-v3.pdf", hm_ago(34)),
             msg(thread, "6", false, Some("lina"), Some("李娜"), MsgKind::Text, "新版本的设计稿已上传，大家有空过一下～", hm_ago(34)),
+            msg(thread, "7", false, Some("wangqiang"), Some("王强"), MsgKind::Video, "首页交互演示", hm_ago(33)),
+            msg(thread, "8", false, Some("lina"), Some("李娜"), MsgKind::Location, "深圳市南山区科技园", hm_ago(32)),
         ],
         "group_family@chatroom" => vec![
             msg(thread, "1", false, Some("mom"), Some("妈妈"), MsgKind::Text, "周末回家吃饭吗？给你做红烧排骨。", hm_ago(150)),
             msg(thread, "2", true, None, None, MsgKind::Text, "回！周六中午到家。", hm_ago(140)),
-            msg(thread, "3", false, Some("dad"), Some("爸爸"), MsgKind::Voice, "[语音] 00:08", hm_ago(128)),
+            msg(thread, "3", false, Some("dad"), Some("爸爸"), MsgKind::Voice, "8″", hm_ago(128)),
             msg(thread, "4", false, Some("mom"), Some("妈妈"), MsgKind::Sticker, "[表情]", hm_ago(125)),
         ],
         "wxid_lina" => vec![
@@ -143,7 +145,7 @@ pub fn messages(thread: &str) -> Vec<MessageInfo> {
         ],
         "wxid_wangqiang" => vec![
             msg(thread, "1", false, Some("wxid_wangqiang"), None, MsgKind::Text, "项目文档发你了，有空看一下。", date_ago(3, 200)),
-            msg(thread, "2", false, Some("wxid_wangqiang"), None, MsgKind::Voice, "[语音] 00:12", date_ago(3, 0)),
+            msg(thread, "2", false, Some("wxid_wangqiang"), None, MsgKind::Voice, "12″", date_ago(3, 0)),
         ],
         _ => Vec::new(),
     }

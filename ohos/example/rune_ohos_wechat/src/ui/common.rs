@@ -1,6 +1,6 @@
 //! Shared widgets: avatars, hairline dividers, badges, search bar, icon buttons.
 
-use rune::{Color, El, Icon, TextStyle, el, icon, row, text};
+use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
 
 use crate::icons;
 use crate::theme::{Palette, avatar_colors, initial, mix};
@@ -81,4 +81,44 @@ pub fn chevron_row(label: &str, value: Option<String>, p: &Palette, key: impl In
 pub fn switch(on: bool, p: &Palette) -> El {
     el().w(44.0).h(26.0).radius(13.0).fill(if on { p.accent } else { p.switch_off })
         .child(el().size(22.0, 22.0).radius(11.0).fill(Color::WHITE).absolute(if on { 19.0 } else { 2.0 }, 2.0))
+}
+
+/// Full-screen pushed page: back-title bar on top, scrolling content below.
+pub fn page_shell(title: &str, p: &Palette, content: El, key: &str) -> El {
+    let mut root = col().w_full().h_full().fill(p.list_bg);
+    root = root.child(back_title_bar(title, p, |st| st.close_page()));
+    root = root.child(content.scroll(rune::ScrollSpec { stick_bottom: false, ..Default::default() }).grow(1.0).min_h(0.0).w_full().key(key.to_string()));
+    root
+}
+
+/// Resolves a mock-data icon name to one of the bundled stroke icons.
+pub fn icon_by_name(name: &str) -> &'static Icon {
+    match name {
+        "wallet" => &icons::WALLET,
+        "card" => &icons::CARD,
+        "location" => &icons::LOCATION,
+        "shield" => &icons::SHIELD,
+        "play" => &icons::PLAY,
+        "shopping" => &icons::SHOPPING,
+        "mini" => &icons::MINI,
+        "star" => &icons::STAR,
+        "chat" => &icons::CHAT,
+        "image" => &icons::IMAGE,
+        "link" => &icons::EYE,
+        "file" => &icons::TAG,
+        "game" => &icons::GAME,
+        "settings" => &icons::SETTINGS,
+        _ => &icons::CHAT,
+    }
+}
+
+/// A full-width tappable row with icon tile, title, optional subtitle and a trailing chevron.
+pub fn entry_row(ic: &'static Icon, color: &str, title: String, sub: Option<String>, p: &Palette, key: String) -> El {
+    let mut r = row().w_full().h(56.0).px(16.0).center_y().gap(12.0).hover_fill(p.hover).press_fill(p.cell_press).key(key)
+        .child(tile(ic, 28.0, crate::theme::hx(color), 6.0))
+        .child(text(title).font(TextStyle::new(16.5, 400.0)).color(p.text).grow(1.0).min_w(0.0).max_lines(1));
+    if let Some(s) = sub {
+        r = r.child(text(s).font(TextStyle::new(12.5, 400.0)).color(p.text_dim).max_lines(1));
+    }
+    r.child(el().center().child(icon(&icons::CHEVRON, 14.0).color(p.text_muted)))
 }

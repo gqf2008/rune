@@ -43,12 +43,12 @@ pub fn view(s: &State, p: &Palette) -> El {
             .child(el().center().child(icon(&icons::CHEVRON, 15.0).color(p.text_muted))),
     );
 
-    let items: [(&'static rune::Icon, &'static str, &'static str, bool); 5] = [
-        (&icons::WALLET, "服务", "#07C160", false),
-        (&icons::STAR, "收藏", "#F5C02B", false),
-        (&icons::MOMENTS, "朋友圈", "#3D8BFD", false),
-        (&icons::CARD, "卡包", "#3D8BFD", false),
-        (&icons::SMILE, "表情", "#F5C02B", false),
+    let items: [(&'static rune::Icon, &'static str, &'static str, Page); 5] = [
+        (&icons::WALLET, "服务", "#07C160", Page::Services),
+        (&icons::STAR, "收藏", "#F5C02B", Page::Favorites),
+        (&icons::MOMENTS, "朋友圈", "#3D8BFD", Page::Moments),
+        (&icons::CARD, "卡包", "#3D8BFD", Page::Cards),
+        (&icons::SMILE, "表情", "#F5C02B", Page::Stickers),
     ];
     list = list.child(el().h(8.0).w_full().fill(p.list_bg));
     list = list.child(me_card(&items, p));
@@ -74,16 +74,16 @@ pub fn view(s: &State, p: &Palette) -> El {
         .child(list.scroll(ScrollSpec { stick_bottom: false, ..Default::default() }).grow(1.0).min_h(0.0).w_full())
 }
 
-fn me_card(items: &[(&'static rune::Icon, &'static str, &'static str, bool)], p: &Palette) -> El {
+fn me_card(items: &[(&'static rune::Icon, &'static str, &'static str, Page)], p: &Palette) -> El {
     let mut card = col().w_full().fill(p.cell_bg).key("me-card");
-    for (i, &(ic, label, color, _)) in items.iter().enumerate() {
+    for (i, &(ic, label, color, page)) in items.iter().enumerate() {
         if i > 0 {
             card = card.child(hairline(p, 54.0));
         }
         card = card.child(
             row().w_full().h(56.0).px(16.0).center_y().gap(12.0).hover_fill(p.hover).press_fill(p.cell_press)
                 .key(format!("me-item-{i}"))
-                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.show_toast(format!("{label}（演示模式）"), tx))
+                .on_press(move |st: &mut State, _tx: &mut rune::Tx| st.open_page(page))
                 .child(tile(ic, 26.0, hx(color), 6.0))
                 .child(text(label.to_string()).font(TextStyle::new(16.5, 400.0)).color(p.text).grow(1.0)),
         );
@@ -116,23 +116,23 @@ pub fn settings_page(s: &State, p: &Palette) -> El {
     root = root.child(back_title_bar("设置", p, |st| st.close_page()));
     let mut list = col().w_full().key("settings-list");
     list = list.child(el().h(8.0).w_full().fill(p.list_bg));
-    list = list.child(group(vec![("账号与安全", None, true)], p, "set1"));
+    list = list.child(group(vec![("账号与安全", Some(Page::AccountSecurity), false)], p, "set1"));
     list = list.child(el().h(8.0).w_full().fill(p.list_bg));
     list = list.child(group(
         vec![
-            ("新消息通知", None, true),
-            ("聊天", None, true),
+            ("新消息通知", Some(Page::NotifySettings), false),
+            ("聊天", Some(Page::ChatSettings), false),
             ("通用", Some(Page::General), false),
         ],
         p,
         "set2",
     ));
     list = list.child(el().h(8.0).w_full().fill(p.list_bg));
-    list = list.child(group(vec![("隐私", None, true)], p, "set3"));
+    list = list.child(group(vec![("隐私", Some(Page::Privacy), false)], p, "set3"));
     list = list.child(el().h(8.0).w_full().fill(p.list_bg));
     list = list.child(group(
         vec![
-            ("帮助与反馈", None, true),
+            ("帮助与反馈", Some(Page::Help), false),
             ("关于微信", Some(Page::About), false),
         ],
         p,

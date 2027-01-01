@@ -19,10 +19,14 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32) -> El {
             .child(el().grow(1.0))
             .child(
                 icon_button(&icons::USER_PLUS, 21.0, p.text, p).key("contacts-add")
-                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.show_toast("添加朋友（演示模式）", tx)),
+                    .on_press(|st: &mut State, _tx: &mut rune::Tx| st.open_page(crate::Page::AddFriend)),
             ),
     );
-    root = root.child(row().w_full().fill(p.bar_bg).child(search_bar(p, "搜索")));
+    root = root.child(
+        row().w_full().fill(p.bar_bg)
+            .on_press(|st: &mut State, _tx: &mut rune::Tx| st.open_page(crate::Page::Search))
+            .child(search_bar(p, "搜索")),
+    );
 
     let mut list = col().w_full().key("contacts-list");
     if !s.contacts_loaded && s.contacts.is_empty() {
@@ -82,22 +86,22 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32) -> El {
 }
 
 fn entries(p: &Palette) -> El {
-    let items: [(&'static rune::Icon, &str, &str); 5] = [
-        (&icons::USER_PLUS, "新的朋友", "#FA9D3B"),
-        (&icons::CHAT, "仅聊天的朋友", "#07C160"),
-        (&icons::USERS, "群聊", "#07C160"),
-        (&icons::TAG, "标签", "#3D8BFD"),
-        (&icons::OFFICIAL, "公众号", "#3D8BFD"),
+    let items: [(&'static rune::Icon, &str, &str, crate::Page); 5] = [
+        (&icons::USER_PLUS, "新的朋友", "#FA9D3B", crate::Page::NewFriends),
+        (&icons::CHAT, "仅聊天的朋友", "#07C160", crate::Page::OnlyChats),
+        (&icons::USERS, "群聊", "#07C160", crate::Page::Groups),
+        (&icons::TAG, "标签", "#3D8BFD", crate::Page::Tags),
+        (&icons::OFFICIAL, "公众号", "#3D8BFD", crate::Page::OfficialAccounts),
     ];
     let mut card = col().w_full().fill(p.cell_bg).key("contact-entries");
-    for (i, &(ic, label, color)) in items.iter().enumerate() {
+    for (i, &(ic, label, color, page)) in items.iter().enumerate() {
         if i > 0 {
             card = card.child(hairline(p, 64.0));
         }
         card = card.child(
             row().w_full().h(56.0).px(16.0).center_y().gap(12.0).hover_fill(p.hover).press_fill(p.cell_press)
                 .key(format!("contact-entry-{i}"))
-                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.show_toast(format!("{label}（演示模式）"), tx))
+                .on_press(move |st: &mut State, _tx: &mut rune::Tx| st.open_page(page))
                 .child(tile(ic, 38.0, hx(color), 6.0))
                 .child(text(label.to_string()).font(TextStyle::new(16.5, 400.0)).color(p.text)),
         );
@@ -109,7 +113,7 @@ fn contact_row(c: &ContactInfo, p: &Palette) -> El {
     let id = c.id.clone();
     row().w_full().h(60.0).px(12.0).center_y().gap(10.0).hover_fill(p.hover).press_fill(p.cell_press)
         .key(format!("contact-{}", c.id))
-        .on_press(move |st: &mut State, tx: &mut rune::Tx| st.select_thread(id.clone(), tx))
+        .on_press(move |st: &mut State, _tx: &mut rune::Tx| st.open_contact(id.clone()))
         .child(avatar(&c.id, &c.name, 42.0, 5.0))
         .child(text(c.name.clone()).font(TextStyle::new(16.5, 400.0)).color(p.text).grow(1.0).min_w(0.0).max_lines(1))
 }

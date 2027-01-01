@@ -45,6 +45,9 @@ pub enum MsgKind {
     File,
     Sticker,
     Link,
+    Location,
+    RedPacket,
+    Transfer,
     System,
     Other,
 }
@@ -604,6 +607,9 @@ impl MsgKind {
             MsgKind::File => "[文件]",
             MsgKind::Sticker => "[表情]",
             MsgKind::Link => "[链接]",
+            MsgKind::Location => "[位置]",
+            MsgKind::RedPacket => "[红包]",
+            MsgKind::Transfer => "[转账]",
             MsgKind::System => "",
             MsgKind::Other => "[消息]",
         }

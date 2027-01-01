@@ -20,8 +20,9 @@
 
 ## 演示模式（无需登录）
 
-登录页底部「先体验演示界面（无需登录）」按钮进入离线示例界面，数据来自 `src/demo.rs`（本地假数据：
-7 个会话、各会话消息、13 个联系人；发送后约 0.5 秒变为已发送、约 1.6 秒收到一句示例回复）。
+登录页底部「先体验演示界面（无需登录）」按钮进入离线示例界面，数据来自 `src/demo.rs` 与
+`src/mock_data.rs`（本地假数据：7 个会话、各会话消息、13 个联系人；发送后约 0.5 秒变为已发送、
+约 1.6 秒收到一句示例回复；每隔约 24 秒还会有模拟好友发来新消息，弹 Toast 或在当前会话里出现）。
 演示模式不连接微信服务器、不发起登录；「我 → 设置 → 退出演示模式」回到登录页。
 
 桌面宿主也可以用环境变量 `WECHAT_OHOS_DEMO=1` 直接进入演示模式：
@@ -29,6 +30,24 @@
 ```bash
 WECHAT_OHOS_DEMO=1 cargo run --bin wechat-ohos-host
 ```
+
+### 演示模式里能点的地方（全部本地模拟）
+
+- **聊天**：发送文本、表情面板、语音按钮/语音输入发送语音条；加号面板的相册/拍摄发送图片卡片，
+  视频通话打开模拟通话浮层（呼叫 → 接通、计时、静音/扬声器切换、挂断后写入通话时长），
+  位置/红包/转账发送卡片（点红包领取、点转账确认收款），收藏跳到收藏页。
+  消息卡片：图片/视频点击打开大图查看浮层，文件、链接（打开模拟文章页）、位置均可点击。
+  聊天信息页：查找聊天记录、消息免打扰、置顶聊天、设置备注和标签、清空聊天记录。
+- **搜索**：会话列表/通讯录/搜一搜里的搜索框进入全局搜索，按联系人、聊天、聊天记录过滤，热词一键填入。
+- **通讯录**：新的朋友（接受后加入通讯录）、仅聊天的朋友、群聊、标签、公众号（打开文章）；
+  添加朋友（搜索已有联系人/可能认识的人，可接受请求）；发起群聊（勾选联系人创建新群并进入群聊）；
+  点联系人打开资料页（发消息、音视频通话）。
+- **发现**：朋友圈（点赞切换、评论展示）、文章页（点赞、转发）、视频号/直播（点赞切换）、
+  扫一扫（模拟扫描出结果）、摇一摇（模拟摇出附近的人）、看一看、搜一搜（热词与过滤）、
+  附近、购物（下单 Toast）、游戏、小程序。
+- **我**：服务（收付款打开模拟收款码，可点「模拟收款」）、收藏（文章/链接可打开）、
+  卡包、表情（表情包详情、添加到表情）、设置里的账号与安全、新消息通知/聊天/隐私开关
+  （开关可切换并持久到本次会话状态）、通用、帮助与反馈、关于微信。
 
 ## 真实登录
 
@@ -43,12 +62,14 @@ WECHAT_OHOS_DEMO=1 cargo run --bin wechat-ohos-host
 rune_ohos_wechat/
 ├─ Cargo.toml              # 独立 [workspace]；依赖 rune（../../../crates/rune）与 git 上的 agent-wechat（wechat-hub）
 ├─ src/
-│  ├─ lib.rs               # App 状态机：Boot/Login/Main、Tab/Page/Panel、命令事件、轮询与定时
+│  ├─ lib.rs               # App 状态机：Boot/Login/Main、Tab/Page/Panel、Mock 交互状态、轮询与定时
 │  ├─ backend.rs           # 内嵌 wechat-hub 线程 + 回环 HTTP 客户端 + JSON 解析
-│  ├─ demo.rs              # 演示数据与示例回复
+│  ├─ demo.rs              # 演示会话与消息数据、示例回复
+│  ├─ mock_data.rs         # 演示用文章/朋友圈/视频/商品/小程序/附近/好友请求/表情包/服务等假数据
 │  ├─ theme.rs / icons.rs  # 浅/深色调色板、描边图标
 │  ├─ ui/                  # mod.rs（根视图、底部标签栏）、login.rs、chats.rs、chat.rs、contacts.rs、
-│  │                       # discover.rs、me.rs、common.rs
+│  │                       # discover.rs、me.rs、common.rs、moments.rs、overlays.rs、
+│  │                       # pages_contacts.rs、pages_discover.rs、pages_me.rs
 │  ├─ tests.rs             # 单测：HTTP 解析、消息分类、时间、内嵌 hub 冒烟、409 刷新流程、通讯录解析
 │  └─ bin/wechat-ohos.rs   # 桌面宿主入口（同一套界面的 Windows/macOS/Linux 窗口）
 └─ scripts/                # ohos_cross.py 交叉编译 aarch64-unknown-linux-ohos；setup_ohos_perl_shim.sh 补齐 Windows Perl 模块
@@ -100,9 +121,13 @@ devecocli run --product default --build-mode debug --skip-build
 
 ## 已知限制 / 下一步
 
-- 发送目前支持文本；图片/文件/语音/视频等媒体、引用与 @ 提及、历史分页、搜索、朋友圈内容、收藏、
-  音视频通话尚未接入 UI（协议层 `wechat-hub` 已提供对应 HTTP 路由，`/avatars/{id}`、
+- 演示模式的所有交互（图片/视频/文件/语音卡片、通话、朋友圈、搜索、支付码、设置开关等）都是本地模拟，
+  不会产生真实消息、真实交易或真实通话；图片/视频是渐变占位卡片，不是真实媒体文件。
+- 真实账号模式发送目前只支持文本；图片/文件/语音/视频等媒体、引用与 @ 提及、历史分页、搜索、朋友圈内容、
+  收藏、音视频通话尚未接入真实 hub 路由（协议层 `wechat-hub` 已提供对应 HTTP 路由，`/avatars/{id}`、
   `/messages/{id}/image` 等可用来加载真实头像与图片）。
 - 会话与消息在聊天页打开期间每 1.5s 轮询、会话列表每 2s；后续可改用 hub 的 `/events` SSE 流。
 - 演示模式的头像为渐变首字，不是真实头像图片。
 - OHOS 音频采集/播放（语音消息、通话）尚未桥接。
+- 桌面宿主可用的 `WECHAT_OHOS_DEMO_VIEW=<名称>` 环境变量用于直接打开某个演示页面（如 `group`、`moments`、
+  `scan`、`services`、`groupcreate`、`stickers`、`newfriends`、`notify`、`search`、`dark` 等）。

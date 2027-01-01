@@ -7,6 +7,11 @@ mod contacts;
 mod discover;
 mod login;
 mod me;
+mod moments;
+mod overlays;
+mod pages_contacts;
+mod pages_discover;
+mod pages_me;
 
 use rune::{Color, Cx, El, Icon, TextStyle, col, el, icon, row, text};
 
@@ -36,6 +41,37 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         Page::General => me::general_page(s, &p, system_dark),
                         Page::About => me::about_page(&p),
                         Page::Profile => me::profile_page(s, &p),
+                        Page::Search => moments::search_page(s, &p),
+                        Page::Moments => moments::moments_page(s, &p),
+                        Page::Article => moments::article_page(s, &p),
+                        Page::Scan => pages_discover::scan(s, &p, w, h),
+                        Page::Shake => pages_discover::shake(s, &p),
+                        Page::Channels => pages_discover::channels(&p),
+                        Page::Live => pages_discover::live(&p),
+                        Page::Look => pages_discover::look(&p),
+                        Page::SearchWeb => pages_discover::search_web(s, &p),
+                        Page::Nearby => pages_discover::nearby(&p),
+                        Page::Shopping => pages_discover::shopping(&p),
+                        Page::Games => pages_discover::games(&p),
+                        Page::MiniPrograms => pages_discover::mini_programs(&p),
+                        Page::NewFriends => pages_contacts::new_friends(s, &p),
+                        Page::OnlyChats => pages_contacts::only_chats(s, &p),
+                        Page::Groups => pages_contacts::groups(s, &p),
+                        Page::Tags => pages_contacts::tags(&p),
+                        Page::OfficialAccounts => pages_contacts::official_accounts(&p),
+                        Page::ContactProfile => pages_contacts::contact_profile(s, &p),
+                        Page::AddFriend => pages_contacts::add_friend(s, &p),
+                        Page::GroupCreate => pages_contacts::group_create(s, &p),
+                        Page::PayQr => pages_contacts::pay_qr(s, &p),
+                        Page::Services => pages_me::services(&p),
+                        Page::Favorites => pages_me::favorites(&p),
+                        Page::Cards => pages_me::cards(&p),
+                        Page::Stickers => pages_me::stickers(s, &p),
+                        Page::AccountSecurity => pages_me::account_security(&p),
+                        Page::NotifySettings => pages_me::notify_settings(s, &p),
+                        Page::ChatSettings => pages_me::chat_settings(s, &p),
+                        Page::Privacy => pages_me::privacy(s, &p),
+                        Page::Help => pages_me::help(&p),
                         Page::ChatInfo => unreachable!(),
                     });
                 }
@@ -50,6 +86,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 };
                 root = root.child(col().w_full().h_full().key("main-shell").child(content).child(tab_bar(s, &p)));
             }
+        }
+    }
+    if s.screen == Screen::Main {
+        if s.mock.call.is_some() {
+            root = root.child(overlays::call_overlay(s, &p, w, h));
+        }
+        if let Some(id) = s.mock.view_image.clone() {
+            root = root.child(overlays::image_viewer(s, w, h, &id));
         }
     }
     if let Some((msg, _)) = &s.toast {

@@ -23,7 +23,7 @@ pub fn view(s: &State, p: &Palette, w: f32, h: f32) -> El {
         .child(el().grow(1.0))
         .child(
             icon_button(&icons::SEARCH, 21.0, p.text, p).key("chats-search")
-                .on_press(|st: &mut State, tx: &mut rune::Tx| st.show_toast("搜索（演示模式）", tx)),
+                .on_press(|st: &mut State, _tx: &mut rune::Tx| st.open_page(crate::Page::Search)),
         )
         .child(
             icon_button(&icons::PLUS, 23.0, p.text, p).key("chats-plus")
@@ -33,7 +33,9 @@ pub fn view(s: &State, p: &Palette, w: f32, h: f32) -> El {
         );
     root = root.child(header);
     root = root.child(
-        row().w_full().fill(p.bar_bg).on_press(|_: &mut State, _: &mut rune::Tx| {}).child(search_bar(p, "搜索")),
+        row().w_full().fill(p.bar_bg)
+            .on_press(|st: &mut State, _tx: &mut rune::Tx| st.open_page(crate::Page::Search))
+            .child(search_bar(p, "搜索")),
     );
 
     if s.threads.is_empty() {
@@ -67,25 +69,25 @@ pub fn view(s: &State, p: &Palette, w: f32, h: f32) -> El {
 }
 
 fn plus_menu(p: &Palette, w: f32) -> El {
-    let items: [(&'static rune::Icon, &str); 4] = [
-        (&icons::USERS, "发起群聊"),
-        (&icons::USER_PLUS, "添加朋友"),
-        (&icons::SCAN, "扫一扫"),
-        (&icons::WALLET, "收付款"),
+    let items: [(&'static rune::Icon, &str, crate::Page); 4] = [
+        (&icons::USERS, "发起群聊", crate::Page::GroupCreate),
+        (&icons::USER_PLUS, "添加朋友", crate::Page::AddFriend),
+        (&icons::SCAN, "扫一扫", crate::Page::Scan),
+        (&icons::WALLET, "收付款", crate::Page::PayQr),
     ];
     let mut menu = col().absolute((w - 164.0).max(8.0), 56.0).w(156.0).radius(6.0).fill(p.menu_bg)
         .shadow(3.0, 10.0, mix(0, 0, 0, 0.25)).key("plus-menu");
-    for (i, &(ic, label)) in items.iter().enumerate() {
+    for (i, &(ic, label, page)) in items.iter().enumerate() {
         if i > 0 {
             menu = menu.child(el().h(0.5).w_full().fill(p.menu_divider));
         }
         menu = menu.child(
             row().w_full().h(48.0).px(18.0).center_y().gap(12.0).key(format!("plus-item-{i}"))
-                .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                .on_press(move |st: &mut State, _tx: &mut rune::Tx| {
                     if st.chat_plus_open {
                         st.chat_plus_open = false;
                     }
-                    st.show_toast(format!("{label}（演示模式）"), tx);
+                    st.open_page(page);
                 })
                 .child(icon(ic, 19.0).color(p.menu_text))
                 .child(text(label.to_string()).font(TextStyle::new(15.0, 400.0)).color(p.menu_text)),
