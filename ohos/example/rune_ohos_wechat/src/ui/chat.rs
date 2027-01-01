@@ -2,7 +2,7 @@
 
 use std::f32::consts::FRAC_PI_4;
 
-use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row, text, text_input, EnterKeyHint};
+use rune::{Align, Color, El, ScrollSpec, TextStyle, col, el, icon, row, text, text_input, EnterKeyHint};
 
 use crate::backend::{MessageInfo, MsgKind};
 use crate::icons;
@@ -88,11 +88,14 @@ pub fn view(s: &State, p: &Palette, kb: f32, w: f32, thread_id: &str) -> El {
                 .on_press(|st: &mut State, tx: &mut rune::Tx| st.show_toast("按住 说话（演示模式）", tx)),
         )
         .child(
-            text_input(&s.draft, TextStyle::new(16.0, 400.0)).key("composer-input").label("消息输入框")
-                .grow(1.0).min_w(0.0).h(38.0).color(p.text)
-                .enter_key_hint(EnterKeyHint::Send)
-                .on_edit(|st: &mut State| &mut st.draft)
-                .on_submit(|st: &mut State, tx: &mut rune::Tx| st.send_draft(tx)),
+            row().grow(1.0).min_w(0.0).h(38.0).radius(6.0).fill(p.input_bg).px(10.0).center_y().key("composer-box")
+                .child(
+                    text_input(&s.draft, TextStyle::new(16.0, 400.0)).key("composer-input").label("消息输入框")
+                        .grow(1.0).min_w(0.0).h(38.0).align_y(Align::Center).color(p.text)
+                        .enter_key_hint(EnterKeyHint::Send)
+                        .on_edit(|st: &mut State| &mut st.draft)
+                        .on_submit(|st: &mut State, tx: &mut rune::Tx| st.send_draft(tx)),
+                ),
         );
     if has_draft {
         bar = bar.child(

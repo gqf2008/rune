@@ -181,6 +181,9 @@ impl Default for State {
                     st.dark_override = Some(true);
                 }
             }
+            if let Ok(draft) = std::env::var("WECHAT_OHOS_DEMO_DRAFT") {
+                st.draft.insert(&draft);
+            }
         }
         st
     }
