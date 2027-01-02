@@ -456,10 +456,14 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   pre-`wasm-bindgen` `--emit-relocs --no-merge-data-segments` module, then runs `wasm-bindgen`
   with `--keep-lld-exports` so `__rune_profile_len`, `__rune_profile_word`,
   `__rune_profile_hash_lo`, and `__rune_profile_hash_hi` stay exported (no new imports and no
-  linear-memory changes; compile-time `wasm-bindgen` descriptors are skipped, and every function
-  is keyed by its exact pre-`wasm-bindgen` defined-function index). The generated `index.html`
-  exposes `window.__runeSplitProfile()`, returning `captureSplitProfile(mainExports)` (`RPROF` v1
-  bytes) from `chunk-loader.js`. Default `wasm-opt` and `esbuild` passes are skipped; pass
+  linear-memory changes; compile-time `wasm-bindgen` descriptors are skipped, adjacent active data
+  segments are coalesced so modules with more than 100,000 segments validate while still stamping
+  the original input module's hash, and every function is keyed by its exact pre-`wasm-bindgen`
+  defined-function index). Because the runtime detects `__rune_profile_len` on the module's
+  exports, `#[rune::split]` calls resolve in-module without a `window.__runeSplitLoad` hook on
+  custom host pages. The generated `index.html` exposes `window.__runeSplitProfile()`, returning
+  `captureSplitProfile(mainExports)` (`RPROF` v1 bytes) from `chunk-loader.js`. Default `wasm-opt`
+  and `esbuild` passes are skipped; pass
   `--fast` to both step 1 and step 3 if you want a quick test run with matching module hashes.
 - **Record (`scripts/record-split-profile.mjs`):** Serves `<dir>` on `127.0.0.1`, launches headless
   Chromium using the same `chromiumArgs()` / `PLAYWRIGHT_MODULE` / `CHROMIUM_PATH` setup as

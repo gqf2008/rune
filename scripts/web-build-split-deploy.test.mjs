@@ -357,6 +357,7 @@ test('--split --instrument builds with relocs, skips wasm-opt/esbuild, keeps lld
         const html = readFileSync(join(ws.out, 'index.html'), 'utf8');
         assert.match(html, /import \{ captureSplitProfile \} from '\.\/chunk-loader\.js\?v=[0-9a-f]{16}'/);
         assert.match(html, /window\.__runeSplitProfile = \(\) => captureSplitProfile\(mainExports\);/);
+        assert.ok(!html.includes('__runeSplitLoad'));
         assert.ok(!html.includes('serviceWorker'));
     } finally {
         rmSync(ws.dir, { recursive: true, force: true });

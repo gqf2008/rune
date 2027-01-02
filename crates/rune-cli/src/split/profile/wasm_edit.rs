@@ -2,8 +2,9 @@
 //! `rune split --profile` placeholder-stub injection.
 //!
 //! Both passes only append new types, globals, functions, exports, and active element segments
-//! (and in `--instrument`, prepend a 4-instruction bitset store to each non-descriptor body), so
-//! every existing type, function, global, table, memory, and data index stays unchanged.
+//! (and in `--instrument`, prepend a 4-instruction bitset store to each non-descriptor body and
+//! coalesce adjacent active data segments, remapping any `memory.init`/`data.drop` indices and
+//! `DataCount`), so every existing type, function, global, table, and memory index stays unchanged.
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +15,11 @@ use wasmparser::{FuncType, Parser, Payload, TypeRef, ValType};
 use crate::CliError;
 use crate::args::error_fmt;
 use crate::split::abi::BUILD_ID_SECTION;
-use crate::split::dense::DenseBitSet;
+use crate::split::data::{
+    EmittedDataGroups, coalesce_data_segment_list, collect_indexed_data_segments,
+    remap_bulk_data_ops, write_raw_data_section,
+};
+use crate::split::dense::{DenseBitSet, DenseMap, checked_dense_value};
 use crate::split::emit::validate_wasm;
 use crate::split::graph::classify_wbindgen_descriptors;
 use crate::split::patch::{
@@ -61,9 +66,11 @@ pub fn instrument_wasm_file(input: &Path, output: &Path) -> Result<InstrumentSum
 /// Instruments an in-memory pre-`wasm-bindgen` WebAssembly module for startup recording.
 ///
 /// Appends `ceil(num_defined / 32)` mutable `i32` globals, prepends a bit-set sequence to every
-/// defined function except compile-time `wasm-bindgen` descriptors, strips `linking`/`reloc.*`
-/// and `rune_build_id` custom sections, and exports `__rune_profile_len`, `__rune_profile_word`,
-/// `__rune_profile_hash_lo`, and `__rune_profile_hash_hi`.
+/// defined function except compile-time `wasm-bindgen` descriptors, coalesces active data segments
+/// (so `--no-merge-data-segments` inputs above the 100,000-segment limit validate while still
+/// stamping the original input's hash), strips `linking`/`reloc.*` and `rune_build_id` custom
+/// sections, and exports `__rune_profile_len`, `__rune_profile_word`, `__rune_profile_hash_lo`,
+/// and `__rune_profile_hash_hi`.
 pub fn instrument_wasm_bytes(bytes: &[u8]) -> Result<(Vec<u8>, InstrumentSummary), CliError> {
     let module_hash = compute_profile_module_hash(bytes);
     let parsed = parse_wasm_module_owned(bytes.to_vec())?;
@@ -131,6 +138,7 @@ pub fn instrument_wasm_bytes(bytes: &[u8]) -> Result<(Vec<u8>, InstrumentSummary
     emit_const_i32_body(((module_hash >> 32) as u32) as i32, &mut body_buf);
     push_len_prefixed(&body_buf, &mut helper_bodies);
 
+    let (coalesced_data, data_map) = plan_instrument_data_coalesce(&parsed)?;
     let mut instrumented_funcs = 0u32;
     let edits = SectionEdits {
         added_types: (type_pool.added_count, type_pool.added_bytes),
@@ -138,10 +146,12 @@ pub fn instrument_wasm_bytes(bytes: &[u8]) -> Result<(Vec<u8>, InstrumentSummary
         added_globals: (num_words, added_globals),
         added_exports: (4, added_exports),
         added_elements: (0, Vec::new()),
+        coalesced_data: coalesced_data.map(|groups| (&parsed, groups)),
         code_mode: CodeEdit::Instrument {
             parsed: &parsed,
             skip_descriptors: &wbg,
             base_global,
+            data_map: data_map.as_ref(),
             helper_count: 4,
             helper_bodies,
             instrumented_count: &mut instrumented_funcs,
@@ -241,6 +251,7 @@ pub fn inject_placeholder_stubs(
         added_globals: (0, Vec::new()),
         added_exports: (1, added_exports),
         added_elements: (elem_runs, added_elements),
+        coalesced_data: None,
         code_mode: CodeEdit::Append { count: added_fn_count, bytes: added_code },
         strip_linking: false,
     };
@@ -441,6 +452,7 @@ enum CodeEdit<'a> {
         parsed: &'a ParsedModule,
         skip_descriptors: &'a crate::split::graph::WbindgenDescriptors,
         base_global: u32,
+        data_map: Option<&'a DenseMap>,
         helper_count: u32,
         helper_bodies: Vec<u8>,
         instrumented_count: &'a mut u32,
@@ -453,8 +465,44 @@ struct SectionEdits<'a> {
     added_globals: (u32, Vec<u8>),
     added_exports: (u32, Vec<u8>),
     added_elements: (u32, Vec<u8>),
+    coalesced_data: Option<(&'a ParsedModule, EmittedDataGroups)>,
     code_mode: CodeEdit<'a>,
     strip_linking: bool,
+}
+
+fn plan_instrument_data_coalesce(
+    parsed: &ParsedModule,
+) -> Result<(Option<EmittedDataGroups>, Option<DenseMap>), CliError> {
+    let seg_count = parsed.data_segments.len();
+    if seg_count <= 1 {
+        return Ok((None, None));
+    }
+    let seg_count_u32 = u32::try_from(seg_count)
+        .map_err(|_| CliError::new("data segment count exceeds u32"))?;
+    let indexed = if parsed.bodies.iter().any(|b| b.uses_bulk_data) {
+        let all_funcs: Vec<u32> = (parsed.num_imported_funcs..parsed.total_funcs()).collect();
+        collect_indexed_data_segments(parsed, &all_funcs)?
+    } else {
+        DenseBitSet::new()
+    };
+    let all_data: Vec<u32> = (0..seg_count_u32).collect();
+    let groups = coalesce_data_segment_list(parsed, &all_data, true, &indexed);
+    if groups.len() == seg_count {
+        return Ok((None, None));
+    }
+    let data_map = if indexed.is_empty() {
+        None
+    } else {
+        let mut map = DenseMap::with_capacity(seg_count);
+        for (out_idx, group) in groups.iter().enumerate() {
+            let out_data = checked_dense_value(out_idx, "data segment index")?;
+            for &in_idx in groups.members(group) {
+                map.insert(in_idx, out_data);
+            }
+        }
+        Some(map)
+    };
+    Ok((Some(groups), data_map))
 }
 
 const MANAGED_IDS: [u8; 6] = [1, 3, 6, 7, 9, 10];
@@ -527,6 +575,12 @@ fn rewrite_wasm_sections(bytes: &[u8], mut edits: SectionEdits<'_>) -> Result<Ve
         if let Some(slot) = managed_slot(id) {
             emit_managed(id, Some(payload), &mut edits, &mut out)?;
             emitted[slot] = true;
+        } else if id == 12 && let Some((_, groups)) = &edits.coalesced_data {
+            let mut count_buf = Vec::with_capacity(5);
+            write_uleb128_u32(groups.len() as u32, &mut count_buf);
+            write_section(12, &count_buf, &mut out);
+        } else if id == 11 && let Some((parsed, groups)) = &edits.coalesced_data {
+            write_raw_data_section(parsed, groups, &mut out)?;
         } else {
             write_section(id, payload, &mut out);
         }
@@ -570,6 +624,7 @@ fn emit_managed(
                 parsed,
                 skip_descriptors,
                 base_global,
+                data_map,
                 helper_count,
                 helper_bodies,
                 instrumented_count,
@@ -578,6 +633,7 @@ fn emit_managed(
                 parsed,
                 skip_descriptors,
                 *base_global,
+                *data_map,
                 *helper_count,
                 helper_bodies,
                 instrumented_count,
@@ -625,6 +681,7 @@ fn write_instrumented_code_section(
     parsed: &ParsedModule,
     skip_descriptors: &crate::split::graph::WbindgenDescriptors,
     base_global: u32,
+    data_map: Option<&DenseMap>,
     helper_count: u32,
     helper_bodies: &[u8],
     instrumented_count: &mut u32,
@@ -649,6 +706,7 @@ fn write_instrumented_code_section(
     let mut sec = Vec::with_capacity(payload.len() + parsed.bodies.len() * 14 + helper_bodies.len() + 8);
     write_uleb128_u32(total, &mut sec);
     let mut prefix = Vec::with_capacity(16);
+    let mut remapped_ops = Vec::new();
 
     for (d, body) in parsed.bodies.iter().enumerate() {
         let (body_len, body_start) = read_uleb128_u32(payload, pos)?;
@@ -659,16 +717,26 @@ fn write_instrumented_code_section(
         pos = body_end;
         let raw_body = &payload[body_start..body_end];
         let func_idx = parsed.num_imported_funcs + d as u32;
-        if skip_descriptors.is_compile_time_descriptor(func_idx) {
-            write_uleb128_u32(body_len, &mut sec);
-            sec.extend_from_slice(raw_body);
-            continue;
-        }
         let locals_len = body.ops_start.saturating_sub(body.body_range.start);
         if locals_len > raw_body.len() {
             return Err(error_fmt(format_args!(
                 "invalid locals header length {locals_len} for function {func_idx}"
             )));
+        }
+        let ops = if body.uses_bulk_data && let Some(map) = data_map {
+            remapped_ops.clear();
+            remap_bulk_data_ops(&raw_body[locals_len..], map, &mut remapped_ops)?;
+            remapped_ops.as_slice()
+        } else {
+            &raw_body[locals_len..]
+        };
+        if skip_descriptors.is_compile_time_descriptor(func_idx) {
+            let new_len = u32::try_from(locals_len + ops.len())
+                .map_err(|_| CliError::new("instrumented function body exceeds u32"))?;
+            write_uleb128_u32(new_len, &mut sec);
+            sec.extend_from_slice(&raw_body[..locals_len]);
+            sec.extend_from_slice(ops);
+            continue;
         }
         let d_u32 = d as u32;
         let g = base_global + (d_u32 / 32);
@@ -682,12 +750,12 @@ fn write_instrumented_code_section(
         prefix.push(0x24); // global.set g
         write_uleb128_u32(g, &mut prefix);
 
-        let new_len = u32::try_from(raw_body.len() + prefix.len())
+        let new_len = u32::try_from(locals_len + prefix.len() + ops.len())
             .map_err(|_| CliError::new("instrumented function body exceeds u32"))?;
         write_uleb128_u32(new_len, &mut sec);
         sec.extend_from_slice(&raw_body[..locals_len]);
         sec.extend_from_slice(&prefix);
-        sec.extend_from_slice(&raw_body[locals_len..]);
+        sec.extend_from_slice(ops);
         *instrumented_count += 1;
     }
 

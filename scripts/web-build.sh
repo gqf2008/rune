@@ -594,7 +594,7 @@ ${preload_script}"
     elif $split && $split_instrument; then
         if $watch; then
             reload='<script src="reload.js"></script>'
-            load="const v = Date.now(); const [{ default: init }, { captureSplitProfile }] = await Promise.all([import('./app.js?v=' + v), import('./chunk-loader.js?v=' + v)]); let resolveMain; const mainReady = new Promise((r) => { resolveMain = r; }); window.__runeSplitChunks ??= () => []; window.__runeSplitPrefetch ??= () => Promise.resolve(); window.__runeSplitLoad ??= async () => ({ exports: await mainReady, buildId: '0000000000000000' }); const mainExports = await init({ module_or_path: './app_bg.wasm?v=' + v }); resolveMain(mainExports); window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
+            load="const v = Date.now(); const [{ default: init }, { captureSplitProfile }] = await Promise.all([import('./app.js?v=' + v), import('./chunk-loader.js?v=' + v)]); const mainExports = await init({ module_or_path: './app_bg.wasm?v=' + v }); window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
         else
             local js_hash wasm_hash chunk_loader_hash
             local js_url wasm_url chunk_loader_url
@@ -609,13 +609,7 @@ ${preload_script}"
 <link rel=\"preload\" as=\"fetch\" href=\"${wasm_url}\" crossorigin>"
             import="import init from '${js_url}';
 import { captureSplitProfile } from '${chunk_loader_url}';"
-            load="let resolveMain;
-    const mainReady = new Promise((r) => { resolveMain = r; });
-    window.__runeSplitChunks ??= () => [];
-    window.__runeSplitPrefetch ??= () => Promise.resolve();
-    window.__runeSplitLoad ??= async () => ({ exports: await mainReady, buildId: '${wasm_hash}' });
-    const mainExports = await init({ module_or_path: '${wasm_url}' });
-    resolveMain(mainExports);
+            load="const mainExports = await init({ module_or_path: '${wasm_url}' });
     window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
         fi
     elif $split; then

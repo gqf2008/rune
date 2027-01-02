@@ -6,9 +6,9 @@
 //! `{ exports, buildId }` (or rejects with a `Stale` error carrying
 //! `{ code: "stale", expected, found }`).
 //!
-//! When `window.__runeSplitLoad` is absent (for example on a non-split build), [`ensure_loaded`]
-//! and [`load_chunk`] fail closed with [`SplitError::Compile`]. Any missing, malformed (not 16
-//! lowercase ASCII hex characters), or mismatched build ID fails closed with [`SplitError::Stale`].
+//! When `window.__runeSplitLoad` is absent, instrumented unsplit modules (`rune split --instrument`)
+//! resolve in-module; other builds fail closed with [`SplitError::Compile`]. Any missing, malformed
+//! (not 16 lowercase ASCII hex chars), or mismatched build ID fails closed with [`SplitError::Stale`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -668,26 +668,27 @@ async fn invoke_js_load(
     logical_name: &str,
     expected_build_id: Option<&str>,
 ) -> Result<Box<str>, SplitError> {
-    let promise = start_js_load(logical_name)?;
+    let Some(promise) = start_js_load(logical_name)? else {
+        return Ok(super::instrument::build_id(expected_build_id));
+    };
     match rune_core::web_promise::JsFuture::from(promise).await {
         Ok(val) => extract_build_id(&val, expected_build_id),
         Err(err) => Err(classify_js_error(&err)),
     }
 }
 
-/// Invokes `window.__runeSplitLoad(logical_name)`, emitted by `scripts/web-build.sh --split`
-/// (`#6720`), failing closed with [`SplitError::Compile`] if the browser shell hook is absent.
-fn start_js_load(logical_name: &str) -> Result<js_sys::Promise, SplitError> {
+/// Invokes `window.__runeSplitLoad(logical_name)`, returning `Ok(None)` when absent inside an
+/// unsplit `rune split --instrument` module and failing closed with [`SplitError::Compile`] otherwise.
+fn start_js_load(logical_name: &str) -> Result<Option<js_sys::Promise>, SplitError> {
     let Some((window, func)) = lookup_js_split_load() else {
         JS_SPLIT_LOAD_PRESENT.with(|cached| cached.set(false));
-        return Err(SplitError::Compile);
+        return if super::instrument::is_instrumented() { Ok(None) } else { Err(SplitError::Compile) };
     };
     JS_SPLIT_LOAD_PRESENT.with(|cached| cached.set(true));
     let ret = func
         .call1(&window, &JsValue::from_str(logical_name))
         .map_err(|err| classify_js_error(&err))?;
-    ret.dyn_into::<js_sys::Promise>()
-        .map_err(|_| SplitError::Compile)
+    ret.dyn_into::<js_sys::Promise>().map(Some).map_err(|_| SplitError::Compile)
 }
 
 /// Extracts and validates the 16-char lowercase ASCII hex `buildId` returned by
@@ -793,7 +794,5 @@ fn read_opt_str_prop(obj: &JsValue, key: &str) -> Option<String> {
 }
 
 fn read_str_prop(obj: &JsValue, key: &str) -> Box<str> {
-    read_opt_str_prop(obj, key)
-        .unwrap_or_default()
-        .into_boxed_str()
+    read_opt_str_prop(obj, key).unwrap_or_default().into_boxed_str()
 }

@@ -19,6 +19,9 @@ mod call;
 pub mod error;
 #[forbid(unsafe_code)]
 pub mod hook;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[forbid(unsafe_code)]
+mod instrument;
 #[forbid(unsafe_code)]
 pub mod loader;
 #[forbid(unsafe_code)]

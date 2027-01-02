@@ -128,13 +128,25 @@ pub(super) fn coalesce_data_segments(
     plan: &ModulePlan,
     indexed: &DenseBitSet,
 ) -> EmittedDataGroups {
-    let is_main = plan.owner == Owner::Main;
+    coalesce_data_segment_list(module, &plan.data_segments, plan.owner == Owner::Main, indexed)
+}
+
+/// Groups an ordered slice of input `module.data_segments` indices into coalesced output segments.
+///
+/// When `is_main` is `true`, empty alignment gaps up to [`MAX_MAIN_GAP`] bytes are zero-filled and
+/// merged (safe only for modules instantiated once against fresh zero-initialized linear memory).
+pub(super) fn coalesce_data_segment_list(
+    module: &ParsedModule,
+    data_segments: &[u32],
+    is_main: bool,
+    indexed: &DenseBitSet,
+) -> EmittedDataGroups {
     let occupied = if is_main { build_occupied_spans(module) } else { OccupiedSpans::default() };
-    let seg_count = plan.data_segments.len();
+    let seg_count = data_segments.len();
     assert!(u32::try_from(seg_count).is_ok(), "data segment count exceeds u32::MAX");
     let mut groups: Vec<EmittedDataGroup> = Vec::with_capacity(seg_count);
     let mut members: Vec<u32> = Vec::with_capacity(seg_count);
-    for &d_idx in &plan.data_segments {
+    for &d_idx in data_segments {
         let seg = &module.data_segments[d_idx as usize];
         let seg_len = seg.data.len();
         let (mem, off, can_coalesce) = match seg.kind {
@@ -215,6 +227,64 @@ pub(super) fn write_data_section(
     func_code_offsets: &DenseMap,
     out: &mut Vec<u8>,
 ) -> Result<(), CliError> {
+    write_data_section_inner(module, groups, Some((patch_maps, func_code_offsets)), out)
+}
+
+/// Streams coalesced Section 11 (Data) directly into `out` without rewriting `reloc.DATA` (used by
+/// `rune split --instrument`, where all symbol indices and addresses stay unchanged).
+pub(super) fn write_raw_data_section(
+    module: &ParsedModule,
+    groups: &EmittedDataGroups,
+    out: &mut Vec<u8>,
+) -> Result<(), CliError> {
+    write_data_section_inner(module, groups, None, out)
+}
+
+/// Rewrites `memory.init` and `data.drop` segment-index immediates in `raw_ops` using `data_map`,
+/// copying every other instruction verbatim.
+pub(super) fn remap_bulk_data_ops(
+    raw_ops: &[u8],
+    data_map: &DenseMap,
+    out: &mut Vec<u8>,
+) -> Result<(), CliError> {
+    out.reserve(raw_ops.len());
+    let mut reader = OperatorsReader::new(BinaryReader::new(raw_ops, 0));
+    while !reader.eof() {
+        let start = reader.original_position();
+        let op = reader
+            .read()
+            .map_err(|err| error_fmt(format_args!("failed decoding bulk-memory op: {err}")))?;
+        let end = reader.original_position();
+        match op {
+            Operator::MemoryInit { data_index, mem } => {
+                let mapped = data_map.get(data_index).ok_or_else(|| {
+                    error_fmt(format_args!("unmapped memory.init data segment {data_index}"))
+                })?;
+                out.push(0xFC);
+                write_uleb128_u32(8, out);
+                write_uleb128_u32(mapped, out);
+                write_uleb128_u32(mem, out);
+            }
+            Operator::DataDrop { data_index } => {
+                let mapped = data_map.get(data_index).ok_or_else(|| {
+                    error_fmt(format_args!("unmapped data.drop data segment {data_index}"))
+                })?;
+                out.push(0xFC);
+                write_uleb128_u32(9, out);
+                write_uleb128_u32(mapped, out);
+            }
+            _ => out.extend_from_slice(&raw_ops[start..end]),
+        }
+    }
+    Ok(())
+}
+
+fn write_data_section_inner(
+    module: &ParsedModule,
+    groups: &EmittedDataGroups,
+    patch: Option<(&PatchMaps<'_>, &DenseMap)>,
+    out: &mut Vec<u8>,
+) -> Result<(), CliError> {
     if groups.is_empty() {
         return Ok(());
     }
@@ -251,7 +321,7 @@ pub(super) fn write_data_section(
             }
             if members.len() == 1 {
                 write_uleb128_u32(first.data.len() as u32, data);
-                append_patched_segment(module, first, patch_maps, func_code_offsets, data)?;
+                append_segment(module, first, patch, data)?;
                 continue;
             }
             write_uleb128_u32(group.total_len as u32, data);
@@ -263,7 +333,7 @@ pub(super) fn write_data_section(
                 if off > cursor {
                     data.resize(data.len() + (off - cursor) as usize, 0);
                 }
-                append_patched_segment(module, seg, patch_maps, func_code_offsets, data)?;
+                append_segment(module, seg, patch, data)?;
                 cursor = off.wrapping_add(seg.data.len() as u32);
             }
             debug_assert_eq!(data.len() - payload_start, group.total_len);
@@ -280,16 +350,17 @@ fn active_const_offset(kind: &ParsedDataKind) -> Result<u32, CliError> {
     }
 }
 
-fn append_patched_segment(
+fn append_segment(
     module: &ParsedModule,
     seg: &ParsedData,
-    patch_maps: &PatchMaps<'_>,
-    func_code_offsets: &DenseMap,
+    patch: Option<(&PatchMaps<'_>, &DenseMap)>,
     sec: &mut Vec<u8>,
 ) -> Result<(), CliError> {
     let seg_start = sec.len();
     sec.extend_from_slice(&seg.data);
-    if !seg.relocs.is_empty() {
+    if let Some((patch_maps, func_code_offsets)) = patch
+        && !seg.relocs.is_empty()
+    {
         patch_data_relocs(module, &seg.relocs, patch_maps, func_code_offsets, &mut sec[seg_start..])?;
     }
     Ok(())

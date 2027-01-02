@@ -16,6 +16,8 @@ mod plan;
 mod wasm_edit;
 
 #[cfg(test)]
+mod instrument_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
