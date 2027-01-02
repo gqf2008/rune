@@ -52,7 +52,7 @@ impl<'a> WebFrameHost<'a> {
             frame_decision: web_math::present::WebFrameDecision::Full,
             drawn: false, flip_drawn: false, flip_synced_gpu: false, handover_gpu_error: false, retry_handover: false,
             in_raf, reclaimed_in_raf, reclaim_was_untouched, pure_reclaim_stepped: false, gpu_presented_gen: None,
-            cpu_needs_gpu_at: None, fatal_error: None, fatal_kind: FrameFatalKind::Generic, should_end: false, try_gpu_came: false,
+            cpu_needs_gpu_at: None, fatal_error: None, fatal_kind: FrameFatalKind::Generic, should_end: false, try_gpu_came: false, suspend_guard: None,
         }
     }
 }
@@ -93,6 +93,7 @@ struct WebFrameHost<'a> {
     fatal_kind: FrameFatalKind,
     should_end: bool,
     try_gpu_came: bool,
+    suspend_guard: Option<rune_core::task::SplitSuspendGuard>,
 }
 
 impl FrameHost for WebFrameHost<'_> {
@@ -130,7 +131,10 @@ impl FrameHost for WebFrameHost<'_> {
         let _acquire = StageGuard::enter(FrameStage::Acquire);
         match &mut self.r.draw {
             Draw::Gpu(side) => match gpu::acquire_texture(side) {
-                Ok(frame) => Acquire::Ready(WebDrawable::Gpu(frame)),
+                Ok(frame) => {
+                    self.suspend_guard.get_or_insert_with(rune_core::task::inhibit_split_suspend);
+                    Acquire::Ready(WebDrawable::Gpu(frame))
+                }
                 Err(missed) => Acquire::Missed(missed),
             },
             Draw::Cpu { .. } | Draw::HandingOver(_) => Acquire::Ready(WebDrawable::Cpu),
@@ -375,6 +379,7 @@ impl FrameHost for WebFrameHost<'_> {
                     side.renderer.core.set_collect_sampled_surfaces(flipping && self.r.frame_reports.wanted());
                     match gpu::acquire_texture(side) {
                         Ok(frame) => {
+                            self.suspend_guard.get_or_insert_with(rune_core::task::inhibit_split_suspend);
                             let paint_native = web_math::cpu_canvas::cpu_effective_native_size(self.r.size, rt.viewport, rt.env.scale);
                             let backing_scale = web_math::cpu_canvas::cpu_backing_scale_for_size(paint_native, rt.env.scale, cpu.cap().effective(allow_scaled));
                             let cpu_size = web_math::cpu_canvas::cpu_backing_size(paint_native, rt.env.scale, backing_scale);

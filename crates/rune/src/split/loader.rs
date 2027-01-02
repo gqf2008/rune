@@ -289,11 +289,20 @@ impl SplitLoader {
     /// Resolves any in-flight async waiters for `chunk` with `Ok(())`. Safe no-op when `chunk` is
     /// empty or already loaded.
     pub fn mark_loaded_sync(&mut self, chunk: impl Into<Box<str>>) -> Effects<SplitEffect> {
-        let chunk = chunk.into();
+        self.mark_loaded_external(chunk.into(), true)
+    }
+
+    /// Marks `chunk` as loaded after a JSPI-suspended async early-call load instantiated it
+    /// (recording `is_loaded_sync(chunk) == false`).
+    pub fn mark_loaded_suspended(&mut self, chunk: impl Into<Box<str>>) -> Effects<SplitEffect> {
+        self.mark_loaded_external(chunk.into(), false)
+    }
+
+    fn mark_loaded_external(&mut self, chunk: Box<str>, sync: bool) -> Effects<SplitEffect> {
         if chunk.is_empty() || self.is_loaded(&chunk) {
             return Effects::none();
         }
-        match self.chunks.insert(chunk.clone(), ChunkPhase::Loaded { sync: true }) {
+        match self.chunks.insert(chunk.clone(), ChunkPhase::Loaded { sync }) {
             Some(ChunkPhase::Loading { waiters, .. }) => resolve_all(waiters, &chunk, Ok(())),
             _ => Effects::none(),
         }

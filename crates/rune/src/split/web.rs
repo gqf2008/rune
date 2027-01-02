@@ -128,38 +128,33 @@ pub fn set_deadline(deadline: Duration) {
     with_runtime(|rt| rt.loader.set_deadline(deadline));
 }
 
-fn apply_sync_loads(records: &[super::sync_load::SyncLoad]) -> bool {
-    if records.is_empty() {
-        return false;
-    }
-    let (changed, effects) = with_runtime(|rt| {
-        let mut changed = false;
-        let mut effects = rune_core::machine::Effects::none();
-        for rec in records {
-            if !rt.loader.is_loaded(&rec.chunk) {
-                changed = true;
-                for eff in rt.loader.mark_loaded_sync(rec.chunk.clone()) {
-                    effects.push(eff);
-                }
-            }
-        }
-        (changed, effects)
-    });
-    if changed {
-        dispatch_effects(effects);
-    }
+fn apply_early_loads<'a>(chunks: impl IntoIterator<Item = &'a str>, sync: bool) -> bool {
+    let (changed, effects) = with_runtime(|rt| super::sync_load::apply_to_loader(&mut rt.loader, chunks, sync));
+    if changed { dispatch_effects(effects); }
     changed
 }
 
 fn reconcile_sync_loads() -> bool {
-    apply_sync_loads(&super::sync_load::read_js_sync_loads())
+    let sync_recs = super::sync_load::read_js_sync_loads();
+    let susp_recs = super::sync_load::read_js_suspended_loads();
+    let a = !sync_recs.is_empty() && apply_early_loads(sync_recs.iter().map(|r| r.chunk.as_ref()), true);
+    let b = !susp_recs.is_empty() && apply_early_loads(susp_recs.iter().map(|r| r.chunk.as_ref()), false);
+    a || b
 }
 
 /// Returns every synchronous early-call chunk load recorded by `window.__runeSplitSyncLoads()`,
 /// and reconciles those chunks into the Rust [`SplitLoader`] as [`ChunkState::Loaded`].
 pub fn sync_loads() -> Vec<super::sync_load::SyncLoad> {
     let records = super::sync_load::read_js_sync_loads();
-    apply_sync_loads(&records);
+    if !records.is_empty() { apply_early_loads(records.iter().map(|r| r.chunk.as_ref()), true); }
+    records
+}
+
+/// Returns every JSPI-suspended early-call chunk load recorded by
+/// `window.__runeSplitSuspendedLoads()`, reconciling them as [`ChunkState::Loaded`] (non-sync).
+pub fn suspended_loads() -> Vec<super::sync_load::SuspendedLoad> {
+    let records = super::sync_load::read_js_suspended_loads();
+    if !records.is_empty() { apply_early_loads(records.iter().map(|r| r.chunk.as_ref()), false); }
     records
 }
 

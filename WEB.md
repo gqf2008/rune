@@ -515,10 +515,27 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   function, and self-only cold slots need no stub); each stub calls
   `Table(0)[__rune_split_loader_slot()]` (wired automatically before `wasm.__wbindgen_start()` via
   `window.__runeSplitBindMain` / `globalThis.__runeSplitBindMain` and `bindMain()` in
-  `chunk-loader.js` to synchronous `loadSync`, using synchronous XHR + `new WebAssembly.Module` so
-  early calls work both during `start` and inside non-JSPI frame and event callbacks) and
-  then re-dispatches to the real function once the chunk overwrites its slot. Warm `cold-*` chunks
-  asynchronously after the first frame with `rune::split::prefetch_idle()`.
+  `chunk-loader.js`) and then re-dispatches to the real function once the chunk overwrites its slot.
+  When Rune's default `jspi` feature is
+  enabled (non-`atomics`) and the browser exposes both `WebAssembly.Suspending` and
+  `WebAssembly.promising`, `bindMain()` installs a dual-path loader bridge and wraps
+  `__rune_split_promising_entry` with `WebAssembly.promising`: `rune-window` enters input and frame
+  turns through it (running synchronously on the hot path with no cold stub hit), so a cold stub
+  suspends on the async `load()` (reusing any in-flight prefetch) while keeping the browser
+  responsive and holding subsequent Rune events/frames in the queue until the turn resumes.
+  Synchronous `bridge.js` `preventDefault` probes stay non-suspending; handlers must decide
+  `preventDefault` (and any transient user-activation work) before the first cold-stub suspension
+  point. When JSPI is unavailable, disabled (`createSplitLoader({ jspi: false })` or `jspi` feature
+  off), called outside a `WebAssembly.promising` stack, or while a `requestAnimationFrame`-scoped
+  WebGPU swapchain texture is acquired, the bridge falls back to synchronous `loadSync` (synchronous
+  XHR + `new WebAssembly.Module`). Custom hosts can wrap their own raw Wasm exports with
+  `splitLoader.wrapPromising(fn)`. Suspended loads are recorded separately from blocking sync XHRs
+  in `window.__runeSplitSuspendedLoads()` and `rune::split::suspended_loads()`
+  (`{ chunk, bytes, waitMs, slot, function, reusedInflight }`, plus a
+  `rune:split:suspended-load:<chunk>[:<function>]` `performance.measure` entry) so
+  `--no-sync-loads` continues to gate blocking synchronous XHRs strictly while missed profile paths
+  stay visible. Warm `cold-*` chunks asynchronously after the first frame with
+  `rune::split::prefetch_idle()`.
 - **Reporting and gating synchronous early calls:** Each placeholder stub passes
   `(chunk_idx, table_slot)` to `loadSync`, which records `{ chunk, bytes, fetchMs, compileMs, slot, function }`
   (resolving `function` from the chunk's `name` section when present, or from an optional

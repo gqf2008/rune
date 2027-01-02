@@ -59,9 +59,9 @@ pub use prefetch::{
     IdlePrefetchPolicy, IdlePrefetchQueue, chunk_state, idle_prefetch_paused, idle_prefetch_policy,
     is_chunk_loaded, is_chunk_loaded_sync, manifest_chunks, prefetch, prefetch_idle,
     prefetch_idle_cancel, prefetch_idle_with, prefetch_idle_with_policy, set_idle_prefetch_paused,
-    set_idle_prefetch_policy, should_skip_idle_prefetch, sync_loads,
+    set_idle_prefetch_policy, should_skip_idle_prefetch, suspended_loads, sync_loads,
 };
 pub use slot::{
     DEFAULT_SPLIT_MAX_RETRIES, DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot, slot_with,
 };
-pub use sync_load::SyncLoad;
+pub use sync_load::{SuspendedLoad, SyncLoad};

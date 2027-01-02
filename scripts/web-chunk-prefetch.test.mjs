@@ -12,6 +12,11 @@ import {
     SPLIT_CHUNKS_GLOBAL,
     SPLIT_LOAD_GLOBAL,
     SPLIT_PREFETCH_GLOBAL,
+    PROMISING_ENTRY_EXPORT,
+    SPLIT_INHIBIT_SUSPEND_GLOBAL,
+    SPLIT_PROMISING_RUN_GLOBAL,
+    SPLIT_SET_PROMISING_GLOBAL,
+    SPLIT_SUSPENDED_LOADS_GLOBAL,
     SPLIT_SYNC_LOADS_GLOBAL,
     SplitLoadError,
     assertNoSyncLoads,
@@ -19,6 +24,7 @@ import {
     formatSyncLoadReport,
     parseSlotMap,
     readSlotFunctionNameFromBytes,
+    supportsJspi,
 } from './web-chunk-loader.mjs';
 
 const encodeU32 = (n) => {
@@ -2902,6 +2908,294 @@ test('interactive-tier chunks auto-prefetch with low priority on manifest load a
             assert.equal(fetchCount, 0);
         } finally {
             loader.destroy();
+        }
+    }
+});
+
+test('JSPI cold-stub bridge suspends on async load, reuses prefetch, and falls back to loadSync outside promising stacks (#14103)', async () => {
+    assert.equal(supportsJspi({ Suspending() {}, promising() {} }), true);
+    assert.equal(supportsJspi({ Suspending() {} }), false);
+    assert.equal(supportsJspi(null), false);
+
+    const makeChunk = (slot, retVal) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 5,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, slot, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, retVal, 0x0b]),
+    ]);
+    const cold0 = makeChunk(1, 21);
+    const cold1 = makeChunk(2, 34);
+
+    // Main module:
+    //   Table(0)[1] = stub0 (chunk 0, slot 1)
+    //   Table(0)[2] = stub1 (chunk 1, slot 2)
+    //   Table(0)[3] = loader slot
+    //   global 0 (mut i32) = last result stored by __rune_split_promising_entry
+    //   exports: __indirect_function_table, __rune_split_loader_slot, call_0, call_1, call_both,
+    //            __rune_split_promising_entry, last_result
+    const makeMain = (stub0Chunk = 0) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        // Types: 0 = () -> i32, 1 = (i32, i32) -> (), 2 = () -> ()
+        ...encodeSec(1, [3, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
+        // Funcs: 0=stub0, 1=stub1, 2=loader_slot, 3=call_0, 4=call_1, 5=call_both, 6=entry, 7=last_result
+        ...encodeSec(3, [8, 0, 0, 0, 0, 0, 0, 2, 0]),
+        ...encodeSec(4, [1, 0x70, 0x00, 5]),
+        // Global 0: mut i32 = 0
+        ...encodeSec(6, [1, 0x7f, 0x01, 0x41, 0, 0x0b]),
+        ...encodeSec(7, [
+            7,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 2,
+            ...encodeStr('call_0'), 0x00, 3,
+            ...encodeStr('call_1'), 0x00, 4,
+            ...encodeStr('call_both'), 0x00, 5,
+            ...encodeStr(PROMISING_ENTRY_EXPORT), 0x00, 6,
+            ...encodeStr('last_result'), 0x00, 7,
+        ]),
+        ...encodeSec(9, [1, 0x00, 0x41, 1, 0x0b, 2, 0, 1]),
+        ...encodeSec(10, [
+            8,
+            // stub0
+            16, 0, 0x41, stub0Chunk, 0x41, 1, 0x41, 3, 0x11, 1, 0, 0x41, 1, 0x11, 0, 0, 0x0b,
+            // stub1
+            16, 0, 0x41, 1, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            // loader_slot -> 3
+            4, 0, 0x41, 3, 0x0b,
+            // call_0
+            7, 0, 0x41, 1, 0x11, 0, 0, 0x0b,
+            // call_1
+            7, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            // call_both -> call_0() + call_1()
+            13, 0, 0x41, 1, 0x11, 0, 0, 0x41, 2, 0x11, 0, 0, 0x6a, 0x0b,
+            // __rune_split_promising_entry: global.set 0 (call_0())
+            9, 0, 0x41, 1, 0x11, 0, 0, 0x24, 0, 0x0b,
+            // last_result: global.get 0
+            4, 0, 0x23, 0, 0x0b,
+        ]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [
+            {
+                name: 'cold-0',
+                file: 'cold-0.aaaaaaaaaaaa.wasm',
+                hash: 'a'.repeat(64),
+                sha256: sha256Hex(cold0),
+                raw_bytes: cold0.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+            {
+                name: 'cold-1',
+                file: 'cold-1.bbbbbbbbbbbb.wasm',
+                hash: 'b'.repeat(64),
+                sha256: sha256Hex(cold1),
+                raw_bytes: cold1.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+        ],
+    };
+    const toResp = (bytes) => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    });
+    const slotMap = '# rune-split-slots-v1\n1\tcold-0\tapp::cold_zero\n2\tcold-1\tapp::cold_one\n';
+
+    // 1. jspi: false always uses loadSync and cleans up globals on destroy().
+    {
+        const fakeGlobal = {};
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            jspi: false,
+            syncFetch: (url) => ({ ok: true, status: 200, bytes: url.includes('cold-0') ? cold0 : cold1 }),
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.equal(fakeGlobal[SPLIT_PROMISING_RUN_GLOBAL](), false);
+            assert.equal(mainInst.exports.call_0(), 21);
+            assert.equal(loader.syncLoads().length, 1);
+            assert.deepEqual(loader.suspendedLoads(), []);
+        } finally {
+            loader.destroy();
+        }
+        assert.equal(SPLIT_SUSPENDED_LOADS_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_PROMISING_RUN_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_SET_PROMISING_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_INHIBIT_SUSPEND_GLOBAL in fakeGlobal, false);
+    }
+
+    if (!supportsJspi()) {
+        return;
+    }
+
+    // 2. Two sequential cold stubs inside one promising call both suspend cleanly with zero syncFetch,
+    //    the event loop stays responsive while parked, and suspendedLoads + performance.measure record waitMs.
+    {
+        const fakeGlobal = {};
+        const measures = [];
+        let release0;
+        const gate0 = new Promise((r) => { release0 = r; });
+        let syncCalls = 0;
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            slotMap,
+            performance: {
+                now: () => performance.now(),
+                measure: (name, opts) => measures.push({ name, opts }),
+            },
+            fetch: async (url) => {
+                if (url.includes('cold-0')) {
+                    await gate0;
+                    return toResp(cold0);
+                }
+                if (url.includes('cold-1')) {
+                    return toResp(cold1);
+                }
+                throw new Error(`unexpected fetch ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                throw new Error('syncFetch must not run inside promising stack');
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            const callBoth = loader.wrapPromising(mainInst.exports.call_both);
+            const pending = callBoth();
+            let timerRanWhileSuspended = false;
+            await new Promise((r) => setTimeout(() => { timerRanWhileSuspended = true; r(); }, 5));
+            assert.equal(timerRanWhileSuspended, true);
+            release0();
+            assert.equal(await pending, 55);
+            assert.equal(syncCalls, 0);
+            assert.deepEqual(loader.syncLoads(), []);
+            const susp = fakeGlobal[SPLIT_SUSPENDED_LOADS_GLOBAL]();
+            assert.equal(susp.length, 2);
+            assert.equal(susp[0].chunk, 'cold-0');
+            assert.equal(susp[0].slot, 1);
+            assert.equal(susp[0].function, 'app::cold_zero');
+            assert.equal(susp[0].reusedInflight, false);
+            assert.ok(susp[0].waitMs >= 0);
+            assert.equal(susp[1].chunk, 'cold-1');
+            assert.equal(susp[1].function, 'app::cold_one');
+            assert.equal(measures[0].name, 'rune:split:suspended-load:cold-0:app::cold_zero');
+            assert.equal(measures[1].name, 'rune:split:suspended-load:cold-1:app::cold_one');
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 3. Reuses an in-flight prefetch, and an unrelated synchronous call while parked falls back to loadSync.
+    {
+        let release0;
+        const gate0 = new Promise((r) => { release0 = r; });
+        let cold0Fetches = 0;
+        const syncUrls = [];
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async (url) => {
+                if (url.includes('cold-0')) {
+                    cold0Fetches += 1;
+                    await gate0;
+                    return toResp(cold0);
+                }
+                throw new Error(`unexpected async fetch ${url}`);
+            },
+            syncFetch: (url) => {
+                syncUrls.push(url);
+                return { ok: true, status: 200, bytes: cold1 };
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            const pf = loader.prefetch('cold-0');
+            const pending = loader.wrapPromising(mainInst.exports.call_0)();
+            // Unrelated non-promising call while cold-0 is suspended must use loadSync, not trap.
+            assert.equal(mainInst.exports.call_1(), 34);
+            assert.equal(syncUrls.length, 1);
+            release0();
+            assert.equal(await pending, 21);
+            await pf;
+            assert.equal(cold0Fetches, 1);
+            assert.equal(loader.suspendedLoads().length, 1);
+            assert.equal(loader.suspendedLoads()[0].reusedInflight, true);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 4. inhibitSuspend forces loadSync even inside a promising stack; __runeSplitRunPromising invokes
+    //    __rune_split_promising_entry; mismatched slot rejects with SplitLoadError('COMPILE').
+    {
+        const fakeGlobal = {};
+        let syncCalls = 0;
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async (url) => toResp(url.includes('cold-0') ? cold0 : cold1),
+            syncFetch: (url) => {
+                syncCalls += 1;
+                return { ok: true, status: 200, bytes: url.includes('cold-0') ? cold0 : cold1 };
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.equal(fakeGlobal[SPLIT_INHIBIT_SUSPEND_GLOBAL](1), 1);
+            assert.equal(await loader.wrapPromising(mainInst.exports.call_1)(), 34);
+            assert.equal(syncCalls, 1);
+            assert.equal(fakeGlobal[SPLIT_INHIBIT_SUSPEND_GLOBAL](-1), 0);
+
+            assert.equal(fakeGlobal[SPLIT_PROMISING_RUN_GLOBAL](), true);
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(mainInst.exports.last_result(), 21);
+            assert.equal(syncCalls, 1);
+            assert.equal(loader.suspendedLoads().length, 1);
+        } finally {
+            loader.destroy();
+        }
+
+        const badMain = new WebAssembly.Instance(new WebAssembly.Module(makeMain(1)));
+        const badLoader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async () => toResp(cold1),
+        });
+        try {
+            badLoader.bindMain(badMain.exports);
+            await assert.rejects(
+                () => badLoader.wrapPromising(badMain.exports.call_0)(),
+                (err) => err instanceof SplitLoadError && err.code === 'COMPILE' && /Table\(0\)\[1\]/.test(err.message),
+            );
+        } finally {
+            badLoader.destroy();
         }
     }
 });

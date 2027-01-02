@@ -410,3 +410,20 @@ pub fn sync_loads() -> Vec<super::sync_load::SyncLoad> {
         Vec::new()
     }
 }
+
+/// Returns every JSPI-suspended early-call chunk load recorded by
+/// `window.__runeSplitSuspendedLoads()`, or an empty `Vec` on non-browser targets or non-split
+/// builds.
+///
+/// On browser `wasm32-unknown-unknown`, also reconciles recorded chunks into [`chunk_state`] as
+/// [`ChunkState::Loaded`] while keeping [`is_chunk_loaded_sync`] `false`.
+pub fn suspended_loads() -> Vec<super::sync_load::SuspendedLoad> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        super::web::suspended_loads()
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Vec::new()
+    }
+}

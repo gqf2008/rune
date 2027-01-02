@@ -697,13 +697,24 @@ impl<T: 'static> RunnerInner<T> {
         queue.has_ready_work() || queue.has_staged_user_events()
     }
 
-    fn run_turn(&self, cause: StartCause, initial: Option<QueuedEvent>) {
+    fn run_turn(self: &Rc<Self>, cause: StartCause, initial: Option<QueuedEvent>) {
         if self.core.is_closed() { return; }
         if self.core.dispatching.replace(true) {
             if let Some(ev) = initial { self.queue.borrow_mut().push_event(ev); }
             return;
         }
         if let Some(ev) = initial { self.queue.borrow_mut().push_event_front(ev); }
+        if matches!(cause, StartCause::Init) {
+            self.run_turn_inner(cause);
+            return;
+        }
+        let this = Rc::clone(self);
+        rune_core::task::run_in_promising_turn(move || {
+            this.run_turn_inner(cause);
+        });
+    }
+
+    fn run_turn_inner(&self, cause: StartCause) {
         let _turn_clock = rune_core::time::enter_turn_clock();
         let taken_app = self.app.borrow_mut().take();
         if let Some(mut app) = taken_app {

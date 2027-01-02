@@ -6,10 +6,15 @@
 export const SPLIT_LOAD_GLOBAL = '__runeSplitLoad';
 export const SPLIT_LOAD_SYNC_GLOBAL = '__runeSplitLoadSync';
 export const SPLIT_SYNC_LOADS_GLOBAL = '__runeSplitSyncLoads';
+export const SPLIT_SUSPENDED_LOADS_GLOBAL = '__runeSplitSuspendedLoads';
+export const SPLIT_PROMISING_RUN_GLOBAL = '__runeSplitRunPromising';
+export const SPLIT_SET_PROMISING_GLOBAL = '__runeSplitSetPromising';
+export const SPLIT_INHIBIT_SUSPEND_GLOBAL = '__runeSplitInhibitSuspend';
 export const SPLIT_PREFETCH_GLOBAL = '__runeSplitPrefetch';
 export const SPLIT_CHUNKS_GLOBAL = '__runeSplitChunks';
 export const SPLIT_BIND_MAIN_GLOBAL = '__runeSplitBindMain';
 export const LOADER_SLOT_EXPORT = '__rune_split_loader_slot';
+export const PROMISING_ENTRY_EXPORT = '__rune_split_promising_entry';
 export const BUILD_ID_GLOBAL = '__runeBuildId';
 export const MAIN_IMPORT_MODULE = 'm';
 export const SHARED_IMPORT_MODULE = 'h';
@@ -36,6 +41,50 @@ function getLoaderBridgeModule() {
         loaderBridgeModule = new WebAssembly.Module(LOADER_BRIDGE_WASM);
     }
     return loaderBridgeModule;
+}
+
+// Minimal 87-byte MVP Wasm module for JSPI-capable hosts:
+//   e.c() -> i32        returns 1 iff currently inside an uninhibited WebAssembly.promising stack
+//   e.s(i32, i32) -> () synchronous loadSync fallback (never wrapped in WebAssembly.Suspending)
+//   e.a(i32, i32) -> () WebAssembly.Suspending async chunk load
+//   e.r() -> ()         marks the promising stack active again immediately on resume
+// Exports `l(chunk_idx, table_slot) -> ()` so `e.a` is never entered outside a promising stack.
+const LOADER_BRIDGE_JSPI_WASM = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0D, 0x03,
+    0x60, 0x00, 0x01, 0x7F,
+    0x60, 0x02, 0x7F, 0x7F, 0x00,
+    0x60, 0x00, 0x00,
+    0x02, 0x19, 0x04,
+    0x01, 0x65, 0x01, 0x63, 0x00, 0x00,
+    0x01, 0x65, 0x01, 0x73, 0x00, 0x01,
+    0x01, 0x65, 0x01, 0x61, 0x00, 0x01,
+    0x01, 0x65, 0x01, 0x72, 0x00, 0x02,
+    0x03, 0x02, 0x01, 0x01,
+    0x07, 0x05, 0x01, 0x01, 0x6C, 0x00, 0x04,
+    0x0A, 0x18, 0x01, 0x16, 0x00,
+    0x10, 0x00,
+    0x04, 0x40,
+    0x20, 0x00, 0x20, 0x01, 0x10, 0x02, 0x10, 0x03,
+    0x05,
+    0x20, 0x00, 0x20, 0x01, 0x10, 0x01,
+    0x0B, 0x0B,
+]);
+
+let loaderBridgeJspiModule = null;
+function getLoaderBridgeJspiModule() {
+    if (!loaderBridgeJspiModule) {
+        loaderBridgeJspiModule = new WebAssembly.Module(LOADER_BRIDGE_JSPI_WASM);
+    }
+    return loaderBridgeJspiModule;
+}
+
+/**
+ * Returns `true` when the runtime exposes both `WebAssembly.Suspending` and
+ * `WebAssembly.promising` (WebAssembly JSPI).
+ */
+export function supportsJspi(wasm = globalThis.WebAssembly) {
+    return typeof wasm?.Suspending === 'function' && typeof wasm?.promising === 'function';
 }
 
 const PROFILE_MAGIC = new Uint8Array([0x52, 0x50, 0x52, 0x4F, 0x46, 0x01, 0x00, 0x00]); // "RPROF\x01\x00\x00"
@@ -1206,7 +1255,12 @@ export function createSplitLoader(options = {}) {
     const inflightFetches = new Map();
     const chunkDataRanges = new Map();
     const activeDeadlines = new Set();
+    const jspiEnabled = options.jspi !== false && supportsJspi();
     const syncLoadRecords = [];
+    const suspendedLoadRecords = [];
+    let promisingActive = false;
+    let suspendInhibitDepth = 0;
+    let promisingEntryFn = null;
 
     let epoch = 0;
     let manifestValue = options.manifest ?? SPLIT_MANIFEST;
@@ -1322,35 +1376,76 @@ export function createSplitLoader(options = {}) {
                 }
             }
             if (!alreadyWired) {
-                const bridge = new WebAssembly.Instance(
-                    getLoaderBridgeModule(),
-                    {
-                        e: {
-                            l: (chunkIndex, tableSlot) => {
-                                const idx = chunkIndex >>> 0;
-                                const targetSlot = tableSlot >>> 0;
-                                const before = targetSlot < table.length ? table.get(targetSlot) : undefined;
-                                loadSync(idx, { slot: targetSlot });
-                                const after = targetSlot < table.length ? table.get(targetSlot) : undefined;
-                                if (after === before || after == null) {
-                                    const chunkName = Array.isArray(manifestValue?.chunks) && manifestValue.chunks[idx]?.name
-                                        ? manifestValue.chunks[idx].name
-                                        : String(idx);
-                                    throw new SplitLoadError(
-                                        'COMPILE',
-                                        `Split chunk ${chunkName} (index ${idx}) did not populate Table(0)[${targetSlot}]`,
-                                    );
-                                }
+                const assertSlotFilled = (idx, targetSlot, before) => {
+                    const after = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                    if (after === before || after == null) {
+                        const chunkName = Array.isArray(manifestValue?.chunks) && manifestValue.chunks[idx]?.name
+                            ? manifestValue.chunks[idx].name
+                            : String(idx);
+                        throw new SplitLoadError(
+                            'COMPILE',
+                            `Split chunk ${chunkName} (index ${idx}) did not populate Table(0)[${targetSlot}]`,
+                        );
+                    }
+                };
+                const runSyncStub = (chunkIndex, tableSlot) => {
+                    const idx = chunkIndex >>> 0;
+                    const targetSlot = tableSlot >>> 0;
+                    const before = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                    loadSync(idx, { slot: targetSlot });
+                    assertSlotFilled(idx, targetSlot, before);
+                };
+                let bridge;
+                if (jspiEnabled) {
+                    const runSuspendingStub = (chunkIndex, tableSlot) => {
+                        const idx = chunkIndex >>> 0;
+                        const targetSlot = tableSlot >>> 0;
+                        const before = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                        const knownEntry = Array.isArray(manifestValue?.chunks)
+                            ? manifestValue.chunks[idx] ?? null
+                            : null;
+                        const knownName = knownEntry ? (knownEntry.name || String(idx)) : null;
+                        if (knownName && loaded.has(knownName)) {
+                            assertSlotFilled(idx, targetSlot, before);
+                            return undefined;
+                        }
+                        // Clear while the Wasm stack is parked so unrelated synchronous callbacks
+                        // entering Wasm take `loadSync` instead of trapping with SuspendError.
+                        promisingActive = false;
+                        return loadSuspending(idx, targetSlot, before, assertSlotFilled);
+                    };
+                    bridge = new WebAssembly.Instance(
+                        getLoaderBridgeJspiModule(),
+                        {
+                            e: {
+                                c: () => (promisingActive && suspendInhibitDepth === 0 ? 1 : 0),
+                                s: runSyncStub,
+                                a: new WebAssembly.Suspending(runSuspendingStub),
+                                r: () => {
+                                    promisingActive = true;
+                                },
                             },
                         },
-                    },
-                );
+                    );
+                } else {
+                    bridge = new WebAssembly.Instance(
+                        getLoaderBridgeModule(),
+                        { e: { l: runSyncStub } },
+                    );
+                }
                 table.set(slot, bridge.exports.l);
                 boundBridgeTable = table;
                 boundBridgeSlot = slot;
                 boundBridgeFunc = bridge.exports.l;
             }
         }
+        promisingEntryFn = (
+            jspiEnabled
+            && mainExports
+            && typeof mainExports[PROMISING_ENTRY_EXPORT] === 'function'
+        )
+            ? wrapPromising(mainExports[PROMISING_ENTRY_EXPORT])
+            : null;
         maybePublishVerifiedBuildId();
         if (manifestValue) {
             startInteractivePrefetch(manifestValue);
@@ -2227,8 +2322,114 @@ export function createSplitLoader(options = {}) {
         return result;
     }
 
+    async function loadSuspending(chunkIndex, targetSlot, slotBefore, assertSlotFilled) {
+        const waitStart = nowMs();
+        const manifest = manifestValue || await getManifest();
+        const entry = Array.isArray(manifest?.chunks) ? manifest.chunks[chunkIndex] ?? null : null;
+        if (!entry) {
+            throw new SplitLoadError('UNKNOWN_CHUNK', `Unknown split chunk: ${String(chunkIndex)}`);
+        }
+        const canonicalName = entry.name || String(chunkIndex);
+        const reusedInflight = inflight.has(canonicalName) || compiling.has(canonicalName);
+        await load(canonicalName);
+        assertSlotFilled(chunkIndex, targetSlot, slotBefore);
+        const waitEnd = nowMs();
+        const waitMs = Math.max(0, waitEnd - waitStart);
+        const bytes = typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0 ? entry.raw_bytes : 0;
+        const triggerFunction = lookupSlotFunction(slotMapValue, targetSlot, canonicalName);
+        const record = Object.freeze({
+            chunk: canonicalName,
+            bytes,
+            waitMs,
+            slot: targetSlot,
+            function: triggerFunction,
+            reusedInflight,
+        });
+        suspendedLoadRecords.push(record);
+        if (perfObj && typeof perfObj.measure === 'function') {
+            const label = triggerFunction
+                ? `rune:split:suspended-load:${canonicalName}:${triggerFunction}`
+                : `rune:split:suspended-load:${canonicalName}`;
+            try {
+                perfObj.measure(label, {
+                    start: waitStart,
+                    end: waitEnd,
+                    detail: { ...record },
+                });
+            } catch {
+                // Ignore environments without PerformanceMeasureOptions support.
+            }
+        }
+    }
+
+    /**
+     * Wraps a raw exported WebAssembly function in `WebAssembly.promising` and tracks whether
+     * the currently executing Wasm stack may suspend on a cold split-chunk stub. Returns
+     * `wasmExport` unchanged when JSPI is unavailable or disabled via `options.jspi = false`.
+     */
+    function wrapPromising(wasmExport) {
+        if (!jspiEnabled || typeof wasmExport !== 'function') {
+            return wasmExport;
+        }
+        const wrapped = WebAssembly.promising(wasmExport);
+        return function runePromisingCall(...args) {
+            const prev = promisingActive;
+            promisingActive = true;
+            let result;
+            try {
+                result = wrapped.apply(this, args);
+            } finally {
+                promisingActive = prev;
+            }
+            if (result && typeof result.then === 'function') {
+                return result.then(
+                    (value) => {
+                        promisingActive = false;
+                        return value;
+                    },
+                    (error) => {
+                        promisingActive = false;
+                        throw error;
+                    },
+                );
+            }
+            return result;
+        };
+    }
+
+    function runPromising() {
+        if (destroyed || !promisingEntryFn) {
+            return false;
+        }
+        const result = promisingEntryFn();
+        if (result && typeof result.catch === 'function') {
+            result.catch((error) => {
+                globalThis.console?.error?.('rune: suspended split chunk load failed:', error);
+            });
+        }
+        return true;
+    }
+
+    function setPromising(active) {
+        promisingActive = Boolean(active);
+    }
+
+    function inhibitSuspend(delta) {
+        const step = Number(delta);
+        if (step > 0) {
+            suspendInhibitDepth += 1;
+        } else if (step < 0 && suspendInhibitDepth > 0) {
+            suspendInhibitDepth -= 1;
+        }
+        return suspendInhibitDepth;
+    }
+
     function syncLoads() {
         return syncLoadRecords.map((record) => ({ ...record }));
+    }
+
+    function suspendedLoads() {
+        return suspendedLoadRecords.map((record) => ({ ...record }));
     }
 
     function chunks() {
@@ -2438,6 +2639,9 @@ export function createSplitLoader(options = {}) {
         inflightFetches.clear();
         chunkDataRanges.clear();
         syncLoadRecords.length = 0;
+        suspendedLoadRecords.length = 0;
+        promisingActive = false;
+        suspendInhibitDepth = 0;
         invalidateManifestIndex();
         interactiveStartedFor = null;
         interactiveReadyPromise = null;
@@ -2447,6 +2651,10 @@ export function createSplitLoader(options = {}) {
     const fn = (chunkName, loadOptions) => load(chunkName, loadOptions);
     const loadSyncFn = (chunkNameOrIndex, loadOptions) => loadSync(chunkNameOrIndex, loadOptions);
     const syncLoadsFn = () => syncLoads();
+    const suspendedLoadsFn = () => suspendedLoads();
+    const runPromisingFn = () => runPromising();
+    const setPromisingFn = (active) => setPromising(active);
+    const inhibitSuspendFn = (delta) => inhibitSuspend(delta);
     const prefetchFn = (chunkName, loadOptions) => prefetch(chunkName, loadOptions);
     const chunksFn = () => chunks();
     const bindMainFn = (mainExports, mainModule) => {
@@ -2475,6 +2683,10 @@ export function createSplitLoader(options = {}) {
             }
             target[SPLIT_LOAD_SYNC_GLOBAL] = loadSyncFn;
             target[SPLIT_SYNC_LOADS_GLOBAL] = syncLoadsFn;
+            target[SPLIT_SUSPENDED_LOADS_GLOBAL] = suspendedLoadsFn;
+            target[SPLIT_PROMISING_RUN_GLOBAL] = runPromisingFn;
+            target[SPLIT_SET_PROMISING_GLOBAL] = setPromisingFn;
+            target[SPLIT_INHIBIT_SUSPEND_GLOBAL] = inhibitSuspendFn;
             target[SPLIT_PREFETCH_GLOBAL] = prefetchFn;
             target[SPLIT_CHUNKS_GLOBAL] = chunksFn;
             target[SPLIT_BIND_MAIN_GLOBAL] = bindMainFn;
@@ -2506,6 +2718,18 @@ export function createSplitLoader(options = {}) {
                 if (target[SPLIT_SYNC_LOADS_GLOBAL] === syncLoadsFn) {
                     delete target[SPLIT_SYNC_LOADS_GLOBAL];
                 }
+                if (target[SPLIT_SUSPENDED_LOADS_GLOBAL] === suspendedLoadsFn) {
+                    delete target[SPLIT_SUSPENDED_LOADS_GLOBAL];
+                }
+                if (target[SPLIT_PROMISING_RUN_GLOBAL] === runPromisingFn) {
+                    delete target[SPLIT_PROMISING_RUN_GLOBAL];
+                }
+                if (target[SPLIT_SET_PROMISING_GLOBAL] === setPromisingFn) {
+                    delete target[SPLIT_SET_PROMISING_GLOBAL];
+                }
+                if (target[SPLIT_INHIBIT_SUSPEND_GLOBAL] === inhibitSuspendFn) {
+                    delete target[SPLIT_INHIBIT_SUSPEND_GLOBAL];
+                }
                 if (target[SPLIT_PREFETCH_GLOBAL] === prefetchFn) {
                     delete target[SPLIT_PREFETCH_GLOBAL];
                 }
@@ -2528,6 +2752,7 @@ export function createSplitLoader(options = {}) {
         boundBridgeTable = null;
         boundBridgeSlot = -1;
         boundBridgeFunc = null;
+        promisingEntryFn = null;
         publishedBuildIds.delete(fn);
         publishedBuildId = null;
     }
@@ -2549,6 +2774,11 @@ export function createSplitLoader(options = {}) {
         load,
         loadSync,
         syncLoads,
+        suspendedLoads,
+        wrapPromising,
+        runPromising,
+        setPromising,
+        inhibitSuspend,
         prefetch,
         interactiveReady,
         chunks,

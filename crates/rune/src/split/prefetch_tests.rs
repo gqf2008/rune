@@ -9,7 +9,7 @@ use super::prefetch::{
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use super::prefetch::{
     chunk_state, is_chunk_loaded, is_chunk_loaded_sync, manifest_chunks, prefetch, prefetch_idle,
-    prefetch_idle_cancel, prefetch_idle_with, prefetch_idle_with_policy, sync_loads,
+    prefetch_idle_cancel, prefetch_idle_with, prefetch_idle_with_policy, suspended_loads, sync_loads,
 };
 
 const MAIN_BUILD: &str = "0123456789abcdef";
@@ -148,6 +148,7 @@ fn idle_prefetch_policy_global_getter_setter_and_native_helpers() {
         assert!(is_chunk_loaded("inspector"));
         assert!(!is_chunk_loaded_sync("inspector"));
         assert!(sync_loads().is_empty());
+        assert!(suspended_loads().is_empty());
     }
 }
 
@@ -251,6 +252,11 @@ fn mark_loaded_sync_updates_state_resolves_waiters_and_preserves_async_provenanc
     assert!(!loader.is_loaded_sync("settings"));
     assert!(loader.mark_loaded_sync("settings").is_empty());
     assert!(!loader.is_loaded_sync("settings"));
+
+    // JSPI-suspended load marks chunk Loaded with sync == false.
+    assert!(loader.mark_loaded_suspended("cold-2").is_empty());
+    assert!(loader.is_loaded("cold-2"));
+    assert!(!loader.is_loaded_sync("cold-2"));
 }
 
 #[test]
