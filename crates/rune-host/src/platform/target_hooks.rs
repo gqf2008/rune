@@ -253,6 +253,8 @@ impl Default for WebGpuCanvasProfile {
     #[cfg(target_os = "ios")]
     #[doc(hidden)] pub ios_register_remote_notifications: fn(),
     #[cfg(target_os = "ios")]
+    #[doc(hidden)] pub ios_unregister_remote_notifications: fn(),
+    #[cfg(target_os = "ios")]
     #[doc(hidden)] pub ios_open_url: fn(&str, bool) -> Result<(), OpenUrlError>,
     #[cfg(target_env = "ohos")]
     #[doc(hidden)] pub ohos_run_windows: fn(
@@ -758,6 +760,15 @@ static IOS_RUN: OnceLock<fn(ErasedIosApp) -> Result<(), String>> = OnceLock::new
 #[doc(hidden)] pub fn ios_register_remote_notifications() {
     if let Some(hooks) = get() {
         (hooks.ios_register_remote_notifications)();
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[allow(dead_code)]
+#[inline]
+#[doc(hidden)] pub fn ios_unregister_remote_notifications() {
+    if let Some(hooks) = get() {
+        (hooks.ios_unregister_remote_notifications)();
     }
 }
 
