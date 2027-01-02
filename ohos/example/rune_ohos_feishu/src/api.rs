@@ -537,11 +537,8 @@ pub(crate) fn parse_message(it: &Value, chat_id: &str, own_open_id: &str, names:
     let content: Value = serde_json::from_str(content_raw).unwrap_or(Value::Null);
     let sender_id = str_of(&it["sender"]["id"]);
     let sender_type = str_of(&it["sender"]["sender_type"]);
-    let outgoing = if !own_open_id.is_empty() {
-        sender_id == own_open_id
-    } else {
-        sender_type == "app"
-    };
+    // Messages sent by this bot carry sender_type "app"; compare the open_id too for user tokens.
+    let outgoing = (!own_open_id.is_empty() && sender_id == own_open_id) || sender_type == "app";
     let mut image_key: Option<String> = None;
     let mut file_name: Option<String> = None;
     let mut duration_ms: Option<u32> = None;

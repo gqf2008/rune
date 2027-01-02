@@ -206,3 +206,17 @@ fn decodes_frames_with_multibyte_tags_and_extended_fields() {
     assert_eq!(frame.header("is_ack"), Some("1"));
     assert!(String::from_utf8_lossy(&frame.payload).contains("PingInterval"));
 }
+
+#[test]
+fn app_sender_is_outgoing_even_with_own_open_id() {
+    let item = json!({
+        "message_id": "om_bot",
+        "msg_type": "text",
+        "create_time": "1767312000000",
+        "sender": { "id": "cli_abb26f46ce385d11", "sender_type": "app" },
+        "body": { "content": "{\"text\":\"想你想你呢\"}" }
+    });
+    let m = parse_message(&item, "oc_1", "ou_bot_open_id", &HashMap::new());
+    assert!(m.outgoing);
+    assert_eq!(m.body, "想你想你呢");
+}
