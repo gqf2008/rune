@@ -475,10 +475,14 @@ impl<S: 'static> crate::App<S> {
 
     /// Registers an app-scoped resource of type `T` accessible from views via
     /// [`Cx::resource`](crate::Cx::resource) / [`Cx::try_resource`](crate::Cx::try_resource)
-    /// (read-only) and from handlers, `poll`, and updates via
+    /// (read-only), from handlers, `poll`, and updates via
     /// [`Tx::resource`](crate::Tx::resource), [`Tx::try_resource`](crate::Tx::try_resource),
     /// [`Tx::resource_mut`](crate::Tx::resource_mut), and
-    /// [`Tx::try_resource_mut`](crate::Tx::try_resource_mut).
+    /// [`Tx::try_resource_mut`](crate::Tx::try_resource_mut), and from custom compositors or
+    /// runtime inspection via [`Runtime::resource`](crate::Runtime::resource),
+    /// [`Runtime::try_resource`](crate::Runtime::try_resource),
+    /// [`Runtime::resource_mut`](crate::Runtime::resource_mut), and
+    /// [`Runtime::try_resource_mut`](crate::Runtime::try_resource_mut).
     ///
     /// Resources live on the UI thread (only `T: 'static` is required, so `!Send` and `!Sync`
     /// handles such as rendering engines work directly) and each type lives in its own `RefCell`,
@@ -489,11 +493,11 @@ impl<S: 'static> crate::App<S> {
     /// [`Tx::open_shared_window`](crate::Tx::open_shared_window), [`Self::overlay`],
     /// [`Self::web_island`], and shared popups registered with `App::popup_host`. Independent
     /// [`Self::window`] windows inherit parent resources they have not registered themselves,
-    /// regardless of whether `resource` is called before or after `window`.
+    /// regardless of whether `with_resource` is called before or after `window`.
     ///
     /// Resource mutations are non-reactive for `memo`; for immutable, memo-tracked subtree values,
     /// use [`Cx::provide`](crate::Cx::provide).
-    pub fn resource<T: 'static>(mut self, value: T) -> Self {
+    pub fn with_resource<T: 'static>(mut self, value: T) -> Self {
         self.runtime.resources.insert(value);
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_resources(&mut self.overlays, &self.runtime.resources);

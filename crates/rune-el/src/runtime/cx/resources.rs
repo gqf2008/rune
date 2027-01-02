@@ -1,9 +1,9 @@
-//! App-scoped, UI-thread typed resources shared across [`Cx`] (read-only) and [`Tx`](crate::Tx)
-//! (read/write).
+//! App-scoped, UI-thread typed resources shared across [`Cx`] (read-only), [`Tx`](crate::Tx)
+//! (read/write), and `Runtime` (read/write).
 //!
 //! Unlike [`Provided`](super::Provided), resources are registered on `App` or `Runtime` for the
-//! lifetime of the app, support interior mutability on `Tx` via per-type [`RefCell`] borrows, and
-//! are intentionally non-reactive for [`memo`](crate::memo).
+//! lifetime of the app, support interior mutability on `Tx` and `Runtime` via per-type [`RefCell`]
+//! borrows, and are intentionally non-reactive for [`memo`](crate::memo).
 
 use std::any::{Any, TypeId};
 use std::cell::{Ref, RefCell, RefMut};
@@ -113,15 +113,16 @@ impl fmt::Debug for Resources {
 #[cold]
 #[inline(never)]
 #[track_caller]
-pub(crate) fn missing_resource(type_name: &'static str) -> ! {
+#[doc(hidden)]
+pub fn missing_resource(type_name: &'static str) -> ! {
     panic!(
-        "rune: resource `{type_name}` is not registered; register it with `App::resource` or `Runtime::resource`"
+        "rune: resource `{type_name}` is not registered; register it with `App::with_resource` or `Runtime::with_resource`"
     );
 }
 
 impl<S> Cx<S> {
-    /// Borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`, or returns `None` if none was registered.
+    /// Borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`, or returns `None` if none was registered.
     ///
     /// Views receive read-only access (matching `&S`); mutate resources from handlers and `poll`
     /// via [`Tx::resource_mut`](crate::Tx::resource_mut). Resource reads are preserved across
@@ -139,8 +140,8 @@ impl<S> Cx<S> {
         self.core.resources.try_get::<T>()
     }
 
-    /// Borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`.
+    /// Borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`.
     ///
     /// See [`Self::try_resource`] for optional lookup, scoping, and `memo` semantics.
     ///

@@ -7,8 +7,8 @@ use super::Tx;
 use crate::runtime::cx::resources::missing_resource;
 
 impl Tx {
-    /// Borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`, or returns `None` if none was registered.
+    /// Borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`, or returns `None` if none was registered.
     ///
     /// Distinct resource types are stored in separate `RefCell`s, so a handler can borrow
     /// multiple distinct resources at the same time (including mutably via
@@ -23,8 +23,8 @@ impl Tx {
         self.cold()?.resources.try_get::<T>()
     }
 
-    /// Borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`.
+    /// Borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`.
     ///
     /// See [`Self::try_resource`] for optional lookup.
     ///
@@ -40,8 +40,8 @@ impl Tx {
         }
     }
 
-    /// Mutably borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`, or returns `None` if none was registered.
+    /// Mutably borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`, or returns `None` if none was registered.
     ///
     /// Takes `&self` so a handler can simultaneously borrow distinct resource types (for example
     /// `tx.resource_mut::<Engine>()` alongside `tx.resource::<Config>()`). Resource mutations are
@@ -57,8 +57,8 @@ impl Tx {
         self.cold()?.resources.try_get_mut::<T>()
     }
 
-    /// Mutably borrows the app-scoped resource of type `T` registered via `App::resource` or
-    /// `Runtime::resource`.
+    /// Mutably borrows the app-scoped resource of type `T` registered via `App::with_resource` or
+    /// `Runtime::with_resource`.
     ///
     /// See [`Self::try_resource_mut`] for optional lookup and borrowing semantics.
     ///

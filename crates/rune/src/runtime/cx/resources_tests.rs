@@ -28,6 +28,8 @@ fn runtime_without_resources_leaves_tx_cold_unallocated() {
         assert!(cx.try_resource::<Config>().is_none());
         el()
     }, (100.0, 100.0), Env::default());
+    assert!(rt.try_resource::<Config>().is_none());
+    assert!(rt.try_resource_mut::<Config>().is_none());
     rt.frame(0.0);
     rt.update(|_, tx| {
         assert!(tx.try_resource::<Config>().is_none());
@@ -68,8 +70,8 @@ fn runtime_resource_read_in_cx_retype_and_mutate_in_tx() {
 
     let local = Rc::new(Cell::new(0));
     let mut rt = Runtime::new(State::default(), view, (120.0, 60.0), Env::default())
-        .resource(Engine { ticks: 2, local: Rc::clone(&local) })
-        .resource(Config { name: "alpha" });
+        .with_resource(Engine { ticks: 2, local: Rc::clone(&local) })
+        .with_resource(Config { name: "alpha" });
     rt.frame(0.0);
     assert_eq!(rt.state.seen_ticks.get(), 2);
     assert_eq!(rt.state.seen_retyped.get(), "alpha");
@@ -112,7 +114,7 @@ fn resource_mutation_is_non_reactive_for_memo() {
     }
 
     let mut rt = Runtime::new(State::default(), view, (120.0, 40.0), Env::default())
-        .resource(Engine { ticks: 1, local: Rc::new(Cell::new(0)) });
+        .with_resource(Engine { ticks: 1, local: Rc::new(Cell::new(0)) });
     rt.frame(0.0);
     assert_eq!(rt.state.builds.get(), 1);
 
@@ -149,7 +151,7 @@ fn app_resource_shared_with_shared_windows_in_either_order() {
 
     let mut app = App::new(AppSpec::new("Main", (200.0, 120.0), State::default, main_view));
     app.shared_window(SharedWindowSpec::new("before", "Before", (200.0, 120.0), peer_view));
-    let mut app = app.resource(Engine { ticks: 5, local: Rc::new(Cell::new(0)) });
+    let mut app = app.with_resource(Engine { ticks: 5, local: Rc::new(Cell::new(0)) });
     app.shared_window(SharedWindowSpec::new("after", "After", (200.0, 120.0), peer_view));
 
     let mut rt = app.headless_runtime((200.0, 120.0), Env::default());
@@ -175,10 +177,10 @@ fn app_resource_shared_with_shared_windows_in_either_order() {
 #[test]
 fn app_inherit_resources_keeps_child_override_and_shares_rest() {
     let parent = App::new(AppSpec::new("Parent", (100.0, 100.0), || (), |_, _| el()))
-        .resource(Engine { ticks: 3, local: Rc::new(Cell::new(0)) })
-        .resource(Config { name: "parent" });
+        .with_resource(Engine { ticks: 3, local: Rc::new(Cell::new(0)) })
+        .with_resource(Config { name: "parent" });
     let mut child = App::new(AppSpec::new("Child", (100.0, 100.0), || (), |_, _| el()))
-        .resource(Config { name: "child" });
+        .with_resource(Config { name: "child" });
     child.inherit_resources(&parent.runtime.resources);
 
     let mut parent_rt = parent.headless_runtime((100.0, 100.0), Env::default());
@@ -195,6 +197,66 @@ fn app_inherit_resources_keeps_child_override_and_shares_rest() {
 }
 
 #[test]
+fn runtime_resource_lookups_allow_simultaneous_distinct_borrows() {
+    struct Renderer {
+        frames: u32,
+        local: Rc<Cell<u32>>,
+    }
+
+    #[derive(Default)]
+    struct State {
+        seen: Cell<(u32, u32)>,
+    }
+
+    let mut rt = Runtime::new(
+        State::default(),
+        |s: &State, cx: &mut Cx<State>| {
+            s.seen.set((cx.resource::<Engine>().ticks, cx.resource::<Renderer>().frames));
+            el()
+        },
+        (100.0, 100.0),
+        Env::default(),
+    )
+    .with_resource(Engine { ticks: 1, local: Rc::new(Cell::new(0)) })
+    .with_resource(Renderer { frames: 0, local: Rc::new(Cell::new(0)) })
+    .with_resource(Config { name: "compositor" });
+
+    // Mirror `Compositor::render`, which receives `frame.rt: &mut Runtime<S>`.
+    let frame_rt: &mut Runtime<State> = &mut rt;
+    {
+        let mut engine = frame_rt.try_resource_mut::<Engine>().expect("engine registered");
+        let mut renderer = frame_rt.try_resource_mut::<Renderer>().expect("renderer registered");
+        let cfg = frame_rt.try_resource::<Config>().expect("config registered");
+        assert_eq!(cfg.name, "compositor");
+        engine.ticks += 4;
+        engine.local.set(engine.ticks);
+        renderer.frames += 1;
+        renderer.local.set(renderer.frames);
+        assert!(frame_rt.try_resource::<u64>().is_none());
+        assert!(frame_rt.try_resource_mut::<u64>().is_none());
+    }
+    {
+        let mut engine = frame_rt.resource_mut::<Engine>();
+        let mut renderer = frame_rt.resource_mut::<Renderer>();
+        assert_eq!(frame_rt.resource::<Config>().name, "compositor");
+        engine.ticks += 2;
+        renderer.frames += 1;
+    }
+
+    rt.frame(0.0);
+    assert_eq!(rt.state.seen.get(), (7, 2));
+
+    rt.update(|_, tx| {
+        assert_eq!(tx.resource::<Engine>().ticks, 7);
+        assert_eq!(tx.resource::<Renderer>().frames, 2);
+        tx.resource_mut::<Engine>().ticks = 11;
+    });
+    assert_eq!(rt.resource::<Engine>().ticks, 11);
+    assert_eq!(rt.resource::<Engine>().local.get(), 5);
+    assert_eq!(rt.resource::<Renderer>().local.get(), 1);
+}
+
+#[test]
 #[should_panic(expected = "is not registered")]
 fn cx_resource_panics_when_missing() {
     let mut rt = Runtime::new((), |_: &(), cx: &mut Cx<()>| {
@@ -202,4 +264,27 @@ fn cx_resource_panics_when_missing() {
         el()
     }, (100.0, 100.0), Env::default());
     rt.frame(0.0);
+}
+
+#[test]
+#[should_panic(expected = "is not registered")]
+fn runtime_resource_panics_when_missing() {
+    let rt = Runtime::new((), |_: &(), _: &mut Cx<()>| el(), (100.0, 100.0), Env::default());
+    let _ = rt.resource::<Config>();
+}
+
+#[test]
+#[should_panic(expected = "is not registered")]
+fn runtime_resource_mut_panics_when_missing() {
+    let rt = Runtime::new((), |_: &(), _: &mut Cx<()>| el(), (100.0, 100.0), Env::default());
+    let _ = rt.resource_mut::<Config>();
+}
+
+#[test]
+#[should_panic(expected = "already borrowed")]
+fn runtime_resource_mut_panics_on_conflicting_borrow() {
+    let rt = Runtime::new((), |_: &(), _: &mut Cx<()>| el(), (100.0, 100.0), Env::default())
+        .with_resource(Config { name: "only" });
+    let _r = rt.resource::<Config>();
+    let _w = rt.resource_mut::<Config>();
 }
