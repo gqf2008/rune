@@ -1,5 +1,9 @@
 import { display, NodeContent } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from '../common/NativeBridge';
+
+const DOMAIN: number = 0x5200;
+const TAG: string = 'RuneIndex';
 
 /** Maps ArkUI TouchType (Down=0, Up=1, Move=2, Cancel=3) to Rust action codes. */
 function mapTouchAction(type: TouchType): number {
@@ -78,6 +82,12 @@ struct Index {
       // coordinates match the XComponent / Rune surface origin.
       NativeBridge.dispatchTouch(action, point.id, point.x, point.y - this.statusBarTopVp);
     }
+  }
+
+  onBackPress(): boolean {
+    const handled = NativeBridge.backPressed();
+    hilog.info(DOMAIN, TAG, `onBackPress handled=${handled}`);
+    return handled;
   }
 
   build() {
