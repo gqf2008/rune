@@ -115,9 +115,9 @@ fn form_view(s: &State, p: &Palette) -> El {
         .child(field_label("App ID", p))
         .child(input_field(&s.login_app_id, "cli_xxxxxxxx", "login-app-id", p))
         .child(field_label("App Secret", p))
-        .child(input_field(&s.login_app_secret, "应用凭证 App Secret", "login-app-secret", p))
+        .child(secret_field(&s.login_app_secret, "应用凭证 App Secret", "login-app-secret", p))
         .child(field_label("User Access Token（可选）", p))
-        .child(input_field(&s.login_user_token, "u-xxxxxxxx（个人身份令牌，可留空）", "login-user-token", p));
+        .child(secret_field(&s.login_user_token, "u-xxxxxxxx（个人身份令牌，可留空）", "login-user-token", p));
 
     if let Some(err) = &s.login_error {
         card = card.child(
@@ -245,10 +245,21 @@ fn input_field(edit: &rune::TextEdit, placeholder: &str, key: &'static str, p: &
         .child(
             text_input(edit, TextStyle::new(14.5, 400.0)).key(format!("{key}-input")).label(placeholder)
                 .grow(1.0).min_w(0.0).h(38.0).align_y(Align::Center).color(p.text)
-                .on_edit(move |st: &mut State| match key {
-                    "login-app-id" => &mut st.login_app_id,
-                    "login-app-secret" => &mut st.login_app_secret,
-                    _ => &mut st.login_user_token,
-                }),
+                .on_edit(move |st: &mut State| st.login_field_mut(key)),
         )
+}
+
+/// A `secure` login field (App Secret, User Access Token): drawn masked by its model, with a
+/// trailing toggle that reveals or hides the characters.
+fn secret_field(edit: &rune::TextEdit, placeholder: &str, key: &'static str, p: &Palette) -> El {
+    let revealed = edit.is_revealed();
+    input_field(edit, placeholder, key, p).child(
+        el().px(8.0).py(5.0).radius(6.0).key(format!("{key}-reveal")).hover_fill(p.active).press_fill(p.active)
+            .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                let edit = st.login_field_mut(key);
+                edit.set_revealed(!edit.is_revealed());
+                tx.wake_after(std::time::Duration::from_millis(30));
+            })
+            .child(text(if revealed { "隐藏" } else { "显示" }.to_string()).font(TextStyle::new(12.0, 500.0)).color(p.accent)),
+    )
 }

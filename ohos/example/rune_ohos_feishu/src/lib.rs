@@ -160,6 +160,8 @@ pub struct State {
     pub account: Option<UserProfile>,
     /// `demo`, `user_access_token` or `tenant_access_token`.
     pub auth_mode: String,
+    /// Login form fields. The App Secret and User Access Token models are `secure`: they draw
+    /// masked until their field's own toggle reveals them.
     pub login_app_id: TextEdit,
     pub login_app_secret: TextEdit,
     pub login_user_token: TextEdit,
@@ -254,8 +256,8 @@ impl Default for State {
             account,
             auth_mode,
             login_app_id: TextEdit::default(),
-            login_app_secret: TextEdit::default(),
-            login_user_token: TextEdit::default(),
+            login_app_secret: TextEdit::default().secure(),
+            login_user_token: TextEdit::default().secure(),
             login_error: None,
             login_busy: false,
             auto_connect: std::env::var_os("FEISHU_AUTOCONNECT").is_some() || has_builtin_credentials(),

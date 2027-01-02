@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rune::Tx;
+use rune::{TextEdit, Tx};
 
 use crate::accounts;
 use crate::api::{self, Cmd};
@@ -34,6 +34,25 @@ impl PendingLogin {
 }
 
 impl State {
+    /// The login form field mounted under `key`.
+    pub(crate) fn login_field_mut(&mut self, key: &'static str) -> &mut TextEdit {
+        match key {
+            "login-app-id" => &mut self.login_app_id,
+            "login-app-secret" => &mut self.login_app_secret,
+            _ => &mut self.login_user_token,
+        }
+    }
+
+    /// Masks the secret login fields again; called wherever the login form is left, so a
+    /// revealed App Secret is never shown on a later visit.
+    fn conceal_login_secrets(&mut self) {
+        for edit in [&mut self.login_app_secret, &mut self.login_user_token] {
+            if edit.is_revealed() {
+                edit.set_revealed(false);
+            }
+        }
+    }
+
     /// Starts connecting to the Feishu Open Platform with the fields entered on the login page.
     pub fn connect(&mut self, tx: &mut Tx) {
         if self.login_busy {
@@ -116,6 +135,7 @@ impl State {
             return;
         }
         let Some(acc) = self.accounts.iter().find(|a| a.key == key).cloned() else { return };
+        self.conceal_login_secrets();
         if !acc.can_reconnect() {
             self.login_error = Some("该 bot 缺少登录凭证，请重新添加".to_string());
             tx.wake_after(Duration::from_millis(30));
@@ -166,6 +186,7 @@ impl State {
     }
 
     pub fn back_to_accounts(&mut self, tx: &mut Tx) {
+        self.conceal_login_secrets();
         if self.accounts.is_empty() {
             return;
         }
@@ -175,6 +196,7 @@ impl State {
     }
 
     pub fn enter_demo(&mut self, tx: &mut Tx) {
+        self.conceal_login_secrets();
         self.demo = true;
         self.demo_jobs.clear();
         self.account = Some(demo::account());
@@ -204,6 +226,7 @@ impl State {
     }
 
     pub(crate) fn go_main(&mut self, user: UserProfile, mode: String, tx: &mut Tx) {
+        self.conceal_login_secrets();
         self.demo = false;
         self.demo_jobs.clear();
         self.account = Some(user);
@@ -239,6 +262,7 @@ impl State {
     }
 
     pub fn logout(&mut self, tx: &mut Tx) {
+        self.conceal_login_secrets();
         self.stop_media_sessions();
         if !self.demo {
             self.api.send(Cmd::DeviceCancel);
