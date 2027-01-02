@@ -630,6 +630,7 @@ fn commit_cold_paint_with_prev(
 
 /// True when `tree.node(i)` has the same parent, frame, visual, text colour, transition and
 /// resting scene state as `old.old_node(old_slot)`, so `apply`'s per-node diff has nothing to move.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn unchanged_node_resting(
     tree: &types::TreeState,

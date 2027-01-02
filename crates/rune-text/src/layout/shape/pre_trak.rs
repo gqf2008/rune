@@ -139,7 +139,7 @@ impl TextSystem {
     ///
     /// Returns `(eligible, pre_exact)`. When `pre_exact.capacity() > 0`, the caller must return it
     /// via [`crate::engine::Shaper::put_pre_trak_scratch`] once finished.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_pre_trak(
         &mut self,
         scan: TextScanFlags,

@@ -66,7 +66,10 @@ impl TextSystem {
             wrap_anywhere,
             ..
         } = *spec;
-        scratch.populate_inline_extras(text, pills, span_boxes, no_wrap_ranges, style.size, scale);
+        let _ = (element_features, wrap_anywhere);
+        if !pills.is_empty() || !span_boxes.is_empty() || !no_wrap_ranges.is_empty() {
+            scratch.populate_inline_extras(text, pills, span_boxes, no_wrap_ranges, style.size, scale);
+        }
         let indented =
             has_indented_blocks || !scratch.pills.is_empty() || !scratch.padded_boxes.is_empty();
         let plain_single = align == Alignment::Start
@@ -101,18 +104,22 @@ impl TextSystem {
         rune_core::marks::add("text.shaped", 1);
         let _shape_ns = rune_core::marks::Timed::start("text.shape_ns", true);
         let _shape_time = crate::profile::TextScope::enter();
-        if let Some(l) = self.try_layout_incremental(
-            spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
-            allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
-            cache, no_inline_extras, plain_single, shape_key, key, g, prev_hint,
-        ) {
+        if self.has_incremental_edit_slot()
+            && let Some(l) = self.try_layout_incremental(
+                spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
+                allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
+                cache, no_inline_extras, plain_single, shape_key, key, g, prev_hint,
+            )
+        {
             return l;
         }
-        if let Some(l) = self.try_layout_stream_append(
-            spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
-            allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
-            cache, no_inline_extras, plain_single, shape_key, key, g, scratch, prev_hint,
-        ) {
+        if self.has_stream_append_slot()
+            && let Some(l) = self.try_layout_stream_append(
+                spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
+                allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
+                cache, no_inline_extras, plain_single, shape_key, key, g, scratch, prev_hint,
+            )
+        {
             return l;
         }
         let balance = Self::balance_active(spec, max_width, align);
@@ -139,6 +146,46 @@ impl TextSystem {
         {
             return l;
         }
+        self.layout_with_scratch_general(
+            spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
+            allow_keyboard_route, byte_order, base, has_indented_blocks, indented,
+            plain_single, fit, pretty, balance, trimmed, cache, no_inline_extras,
+            shape_key, key, g, scan, scratch,
+        )
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn layout_with_scratch_general(
+        &mut self,
+        spec: &TextInput<'_>,
+        scale: f32,
+        max_width: Option<f32>,
+        align: Alignment,
+        keep: Keep,
+        no_wrap_analysis: bool,
+        stamp_id: bool,
+        allow_keyboard_route: bool,
+        byte_order: bool,
+        base: BaseDirection,
+        has_indented_blocks: bool,
+        indented: bool,
+        plain_single: bool,
+        fit: bool,
+        pretty: bool,
+        balance: bool,
+        trimmed: bool,
+        cache: bool,
+        no_inline_extras: bool,
+        shape_key: u64,
+        key: u64,
+        g: u32,
+        scan: prepare::TextScanFlags,
+        scratch: &mut ShapeScratch,
+    ) -> Rc<BrokenParagraph> {
+        let TextInput {
+            content: text, spans, inline_boxes, span_styles, element_features, style, wrap_anywhere, ..
+        } = *spec;
         if !scan.is_ascii_or_ext_punct {
             self.ensure_lazy_pua_fonts(text);
         }
@@ -146,9 +193,13 @@ impl TextSystem {
         let flat_styles_buf = rich::flatten_span_styles_cow(span_styles);
         let flat_styles: &[crate::SpanStyle] = &flat_styles_buf;
         let first_tab = scan.first_tab;
-        let widen = self.resolve_tab_widening(
-            text, spans, flat_styles, mono_style, spec.mono_tab_columns, first_tab, style, scale, keep,
-        );
+        let widen = if first_tab.is_some() && spec.mono_tab_columns.get() > 1 {
+            self.resolve_tab_widening(
+                text, spans, flat_styles, mono_style, spec.mono_tab_columns, first_tab, style, scale, keep,
+            )
+        } else {
+            Vec::new()
+        };
         let spaced;
         let text = if let Some(first) = first_tab {
             spaced = Zeroizing::new(crate::layout::rich::replace_tabs_with_spaces(text, first));
@@ -180,7 +231,10 @@ impl TextSystem {
         }
         let language = match spec.language {
             Some(explicit) => Some(explicit),
-            None => prepare::resolve_paragraph_languages(text, self.font_state.language, scan, scratch),
+            None if scan.may_have_cjk_lang => {
+                prepare::resolve_paragraph_languages(text, self.font_state.language, scan, scratch)
+            }
+            None => self.font_state.language,
         };
         let has_resolved = !flat_styles.is_empty()
             || !script_runs.is_empty()
@@ -226,7 +280,11 @@ impl TextSystem {
             .then(|| self.primary_extents(style.family, style.weight, style.italic)).flatten();
         self.prepare_inline(spec, scale, strut, scratch);
         let (preferred_emoji, selected_emoji_sans, selected_emoji_mono, keyboard_families) =
-            self.resolve_route_families(scratch, style.family, has_mono_span);
+            if scratch.routes.is_empty() {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            } else {
+                self.resolve_route_families(scratch, style.family, has_mono_span)
+            };
         let unligated: std::borrow::Cow<'_, [crate::engine::Feature]> = if mono_style && !features.is_empty() {
             std::borrow::Cow::Owned(crate::layout::span::with_ligatures_off(features))
         } else {
@@ -244,23 +302,31 @@ impl TextSystem {
         let sans = sans_stack.as_slice();
         let mono = mono_stack.as_ref().map_or(&[][..], crate::layout::shape_styles::FamilyStack::as_slice);
         let mono_tail_len = mono_stack.as_ref().map_or(0, crate::layout::shape_styles::FamilyStack::tail_len);
-        self.route_stacks(
-            scratch, &mono_spans, sans, sans_stack.tail_len(), mono, mono_tail_len,
-            &keyboard_families,
-        );
-        let (extra_emoji_stacks, extra_emoji_routed) = self.route_emoji_stacks(
-            text, scratch, flat_styles, &mono_spans, sans, sans_stack.tail_len(), mono,
-            mono_tail_len, &preferred_emoji, &selected_emoji_sans, &selected_emoji_mono,
-        );
+        let (extra_emoji_stacks, extra_emoji_routed) = if scratch.routes.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.route_stacks(
+                scratch, &mono_spans, sans, sans_stack.tail_len(), mono, mono_tail_len,
+                &keyboard_families,
+            );
+            self.route_emoji_stacks(
+                text, scratch, flat_styles, &mono_spans, sans, sans_stack.tail_len(), mono,
+                mono_tail_len, &preferred_emoji, &selected_emoji_sans, &selected_emoji_mono,
+            )
+        };
         let (pua_ranges, pua_families) = if scan.is_ascii_or_ext_punct {
             (Vec::new(), Vec::new())
         } else {
             self.lazy_pua_families_for(text)
         };
-        let (pua_stacks, pua_routed) = crate::fonts::lazy_pua::build_pua_stacks(
-            &pua_ranges, &pua_families, sans, mono, has_mono_span, &mono_spans,
-            &scratch.resolved_styles.families,
-        );
+        let (pua_stacks, pua_routed) = if pua_ranges.is_empty() || pua_families.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            crate::fonts::lazy_pua::build_pua_stacks(
+                &pua_ranges, &pua_families, sans, mono, has_mono_span, &mono_spans,
+                &scratch.resolved_styles.families,
+            )
+        };
         let line_height_mode = spec.line_height_mode;
         let line_px = style.line_px();
         let rel_ratio = if style.size > 0.0 { line_px / style.size } else { 1.25 };
@@ -473,6 +539,7 @@ impl TextSystem {
         finished
     }
 
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_cold_layout(
         &mut self,
@@ -518,6 +585,7 @@ impl TextSystem {
     /// Routes `Route::Emoji` clusters, splitting coalesced ranges at interior grapheme boundaries
     /// of `mono_spans` and `resolved_styles.families`, and preserving each inline `SpanFamily`'s
     /// selected colour fonts and fallback base stack ahead of the paragraph/platform fallback.
+    #[cold] #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn route_emoji_stacks(
         &mut self,

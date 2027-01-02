@@ -342,6 +342,7 @@ pub fn char_script_tag(ch: char, registered: &ScriptFallbackMap) -> Option<[u8; 
 /// niqqud, Arabic harakat, Greek polytonic diacritics, Syriac points), joiners (`ZWNJ`/`ZWJ`),
 /// and `Common` characters whose `Script_Extensions` include the active script stay in the same
 /// unbroken run as their base letters.
+#[cold] #[inline(never)]
 pub fn script_runs(text: &str, registered: &ScriptFallbackMap) -> Vec<(Range<usize>, [u8; 4])> {
     if registered.is_empty() || text.is_empty() {
         return Vec::new();

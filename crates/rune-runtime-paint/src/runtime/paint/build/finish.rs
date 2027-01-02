@@ -142,7 +142,7 @@ impl Drop for PaintBuildGuard {
 }
 
 impl PaintBuildFinishCoreExt for RuntimeCore {
-    #[inline]
+    #[inline(never)]
     fn finish_node_paint(&mut self, d: NodeFinish<'_>) {
         let NodeFinish {
             i, n_nodes, s, p, pinh, pinh_clip, pcold_buf, parent_cold, parent_clip_id, first_instance, primitive_start,
@@ -696,7 +696,7 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
         (inherited * own_b).max(0.0)
     }
 
-    #[inline]
+    #[cold] #[inline(never)]
     fn skip_hidden_paint_node(&mut self, i: usize, mut pinh: Inh) {
         pinh.set_anchor_hidden(true);
         self.paint.inh_scratch[i] = pinh;

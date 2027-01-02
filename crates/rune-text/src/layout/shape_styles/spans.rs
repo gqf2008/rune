@@ -271,7 +271,7 @@ impl ResolvedSpanStyles {
 impl TextSystem {
     /// Lazily loads any installed system families referenced by `flat_styles` or hit by
     /// `script_runs` (and `system_mono` when a `SpanFamily` needs it).
-    pub(crate) fn load_span_and_script_families(
+    #[cold] #[inline(never)] pub(crate) fn load_span_and_script_families(
         &mut self,
         flat_styles: &[SpanStyle],
         script_runs: &[(Range<usize>, [u8; 4])],
@@ -403,7 +403,7 @@ impl TextSystem {
 
     /// Resolves per-span families, layered OpenType features, and per-script fallback stacks into
     /// reusable scratch storage.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve_span_and_script_styles_into(
         &mut self,
         text: &str,

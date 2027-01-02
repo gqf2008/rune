@@ -133,6 +133,7 @@ impl Landed {
 impl RuntimeCore {
     /// Records `POSITION` and/or `SIZE` when `apply` lands a present node's frame at once
     /// because of `El::instant_changes` or being out of sight.
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn note_landed_frame(&mut self, id: NodeId, scene_rect: MRect, frame_anim: LayoutAnim) {
         let Some(prev) = self.scene_get(id, prop::FRAME) else { return };
         let mut bits = 0u32;

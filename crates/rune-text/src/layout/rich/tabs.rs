@@ -245,6 +245,7 @@ impl TextSystem {
 
 /// Replaces every ASCII tab with an ASCII space in a single pass starting at `first_tab`,
 /// bulk-copying clean UTF-8 spans into one exact-capacity `String`.
+#[cold] #[inline(never)]
 pub(in crate::layout) fn replace_tabs_with_spaces(text: &str, first_tab: usize) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());

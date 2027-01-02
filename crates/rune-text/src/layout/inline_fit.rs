@@ -132,6 +132,7 @@ fn fit_for_size(
 /// Predicts line-height overrides (points) for the smaller spaces padding monospace spans before
 /// the first shaping pass, returning `(pre_fits, rooms, exact_empty)`. When `exact_empty` is
 /// `true` and `font_scales` is empty, the post-shaping [`mono_fits`] pass is guaranteed empty.
+#[cold] #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn predict_mono_fits(
     text: &str,

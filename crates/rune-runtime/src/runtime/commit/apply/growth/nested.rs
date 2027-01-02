@@ -441,6 +441,7 @@ where
 /// whose preceding in-flow sibling subtrees carry a non-zero cumulative nested growth deficit
 /// (`cum_deficit.abs() > 1e-6`), matching `place_growth_rows`'s `cum_dy = -deficit` shift so
 /// `apply` keeps `prop::FRAME.y` instant only when `row_dy` actually drives those siblings.
+#[cold] #[inline(never)]
 #[doc(hidden)] pub fn mark_growth_shifted_siblings(
     growth_indices: &[usize],
     tree: &types::TreeState,

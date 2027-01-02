@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use crate::runtime::paint::paint_ext::*;
 pub(crate) mod caret_shape;
+mod cold;
 #[doc(hidden)] pub mod deco;
 #[doc(hidden)] pub mod effects;
 #[doc(hidden)] pub mod field;
@@ -55,6 +56,7 @@ trait PaintLeafTextInner {
 }
 
 impl PaintLeafTextInner for RuntimeCore {
+    #[inline(never)]
     fn paint_leaf_text_inner(
         &mut self,
         i: usize,
@@ -118,38 +120,10 @@ impl PaintLeafTextInner for RuntimeCore {
             let mut dx = 0.0;
             if spec.wrap && n.in_flow() && n.input.is_none() && raw_ins.map(f32::to_bits) == [0u32; 4] && cover.is_none()
                 && b.raw_size != [nw, nh]
-                && let Some(p) = n.parent()
-                && self.tree.node(p).vis.clip.is_some()
-                && (self.scene.store().is_reflowing(node_id, prop::FRAME)
-                    || (n.in_row() == RowLayout::Horizontal
-                        && n.animated_changes()
-                        && self.scene.store().is_animating(node_id, prop::FRAME)))
-                && !self.motion.reflow_widths.contains_key(&node_id)
             {
-                // Parley aligned the lines at the target width. Translate
-                // that origin to follow the moving edge, without rewrapping.
-                use crate::el::Flow;
-                let anchor = match (spec.align, flow.flow()) {
-                    (Align::Center, _) => 0.5,
-                    (Align::End, Flow::Ltr) | (Align::Start, Flow::Rtl) => 1.0,
-                    _ => 0.0,
-                };
-                let [w, h] = b.raw_size;
-                let dw = (nw - w) * s;
-                dx = self.motion.wrap_glides.get(&node_id).and_then(|g| g.line_shift()).unwrap_or(-dw * anchor);
-                if snaps && dw != 0.0 && tk == 1.0 && scale_motion == ScaleMotion::Still {
-                    // Follow the same exact sample as the width. The snapped box
-                    // eases between two rounding corrections during reflow.
-                    x0 = r_exact[0] + (b.rigid_shift[0] - b.rigid[0]);
-                }
-                if dw != 0.0 || h < nh {
-                    // Left, right and bottom clearance gained by landing,
-                    // relative to the translated ink, in layout pixels.
-                    // A rounded mask can carry the rectangular cut on a layer.
-                    let clip = self.paint.inh_clip_of(&self.paint.inh_scratch[p]);
-                    rtl_opening = flow.flow() == Flow::Rtl && dw + dx != 0.0;
-                    opening = Some(Opening { gain: [-dx, dw + dx, (nh - h) * s], clip, words: Vec::new() });
-                }
+                (dx, opening, rtl_opening) = cold::resolve_reflow_opening_cold(
+                    self, i, node_id, b, (nw, nh), (s, tk), spec.align, flow.flow(), &mut x0,
+                );
             }
             let line_x = |left: f32, right: f32, k: f32| {
                 // Resolve the measured origin before translating it. Wrapped RTL
@@ -226,23 +200,10 @@ impl PaintLeafTextInner for RuntimeCore {
         }
         let direct = self.text.emit() == crate::text::outline::Emit::Outline;
         let (mut clip, mut shown, mut shown_x, mut text_fades) = (outer_clip, outer_shown, outer_shown_x, false);
-        let single_scroll = {
-            let keep_unfocused = self.tree.node(i)
-                .input
-                .as_ref()
-                .is_some_and(|inp| inp.single_line && !inp.edit.focused)
-                && self.input_shows_selection(i);
-            let n = self.tree.node(i);
-            if let (Some(spec), Some(laid), Some(inp)) = (&n.text(), &n.text_layout(), n.input.as_ref().filter(|inp| inp.single_line))
-                && (laid.single().is_some() || laid.custom().is_some())
-            {
-                let flow = laid.view();
-                let redacted = spec.redacted || self.tree.node_is_secure(i);
-                let raw_scroll = crate::runtime::hooks::single_line_scroll(&mut self.edit, &self.text, &n.path, inp, spec.display_str(Some(inp)), laid, redacted, keep_unfocused, s, (x1 - x0) / tk.max(1e-4));
-                Some((raw_scroll, flow.full_width() * tk > x1 - x0 || raw_scroll.abs() > 0.0))
-            } else {
-                None
-            }
+        let single_scroll = if self.tree.node(i).input.as_ref().is_some_and(|inp| inp.single_line) {
+            cold::resolve_single_line_scroll_cold(self, i, s, tk, (x0, x1))
+        } else {
+            None
         };
         if let Some((raw_scroll, overflows)) = single_scroll {
             origin[0] -= raw_scroll * tk;
@@ -288,8 +249,14 @@ impl PaintLeafTextInner for RuntimeCore {
         if has_path {
             self.paint_text_path_glyphs(&leaf, glyph_count);
         } else {
-            self.paint_block_and_line_fills(&leaf);
-            self.paint_text_field(&mut leaf);
+            if self.tree.node(i).text_spec().is_some_and(|sp| !sp.cold.line_fills.is_empty() || !sp.cold.blocks.is_empty()) {
+                self.paint_block_and_line_fills(&leaf);
+            }
+            if self.tree.node(i).input.is_some() {
+                self.paint_text_field(&mut leaf);
+            } else {
+                self.paint.extra_carets_scratch.clear();
+            }
             {
                 let n = self.tree.node(i);
                 let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else {
@@ -319,18 +286,19 @@ impl PaintLeafTextInner for RuntimeCore {
                 super::SelRanges::Unsorted(r) => self.paint_selectable_text(&mut leaf, r, mark_ranges),
                 super::SelRanges::Sorted(r) => self.paint_selectable_text_sorted(&mut leaf, r, mark_ranges),
             }
-            caret_shape::paint_block_caret_underlay(self, &mut leaf);
+            if leaf.caret.is_some() || !self.paint.extra_carets_scratch.is_empty() {
+                caret_shape::paint_block_caret_underlay(self, &mut leaf);
+            }
             self.paint_text_glyphs(&leaf, &link_fx, opening.as_mut(), glyph_count);
             if let (Some(base), Some(open)) = (deco, &opening) {
-                // Only the glyph pass knows each word's ink. Keep the foreground
-                // in the unused quad-cache scratch while painting its underlay.
-                self.paint.quad_inst_scratch.clear();
-                self.paint.quad_inst_scratch.extend(self.instances.drain(start..));
-                self.paint_text_decorations(&mut leaf, base, Some(open));
-                self.paint.shift_selection_rect_indices_from(start, self.instances.len() - start);
-                self.instances.append(&mut self.paint.quad_inst_scratch);
+                cold::paint_opening_decorations_underlay_cold(self, &mut leaf, base, open, start);
             }
-            self.paint_text_carets(&leaf);
+            if leaf.caret.is_some()
+                || !self.paint.extra_carets_scratch.is_empty()
+                || self.tree.node(i).text_spec().is_some_and(|sp| !sp.cold.highlights.is_empty())
+            {
+                self.paint_text_carets(&leaf);
+            }
         }
         if let Some(at) = leaf.inline_image_wake {
             self.wake_clock(now).arm_image_wake(&mut self.paint, &mut self.motion, at);

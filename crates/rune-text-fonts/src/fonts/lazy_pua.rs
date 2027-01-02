@@ -480,7 +480,7 @@ pub fn append_pua<'a>(
 /// Builds deduplicated fallback family stacks appending materialized lazy PUA families after each
 /// sub-range's own stack (splitting coalesced PUA ranges across `span_families` and `mono_spans`
 /// boundaries and using last-pushed precedence for overlapping `span_families`).
-pub fn build_pua_stacks<'a, S: AsRef<[FontFamilyName<'static>]>>(
+#[cold] #[inline(never)] pub fn build_pua_stacks<'a, S: AsRef<[FontFamilyName<'static>]>>(
     ranges: &[Range<usize>],
     pua_families: &'a [String],
     sans: &[FontFamilyName<'static>],

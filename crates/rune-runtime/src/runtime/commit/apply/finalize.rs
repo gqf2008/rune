@@ -43,6 +43,7 @@ mod cold;
 }
 
 impl RuntimeCore {
+    #[inline(never)]
     #[doc(hidden)] pub fn finalize_apply(
         &mut self,
         app: &mut dyn AppDriver,

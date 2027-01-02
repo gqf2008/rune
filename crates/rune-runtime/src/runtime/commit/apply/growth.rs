@@ -40,6 +40,7 @@ pub(crate) fn sort_stacks_bottom_up(tree: &types::TreeState, order: &mut [(usize
 }
 
 impl RuntimeCore {
+    #[cold] #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)] pub fn apply_growth_stacks(
         &mut self,

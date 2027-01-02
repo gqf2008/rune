@@ -75,6 +75,7 @@ fn column_peer(
 }
 
 impl RuntimeCore {
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn join_reflow_edge(&mut self, taffy: &LayoutEngine, old_scratch: &types::OldTreeScratch, undo: &types::CommitUndo, i: usize) {
         let Self { tree, scene, commit, .. } = self;
         let node = tree.node(i);
@@ -139,6 +140,7 @@ impl RuntimeCore {
         scene.store_mut().mark_reflow(node.id, prop::FRAME);
     }
 
+    #[cold] #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)] pub fn track_reflow_text(
         &mut self,

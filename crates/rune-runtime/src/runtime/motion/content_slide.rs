@@ -129,6 +129,7 @@ impl tracks::MotionState {
     /// Before node `id`, a child of `parent` whose contents' top moved `dy` points down in its
     /// growth row (drawn less new), takes that slide: with the row's growth where it opens
     /// toward them. How far it still has to slide from where it was drawn.
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn slide_with_row(&mut self, nodes: &[Node], parent: usize, id: NodeId, dy: f32) -> f32 {
         let Some(row) = std::iter::successors(Some(parent), |&p| nodes[p].parent())
             .find(|&r| nodes[r].parent().is_some_and(|c| nodes[c].growth.is_some()))

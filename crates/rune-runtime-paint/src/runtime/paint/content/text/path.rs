@@ -16,6 +16,7 @@ fn grayscale_twin(mode: crate::text::FontSmoothing) -> Option<crate::text::FontS
 }
 
 impl PaintContentTextPathCoreExt for RuntimeCore {
+    #[cold] #[inline(never)]
     fn paint_text_path_glyphs(&mut self, leaf: &TextLeaf, glyph_count: &mut usize) {
         let &TextLeaf {
             i, s, srgb, o, color, tk, raster, x0, x1, y0, y1, off, glide, clip, fade, shown, shown_x, ..

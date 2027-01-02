@@ -79,6 +79,7 @@ impl tracks::MotionState {
     /// Flights drawn within a quarter of a device pixel of where their layout would show them,
     /// and moving under that a frame (60 Hz) faster than it: as good as landed, kept in the
     /// air only by their springs' settle tails. They draw on the same pixels landed.
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn landing_flights(&self, scene: &Scene, scale: f32) -> Vec<NodeId> {
         let near = 0.25 / scale.max(1.0);
         let within = |v: rune_motion::Vec2| v.x.abs().max(v.y.abs()) <= near;

@@ -7,6 +7,7 @@ const INDEX_MASK: u32 = !REMOVED_TAG;
 
 /// Changing transform origin mid-flight invalidates any running offset/scale spring computed
 /// for the previous pivot: land those tracks at their targets before new animations start.
+#[cold] #[inline(never)]
 #[doc(hidden)] pub fn cancel_origin_springs(scene: &mut rune_motion::Scene, id: NodeId) {
     if scene.store().is_animating(id, prop::OFFSET)
         && let Some(target) = scene.store().target(id, prop::OFFSET)

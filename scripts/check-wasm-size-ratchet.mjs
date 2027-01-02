@@ -58,13 +58,17 @@ export function resolveThresholds(baseline, overrides = {}) {
         : {};
     const maxGrowthPct = overrides.maxGrowthPct ?? bt.max_growth_pct ?? DEFAULT_THRESHOLDS.maxGrowthPct;
     const maxGrowthBytes = overrides.maxGrowthBytes ?? bt.max_growth_bytes ?? DEFAULT_THRESHOLDS.maxGrowthBytes;
+    const maxFunctionBytes = overrides.maxFunctionBytes ?? bt.max_function_bytes ?? null;
     if (!isFiniteNonNeg(maxGrowthPct)) {
         throw new Error(`Invalid maxGrowthPct threshold: ${maxGrowthPct}`);
     }
     if (!isFiniteNonNeg(maxGrowthBytes)) {
         throw new Error(`Invalid maxGrowthBytes threshold: ${maxGrowthBytes}`);
     }
-    return { maxGrowthPct, maxGrowthBytes };
+    if (maxFunctionBytes !== null && (!isFiniteNonNeg(maxFunctionBytes) || maxFunctionBytes <= 0)) {
+        throw new Error(`Invalid maxFunctionBytes threshold: ${maxFunctionBytes}`);
+    }
+    return { maxGrowthPct, maxGrowthBytes, maxFunctionBytes };
 }
 
 export function allowedDelta(baseBytes, thresholds = DEFAULT_THRESHOLDS) {
@@ -128,6 +132,7 @@ export function buildBaseline(report, { packageName = null, thresholds = DEFAULT
         thresholds: {
             max_growth_pct: resolved.maxGrowthPct,
             max_growth_bytes: resolved.maxGrowthBytes,
+            ...(resolved.maxFunctionBytes !== null ? { max_function_bytes: resolved.maxFunctionBytes } : {}),
         },
         modules: snap.modules,
         crates: snap.crates,
@@ -217,8 +222,39 @@ export function compareAgainstBaseline(report, baseline, options = {}) {
     regressions.sort((a, b) => b.delta - a.delta || a.name.localeCompare(b.name) || a.metric.localeCompare(b.metric));
     shrinks.sort((a, b) => a.delta - b.delta || a.name.localeCompare(b.name) || a.metric.localeCompare(b.metric));
 
-    const ok = errors.length === 0 && regressions.length === 0 && (!requireTighten || shrinks.length === 0);
-    return { ok, thresholds, requireTighten, errors, warnings, regressions, shrinks, snapshot };
+    const topFunctions = Array.isArray(report.top_functions)
+        ? report.top_functions.filter((fn) => fn && typeof fn.name === 'string' && isFiniteNonNeg(fn.bytes))
+        : [];
+    const oversizedFunctions = [];
+    if (thresholds.maxFunctionBytes !== null) {
+        const seen = new Set();
+        const candidates = [
+            ...(Array.isArray(report.oversized_functions) ? report.oversized_functions : []),
+            ...topFunctions,
+        ];
+        for (const fn of candidates) {
+            if (!fn || !isFiniteNonNeg(fn.bytes) || fn.bytes <= thresholds.maxFunctionBytes) continue;
+            const key = `${fn.index ?? ''}:${fn.name ?? ''}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            oversizedFunctions.push({
+                name: String(fn.name ?? '<unnamed>'),
+                crate: String(fn.crate ?? '<unknown>'),
+                bytes: fn.bytes,
+            });
+        }
+        if (
+            oversizedFunctions.length === 0
+            && isFiniteNonNeg(report.max_function_bytes)
+            && report.max_function_bytes > thresholds.maxFunctionBytes
+        ) {
+            oversizedFunctions.push({ name: '<largest>', crate: '<unknown>', bytes: report.max_function_bytes });
+        }
+        oversizedFunctions.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+    }
+
+    const ok = errors.length === 0 && regressions.length === 0 && oversizedFunctions.length === 0 && (!requireTighten || shrinks.length === 0);
+    return { ok, thresholds, requireTighten, errors, warnings, regressions, shrinks, oversizedFunctions, topFunctions, snapshot };
 }
 
 function formatItemLine(item) {
@@ -242,6 +278,12 @@ export function formatComparisonText(result, { baselinePath = DEFAULT_BASELINE_P
         lines.push(`Regressions (${result.regressions.length}):`);
         for (const item of result.regressions) lines.push(formatItemLine(item));
         lines.push(`If this growth is intentional, refresh ${baselinePath} with --update in the same PR.`);
+    }
+    if (result.oversizedFunctions?.length > 0) {
+        lines.push(`Functions over ${fmtInt(result.thresholds.maxFunctionBytes)} B (${result.oversizedFunctions.length}):`);
+        for (const fn of result.oversizedFunctions) {
+            lines.push(`  fn:${fn.name}: ${fmtInt(fn.bytes)} B (limit ${fmtInt(result.thresholds.maxFunctionBytes)} B)`);
+        }
     }
     if (result.shrinks.length > 0) {
         const heading = result.requireTighten
@@ -286,8 +328,31 @@ export function formatComparisonMarkdown(result, { baselinePath = DEFAULT_BASELI
     if (result.shrinks.length > 0) {
         lines.push('', '#### Shrinks past threshold', '', formatMarkdownTable(result.shrinks));
     }
+    if (result.oversizedFunctions?.length > 0) {
+        lines.push(
+            '',
+            `#### Functions over ${fmtInt(result.thresholds.maxFunctionBytes)} B`,
+            '',
+            '| Function | Crate | Bytes |',
+            '| --- | --- | ---: |',
+            ...result.oversizedFunctions.map((fn) => `| \`${fn.name}\` | \`${fn.crate}\` | ${fmtInt(fn.bytes)} |`),
+        );
+    }
     if (result.ok && result.regressions.length === 0 && result.shrinks.length === 0) {
         lines.push('', 'All tracked modules and crates are within threshold.');
+    }
+    if (result.topFunctions?.length > 0) {
+        const capNote = result.thresholds.maxFunctionBytes !== null
+            ? ` (limit ${fmtInt(result.thresholds.maxFunctionBytes)} B)`
+            : '';
+        lines.push(
+            '',
+            `#### Largest functions${capNote}`,
+            '',
+            '| Function | Crate | Bytes |',
+            '| --- | --- | ---: |',
+            ...result.topFunctions.slice(0, 10).map((fn) => `| \`${fn.name}\` | \`${fn.crate ?? '<unknown>'}\` | ${fmtInt(fn.bytes)} |`),
+        );
     }
     lines.push('');
     return lines.join('\n');
@@ -323,6 +388,7 @@ function runCli(argv) {
     let requireTighten = false;
     let maxGrowthPct;
     let maxGrowthBytes;
+    let maxFunctionBytes;
 
     try {
         for (let i = 0; i < argv.length; i++) {
@@ -338,6 +404,10 @@ function runCli(argv) {
             else if (arg === '--require-tighten') requireTighten = true;
             else if (arg === '--max-growth-pct') maxGrowthPct = parseNumberArg(arg, argv[++i]);
             else if (arg === '--max-growth-bytes') maxGrowthBytes = parseNumberArg(arg, argv[++i]);
+            else if (arg === '--max-fn-bytes') {
+                maxFunctionBytes = parseNumberArg(arg, argv[++i]);
+                if (maxFunctionBytes <= 0) throw new Error(`--max-fn-bytes must be > 0, got ${maxFunctionBytes}`);
+            }
             else throw new Error(`unknown or incomplete option: ${arg}`);
         }
     } catch (err) {
@@ -349,7 +419,7 @@ function runCli(argv) {
         console.error(
             'usage: check-wasm-size-ratchet.mjs --report FILE [--baseline FILE] [--package NAME] '
             + '[--update] [--allow-missing-baseline] [--write-candidate FILE] [--summary FILE] '
-            + '[--max-growth-pct N] [--max-growth-bytes N] [--require-tighten]',
+            + '[--max-growth-pct N] [--max-growth-bytes N] [--max-fn-bytes N] [--require-tighten]',
         );
         process.exit(2);
     }
@@ -376,6 +446,7 @@ function runCli(argv) {
     const overrides = {
         ...(maxGrowthPct !== undefined ? { maxGrowthPct } : {}),
         ...(maxGrowthBytes !== undefined ? { maxGrowthBytes } : {}),
+        ...(maxFunctionBytes !== undefined ? { maxFunctionBytes } : {}),
     };
     const effectivePkg = packageName ?? existingBaseline?.package ?? null;
 

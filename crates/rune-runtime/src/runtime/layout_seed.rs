@@ -62,6 +62,7 @@ const _: () = assert!(std::mem::size_of::<Seeded>() <= 16);
 impl RuntimeCore {
     /// What the view's layout reads resolve to now, for [`Self::offer_layout_seed`] at the next
     /// launch. `None` when the view reads no rect.
+    #[inline(never)]
     pub fn layout_seed(&self) -> Option<LayoutSeed> {
         let seen = &self.commit.layout_seen;
         if seen.is_empty() { return None; }
