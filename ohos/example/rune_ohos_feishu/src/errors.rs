@@ -52,7 +52,11 @@ pub fn friendly_error(context: &str, error: &str) -> String {
             }
         }
         "send" => {
-            if no_permission {
+            // Sending as the logged-in user is a permission of its own; enabling it after the
+            // login does not change the token, so the user has to log in again.
+            if e.contains("send_as_user") {
+                "发送失败：当前登录未获「以用户身份发消息」授权（im:message.send_as_user），应用开通该权限后需重新登录".to_string()
+            } else if no_permission {
                 "发送失败：当前应用未开通发送消息权限".to_string()
             } else if network {
                 "发送失败：网络不稳定，请重试".to_string()

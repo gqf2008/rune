@@ -82,8 +82,8 @@
 | 设备令牌轮询 | `POST https://open.feishu.cn/open-apis/authen/v2/oauth/token`（`grant_type=urn:ietf:params:oauth:grant-type:device_code`、`device_code`、`client_id`、`client_secret`）；`authorization_pending` / `slow_down` 继续轮询，成功后返回 `access_token` + `refresh_token` |
 
 - **User Access Token**（`u-...`）：由登录页的设备流授权（或开放平台其他 OAuth 流程）获取，代表个人身份；
-  示例请求的 scope 为应用已开通的用户身份权限：`im:message`、`im:message:readonly`、`im:chat:read`、
-  `im:chat.members:read`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`offline_access`
+  示例请求的 scope 为应用已开通的用户身份权限：`im:message`、`im:message.send_as_user`、`im:message:readonly`、
+  `im:chat:read`、`im:chat.members:read`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`offline_access`
   （以开放平台实际开通为准）。也可以手动粘贴已有的 User Access Token。
 - **App ID / App Secret**：仅填写这两项时，示例获取 `tenant_access_token`，以应用（机器人）身份调用接口；
   只能看到机器人所在的会话，发送消息以应用身份发出。
@@ -203,8 +203,9 @@ rune_ohos_feishu/
 
 - 真实模式仅实现了拉取会话 / 历史消息 / 通讯录与发送文本消息；群聊创建、发送富媒体、搜索服务端消息、
   云文档 / 审批 / 日历等业务接口尚未接入（工作台应用为示例页面）。
-- 真实模式使用 OAuth 设备流登录（无需回调地址），未实现网页重定向回调流程；以用户身份发送消息还需要在开放平台
-  申请 `im:message.send_as_user` 权限。
+- 真实模式使用 OAuth 设备流登录（无需回调地址），未实现网页重定向回调流程；以用户身份发送消息需要应用在开放平台
+  同时开通 `im:message` 与 `im:message.send_as_user`，设备流登录会一并申请。开通晚于登录的权限不会补进已有令牌，
+  需要重新登录一次；权限不足导致发送失败时，提示会点名缺少的 scope。
 - 通讯录接口需要相应权限；权限不足时通讯录页会显示空列表并给出提示，不影响消息页。
 - 真实模式下除长连接推送外，还会定时刷新会话（10 秒）与当前会话消息（4 秒）作为兜底；长连接断线后每 5 秒重连，
   平台不保留离线事件，断线期间发出的消息不会补发。长连接状态显示在工作台顶部卡片与「账号与连接」页的「实时消息」一栏

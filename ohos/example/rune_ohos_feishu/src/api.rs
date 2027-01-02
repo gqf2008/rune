@@ -412,23 +412,36 @@ pub(crate) fn call(agent: &ureq::Agent, method: &str, path: &str, token: &str, b
     let code = value.get("code").and_then(Value::as_i64).unwrap_or(0);
     if code != 0 {
         let msg = value.get("msg").and_then(Value::as_str).unwrap_or("请求失败");
-        return Err(format!("{msg}（code {code}）"));
+        return Err(format!("{msg}（code {code}）{}", missing_scopes_suffix(&value)));
     }
     Ok(value)
 }
 
-fn format_http_error(status: u16, body: &str) -> String {
+pub(crate) fn format_http_error(status: u16, body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         let code = v.get("code").and_then(Value::as_i64).unwrap_or(0);
         if let Some(msg) = v.get("msg").and_then(Value::as_str) {
             return if code != 0 {
-                format!("{msg}（HTTP {status}，code {code}）")
+                format!("{msg}（HTTP {status}，code {code}{}）", missing_scopes_suffix(&v))
             } else {
                 format!("HTTP {status}：{msg}")
             };
         }
     }
     format!("HTTP {status}：{}", truncate(body, 120))
+}
+
+/// `，缺少权限：a、b` when an error body names the scopes the call lacked, else empty.
+pub(crate) fn missing_scopes_suffix(v: &Value) -> String {
+    let scopes: Vec<&str> = v["error"]["required_scopes"]
+        .as_array()
+        .map(|items| items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    if scopes.is_empty() {
+        String::new()
+    } else {
+        format!("，缺少权限：{}", scopes.join("、"))
+    }
 }
 
 pub(crate) fn truncate(s: &str, max: usize) -> String {

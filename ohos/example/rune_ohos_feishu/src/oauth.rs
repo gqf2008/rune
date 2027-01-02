@@ -110,8 +110,13 @@ pub(crate) fn oauth_login(
 }
 
 /// Scopes requested by the device-flow login. `offline_access` is required for a refresh token.
-pub const DEVICE_SCOPE: &str =
-    "im:message im:message:readonly im:chat:read im:chat.members:read im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user offline_access";
+///
+/// Sending as the logged-in user needs both `im:message` and `im:message.send_as_user` (the
+/// latter is not implied by the former), and both must also be enabled on the app itself.
+pub const DEVICE_SCOPE: &str = concat!(
+    "im:message im:message.send_as_user im:message:readonly im:chat:read im:chat.members:read ",
+    "im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user offline_access"
+);
 
 const DEVICE_AUTH_URL: &str = "https://accounts.feishu.cn/oauth/v1/device_authorization";
 const TOKEN_V2_URL: &str = "https://open.feishu.cn/open-apis/authen/v2/oauth/token";

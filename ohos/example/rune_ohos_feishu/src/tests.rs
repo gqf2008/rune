@@ -283,3 +283,27 @@ fn background_errors_are_friendly_without_raw_http_codes() {
     let g = crate::errors::friendly_error("generic", "HTTP 500 internal error");
     assert!(!g.contains("500"), "{g}");
 }
+
+#[test]
+fn device_scope_is_well_formed_and_asks_for_user_identity_sends() {
+    // The platform rejects the whole list when one entry is empty or misspelled, and sending
+    // as the user needs `im:message.send_as_user` next to `im:message`.
+    let scopes: Vec<&str> = crate::oauth::DEVICE_SCOPE.split(' ').collect();
+    assert!(scopes.iter().all(|s| !s.is_empty() && !s.contains(char::is_whitespace)), "{scopes:?}");
+    assert!(scopes.contains(&"im:message") && scopes.contains(&"im:message.send_as_user"), "{scopes:?}");
+    assert!(scopes.contains(&"offline_access"), "{scopes:?}");
+}
+
+#[test]
+fn permission_errors_name_the_missing_scope() {
+    let body = r#"{"code":99991672,"msg":"Access token has no permission","error":{"permission_type":"scope","required_scopes":["im:message.send_as_user"]}}"#;
+    let raw = crate::api::format_http_error(403, body);
+    assert!(raw.contains("缺少权限：im:message.send_as_user"), "{raw}");
+    let s = crate::errors::friendly_error("send", &raw);
+    assert!(s.contains("send_as_user") && s.contains("重新登录"), "{s}");
+    assert!(!s.contains("99991672") && !s.contains("403"), "{s}");
+    let plain = crate::errors::friendly_error("send", "no permission（code 230027）");
+    assert_eq!(plain, "发送失败：当前应用未开通发送消息权限");
+    let other = crate::api::format_http_error(400, r#"{"code":230027,"msg":"Lack of necessary permissions"}"#);
+    assert!(!other.contains("缺少权限"), "{other}");
+}
