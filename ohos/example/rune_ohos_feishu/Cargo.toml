@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "rune_ohos_feishu"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rune_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune = { path = "../../../crates/rune" }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = { version = "2.12", default-features = false, features = ["native-tls", "json", "charset", "gzip"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+
+[[bin]]
+name = "feishu-host"
+path = "src/bin/feishu-host.rs"

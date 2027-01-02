@@ -1,0 +1,160 @@
+# 飞书（Rune · 全平台示例）
+
+用 [Rune](../../..) 写的飞书风格客户端示例：手机端四标签页（消息 / 通讯录 / 工作台 / 我的）、会话列表、
+聊天气泡与输入面板、通讯录分组、工作台应用（云文档、日历、任务、审批、考勤、多维表格等）、设置与深色模式；
+同一份代码既能作为 OpenHarmony 应用（`--lib` cdylib + `rune_ohos_main!`）运行，也有桌面宿主可执行文件
+（`feishu-host`，Windows / macOS / Linux）。
+
+**服务器接口走 [飞书开放平台](https://open.feishu.cn)（`https://open.feishu.cn/open-apis`）**：
+填写 User Access Token（个人身份）或 App ID + App Secret（应用身份，换取 `tenant_access_token`）
+即可连接真实接口；也可以进入离线演示模式预览完整界面（演示模式下除设备能力外的数据为本地示例）。
+
+## 界面
+
+- **登录页**：飞书 Logo；App ID、App Secret、User Access Token 三个输入框；「连接飞书开放平台」按钮
+  （调用 `authen/v1/user_info` 或 `auth/v3/tenant_access_token/internal` + `bot/v3/info`）；
+  「先体验演示界面（无需登录）」进入离线示例；连接错误直接显示在卡片内。
+- **消息**：标题 + 扫一扫 / `+` 弹出菜单（发起群聊、添加联系人、扫一扫、我的日程）；搜索栏；筛选胶囊
+  （全部 / 未读 / 单聊 / 群组）；会话列表（渐变首字头像、机器人标识、置顶、免打扰、未读数、置顶/静音图标）。
+- **聊天页**：返回、会话名称（群聊显示成员数）、`···` 会话信息页；时间分隔、系统提示、左右气泡
+  （自己一侧为蓝色气泡）；文本、图片（真实照片气泡，点击全屏查看）、视频（真实时长，点击交给系统播放器）、
+  语音条（真实录音，点击真实回放）、文件、云文档 / 链接卡片、AI/审批/日程卡片、表情；输入栏左侧麦克风
+  （按住说话、松开发送、上滑取消）、输入框、表情面板、加号面板（相册、拍摄、录像、语音通话、视频通话、
+  语音输入、文件、日程）。
+- **通讯录**：搜索、组织架构卡片、按部门分组的成员列表（真实接口 `contact/v3/users` 与 `contact/v3/departments`，
+  演示模式使用示例成员）；点击成员打开个人名片（部门、职位、邮箱、手机、Open ID，发消息 / 音视频通话）。
+- **工作台**：连接状态卡片（当前身份与接口基址）、常用应用、按「效率 / 管理 / 工具」分组的应用宫格：
+  云文档、日历、任务、会议、邮箱、知识库、审批、考勤、报销、OKR、绩效、招聘、多维表格、机器人、妙记、问卷、投票、打卡。
+  其中日历（日程列表）、任务（可勾选待办）、审批（可通过 / 拒绝）、考勤（点击打卡）、多维表格（客户商机表）、
+  云文档（最近文档 → 文档详情）有独立页面，其余展示应用介绍并可跳转飞书网页版。
+- **我的**：个人资料卡片、账号与连接（名称、邮箱、手机、Open ID、User ID、Tenant Key、连接方式）、设置、
+  通用（跟随系统 / 浅色 / 深色，通知开关）、关于飞书、退出登录。
+- **全局搜索**：会话、联系人、工作台应用、云文档；空输入时显示热门搜索。
+- **扫一扫**：进入即打开系统扫码相机（OpenHarmony 上为 ScanKit 真实取景），「从相册选取」从系统相册选图并识别
+  二维码 / 条码，结果页可打开链接或再扫一次。
+
+## 飞书开放平台接入
+
+基址：`https://open.feishu.cn/open-apis`，请求头 `Authorization: Bearer <access_token>`。
+
+| 用途 | 接口 |
+| --- | --- |
+| 应用身份换取 tenant_access_token | `POST /auth/v3/tenant_access_token/internal` |
+| 机器人信息 | `GET /bot/v3/info` |
+| 个人身份用户信息 | `GET /authen/v1/user_info` |
+| 会话列表 | `GET /im/v1/chats?page_size=50&sort_type=ByCreateTimeAsc&user_id_type=open_id` |
+| 会话历史消息 | `GET /im/v1/messages?container_id_type=chat&container_id={chat_id}&page_size=30&sort_type=ByCreateTimeDesc` |
+| 发送文本消息 | `POST /im/v1/messages?receive_id_type=chat_id`（`receive_id` / `msg_type` / `content` / `uuid`） |
+| 群成员 | `GET /im/v1/chats/{chat_id}/members?page_size=100&member_id_type=open_id` |
+| 通讯录成员 | `GET /contact/v3/users?department_id=0&department_id_type=open_department_id&page_size=50&user_id_type=open_id` |
+| 部门列表 | `GET /contact/v3/departments?parent_department_id=0&department_id_type=open_department_id&page_size=50` |
+
+- **User Access Token**（`u-...`）：在飞书开放平台开发者后台通过 OAuth 授权（`authen/v1/authorize` →
+  `authen/v2/oauth/token`）获取，代表个人身份；需要 `im:chat:read`、`im:message`、`im:message:readonly`、
+  `im:message:send_as_user` / `im:message:send_as_bot`、`contact:user.base:readonly`、
+  `contact:department.base:readonly` 等权限（以开放平台实际开通为准）。示例优先使用该令牌。
+- **App ID / App Secret**：仅填写这两项时，示例获取 `tenant_access_token`，以应用（机器人）身份调用接口；
+  只能看到机器人所在的会话，发送消息以应用身份发出。
+- 消息类型解析：`text`、`post`（富文本，含 `@` 提及替换与富文本段落展平）、`image`、`file`、`audio`、
+  `media`、`sticker`、`interactive`（卡片标题摘要）、`system`；其他类型显示为 `[类型]`。
+- 真实模式暂只支持发送文本消息；图片 / 语音 / 视频等媒体消息在演示模式（以及示例通话）中可用。
+
+## 演示模式（无需登录）
+
+登录页底部「先体验演示界面（无需登录）」进入;数据来自 `src/demo.rs` 与 `src/mock_data.rs`
+（飞书助手、产品研发群、设计评审群、张伟、周报提醒、客户成功团队、审批助手、极客午餐群等 8 个会话，
+10 位联系人、6 个部门、18 个工作台应用、3 篇云文档、日程 / 审批 / 任务 / 多维表格示例）。
+发送消息约 0.5 秒变为已发送、约 1.6 秒收到示例回复；每隔约 30 秒有模拟成员发来新消息。演示模式不连飞书服务器。
+
+桌面宿主可以直接进入演示模式：
+
+```bash
+FEISHU_DEMO=1 cargo run --bin feishu-host
+```
+
+`FEISHU_DEMO_VIEW` 可指定起始界面：`chat`、`p2p`、`contacts`、`workspace`、`me`、`scan`、`settings`、`about`、
+`approval`、`calendar`、`doc`、`search`、`chatinfo`、`plus`、`emoji`、`login`、`dark`。
+
+### 真实设备能力（OpenHarmony）
+
+设备能力通过共享模板的 `HostServices.deviceRequest` / `NativeBridge.completeDevice` 桥接，**用到的都是真机设备**：
+
+- **扫一扫**：ScanKit 系统扫码相机 + 相册选图识别（`detectBarcode`）。
+- **相册 / 拍摄 / 录像**：系统照片选择器、系统相机拍照与录像（`cameraPicker`），照片以真实图片气泡显示，
+  视频显示真实时长并可交给系统播放器打开。
+- **语音消息 / 语音输入**：真实麦克风录音（`Recorder`，内存 WAV），按住说话或点击开始 / 结束，
+  点击语音条用真实音频输出播放（`AudioClipPlayer`）。
+- **语音 / 视频通话**：真实麦克风采集并回环到扬声器/听筒（实时电平条），视频通话用 `Camera` 实时预览。
+- 桌面宿主没有 OHOS 设备桥时这些入口退回模拟卡片。
+
+## 构建
+
+桌面宿主：
+
+```bash
+cargo test --lib
+cargo build --bin feishu-host
+```
+
+鸿蒙交叉编译（前置：本机已装 OHOS NDK 与 `aarch64-unknown-linux-ohos` 标准库）：
+
+```bash
+export RUNE_OHOS_NDK=/path/to/ohos-sdk/native
+export RUNE_OHOS_TC=/path/to/rust/toolchain     # 可选
+python scripts/ohos_cross.py build --release --lib
+cp target/aarch64-unknown-linux-ohos/release/librune_app.so \
+   ohos/entry/libs/arm64-v8a/librune_app.so
+```
+
+Windows 上使用 Git-for-Windows MSYS Perl 构建时，`openssl-src`（TLS 依赖的 vendored OpenSSL）需要一次性准备
+纯 Perl 模块与 `make.exe` 垫片（与 `ohos/example/rune_ohos_wechat` 相同）：
+
+```bash
+STRAWBERRY_PERL_LIB=/c/Strawberry/perl/lib bash scripts/setup_ohos_perl_shim.sh
+export WECHAT_OHOS_PERL_SHIM=$PWD/target/ohos-perl-shim
+export WECHAT_OHOS_MAKE_SHIM=$PWD/target/ohos-bin
+export RUNE_OHOS_MAKE=gmake
+```
+
+DevEco / hvigor 工程（`ohos/`，`bundleName` 按本机配置，仓库不收录）：从 `ohos/template` 复制后放入
+`entry/libs/arm64-v8a/librune_app.so`、`libc++_shared.so`、`libentry.so`（`libentry.so` 由模板 `entry/src/main/cpp`
+经 CMake 编译得到），`module.json5` 保留 `CAMERA` / `MICROPHONE` / `INTERNET` 等权限声明，本机 SDK 要求时给
+`EntryAbility` 补 `"startWindowIcon": "$media:app_icon"`，然后：
+
+```bash
+cd ohos
+devecocli build --product default --build-mode debug
+devecocli install -r entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+## 目录
+
+```
+rune_ohos_feishu/
+├─ Cargo.toml
+├─ src/
+│  ├─ lib.rs          # App 状态机：登录/主界面、Tab/Page/Panel、事件轮询、演示定时器、返回处理
+│  ├─ api.rs          # 飞书开放平台 HTTP 客户端（后台线程 + mpsc）：认证、会话、消息、发送、通讯录
+│  ├─ model.rs        # Chat / Message / Contact / Department / UserProfile / MsgKind
+│  ├─ demo.rs         # 演示会话、消息、联系人、部门与自动回复
+│  ├─ mock_data.rs    # 工作台应用、云文档、日程、审批、任务示例数据
+│  ├─ device.rs       # OHOS 设备桥（与 rune_ohos_wechat 相同协议）
+│  ├─ media.rs        # 真实麦克风录音/回放、通话回环、实时摄像头预览、权限处理
+│  ├─ theme.rs / icons.rs
+│  ├─ ui/             # mod.rs、login.rs、chats.rs、chat.rs、contacts.rs、workspace.rs、me.rs、
+│  │                  # overlays.rs、pages.rs、common.rs
+│  ├─ tests.rs        # 单测：消息解析、富文本展平、卡片摘要、演示数据一致性、配色
+│  └─ bin/feishu-host.rs
+└─ scripts/           # ohos_cross.py、setup_ohos_perl_shim.sh
+```
+
+## 已知限制
+
+- 真实模式仅实现了拉取会话 / 历史消息 / 通讯录与发送文本消息；群聊创建、发送富媒体、搜索服务端消息、
+  云文档 / 审批 / 日历等业务接口尚未接入（工作台应用为示例页面）。
+- 真实模式没有实现 OAuth 回调登录流程，需要在登录页粘贴开放平台获取的 User Access Token 或填写
+  App ID / App Secret。
+- 通讯录接口需要相应权限；权限不足时通讯录页会显示空列表并给出提示，不影响消息页。
+- 真实模式下新消息通过定时刷新（会话 10 秒、当前会话 4 秒）获取，尚未接入事件订阅 / 长连接。
+- 通话对端为本地模拟（真实麦克风回环 + 本机摄像头预览），没有网络推流。
+- 演示模式数据全部为本地示例，不产生真实消息或交易。

@@ -1,0 +1,4 @@
+/target
+/Cargo.lock
+# DevEco / HarmonyOS packaging project kept local (generated per developer).
+/ohos/

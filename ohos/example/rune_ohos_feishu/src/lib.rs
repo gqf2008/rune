@@ -1,0 +1,1094 @@
+//! 飞书（Rune 全平台示例）— a Feishu/Lark client built with Rune.
+//!
+//! Talks to the Feishu Open Platform (`open.feishu.cn/open-apis`) with a user access token
+//! or an app's tenant access token. An offline demo mode with sample data is available for
+//! previewing the UI without credentials; device features on OpenHarmony (scan, camera,
+//! photos, microphone, speaker) are real.
+
+mod api;
+mod demo;
+mod device;
+mod icons;
+mod media;
+mod mock_data;
+mod model;
+mod theme;
+mod ui;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rune::{App, AppSpec, AudioClipPlayer, Camera, Cx, El, Image, ImageCache, Recorder, TextEdit, Tx, Waker};
+
+use api::{Api, Cmd, Evt};
+use model::{Chat, Contact, Department, Message, MsgKind, UserProfile};
+use theme::Palette;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Login,
+    Main,
+}
+
+/// Bottom navigation tabs of the main screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Chats,
+    Contacts,
+    Workspace,
+    Me,
+}
+
+/// Full-screen pages pushed above the tabs (with a back button).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Search,
+    Scan,
+    ChatInfo,
+    ContactProfile,
+    Settings,
+    General,
+    About,
+    Connections,
+    DocViewer,
+    AppCalendar,
+    AppTask,
+    AppApproval,
+    AppAttendance,
+    AppBitable,
+    AppGeneric,
+    AppDoc,
+}
+
+/// Extra input panel shown under the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    Emoji,
+    Plus,
+}
+
+/// Message-list filter chips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatFilter {
+    #[default]
+    All,
+    Unread,
+    P2p,
+    Group,
+}
+
+/// Demo interaction state for the Feishu example (calls, scan, viewer, filters …).
+pub struct Mock {
+    pub history: Vec<Page>,
+    pub view_image: Option<String>,
+    pub call: Option<Call>,
+    pub call_muted: bool,
+    pub call_speaker: bool,
+    pub scan_state: u8,
+    pub scan_result: Option<String>,
+    pub doc: usize,
+    pub app: String,
+    pub filter: ChatFilter,
+    pub search_query: TextEdit,
+    pub group_pick: Vec<String>,
+    pub approved: Vec<usize>,
+    pub tasks_done: Vec<usize>,
+    pub checked_in: bool,
+    pub incoming_seq: u64,
+    pub next_incoming_at: f64,
+    pub selected_doc: usize,
+    pub notify_on: bool,
+    pub sound: bool,
+    pub vibrate: bool,
+}
+
+impl Default for Mock {
+    fn default() -> Self {
+        Self {
+            history: Vec::new(),
+            view_image: None,
+            call: None,
+            call_muted: false,
+            call_speaker: false,
+            scan_state: 0,
+            scan_result: None,
+            doc: 0,
+            app: "doc".to_string(),
+            filter: ChatFilter::All,
+            search_query: TextEdit::default(),
+            group_pick: Vec::new(),
+            approved: Vec::new(),
+            tasks_done: Vec::new(),
+            checked_in: false,
+            incoming_seq: 0,
+            next_incoming_at: 0.0,
+            selected_doc: 0,
+            notify_on: true,
+            sound: true,
+            vibrate: true,
+        }
+    }
+}
+
+/// A voice/video call shown as a full-screen overlay (real mic loopback + live camera preview).
+#[derive(Clone)]
+pub struct Call {
+    pub thread: String,
+    pub name: String,
+    pub started_at: f64,
+    pub connected_at: Option<f64>,
+    pub video: bool,
+    pub elapsed: u32,
+}
+
+pub struct State {
+    pub api: Api,
+    pub screen: Screen,
+    pub dark_override: Option<bool>,
+    pub account: Option<UserProfile>,
+    /// `demo`, `user_access_token` or `tenant_access_token`.
+    pub auth_mode: String,
+    pub login_app_id: TextEdit,
+    pub login_app_secret: TextEdit,
+    pub login_user_token: TextEdit,
+    pub login_error: Option<String>,
+    pub login_busy: bool,
+    // Main
+    pub demo: bool,
+    pub chats: Vec<Chat>,
+    pub chats_loaded: bool,
+    pub selected: Option<String>,
+    pub messages: Vec<Message>,
+    pub draft: TextEdit,
+    next_chats_refresh: f64,
+    next_msgs_refresh: f64,
+    pending_seq: u64,
+    demo_jobs: Vec<demo::Job>,
+    pub toast: Option<(String, f64)>,
+    pub tab: Tab,
+    pub page: Option<Page>,
+    /// The "+" popup menu in the chats header.
+    pub chat_plus_open: bool,
+    pub panel: Panel,
+    pub contacts: Vec<Contact>,
+    pub contacts_loaded: bool,
+    pub departments: Vec<Department>,
+    pub selected_contact: Option<String>,
+    pub mock: Mock,
+    // Real device media (see `media.rs` / `device.rs`).
+    pub media_cache: ImageCache,
+    pub media_waker: Option<Waker>,
+    pub images: HashMap<String, Image>,
+    pub voices: HashMap<String, media::VoiceClip>,
+    pub videos: HashMap<String, media::VideoClip>,
+    pub voice_rec: Option<Recorder>,
+    pub voice_auto_stop: Option<f64>,
+    pub voice_playing: Option<(String, AudioClipPlayer)>,
+    pub call_audio: Option<media::CallAudio>,
+    pub call_camera: Option<Camera>,
+    pub call_audio_error: Option<String>,
+    pub call_camera_failed: Option<String>,
+    pub call_mic_level: f32,
+    pub next_device_id: u64,
+    pub media_target: Option<String>,
+    pub scan_requested: bool,
+    pub scan_auto_pending: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let api = api::spawn();
+        let waker: Waker = Arc::new(|| {});
+        let start_in_demo = std::env::var_os("FEISHU_DEMO").is_some()
+            || std::env::var_os("FEISHU_DEMO_VIEW").is_some();
+        let (screen, demo, account, auth_mode, chats, chats_loaded, contacts, departments, contacts_loaded) = if start_in_demo {
+            (
+                Screen::Main,
+                true,
+                Some(demo::account()),
+                "demo".to_string(),
+                demo::chats(),
+                true,
+                demo::contacts(),
+                demo::departments(),
+                true,
+            )
+        } else {
+            (Screen::Login, false, None, String::new(), Vec::new(), false, Vec::new(), Vec::new(), false)
+        };
+        let mut st = Self {
+            api,
+            screen,
+            dark_override: None,
+            account,
+            auth_mode,
+            login_app_id: TextEdit::default(),
+            login_app_secret: TextEdit::default(),
+            login_user_token: TextEdit::default(),
+            login_error: None,
+            login_busy: false,
+            demo,
+            chats,
+            chats_loaded,
+            selected: None,
+            messages: Vec::new(),
+            draft: TextEdit::default(),
+            next_chats_refresh: 0.0,
+            next_msgs_refresh: 0.0,
+            pending_seq: 0,
+            demo_jobs: Vec::new(),
+            toast: None,
+            tab: Tab::Chats,
+            page: None,
+            chat_plus_open: false,
+            panel: Panel::None,
+            contacts,
+            contacts_loaded,
+            departments,
+            selected_contact: None,
+            mock: Mock::default(),
+            media_cache: ImageCache::new(waker),
+            media_waker: None,
+            images: HashMap::new(),
+            voices: HashMap::new(),
+            videos: HashMap::new(),
+            voice_rec: None,
+            voice_auto_stop: None,
+            voice_playing: None,
+            call_audio: None,
+            call_camera: None,
+            call_audio_error: None,
+            call_camera_failed: None,
+            call_mic_level: 0.0,
+            next_device_id: 0,
+            media_target: None,
+            scan_requested: false,
+            scan_auto_pending: false,
+        };
+        if start_in_demo {
+            if let Ok(view) = std::env::var("FEISHU_DEMO_VIEW") {
+                match view.as_str() {
+                    "chat" => {
+                        st.selected = Some("oc_product_rd".to_string());
+                        st.messages = demo::messages("oc_product_rd");
+                    }
+                    "p2p" => {
+                        st.selected = Some("oc_zhangwei".to_string());
+                        st.messages = demo::messages("oc_zhangwei");
+                    }
+                    "contacts" => st.tab = Tab::Contacts,
+                    "workspace" => st.tab = Tab::Workspace,
+                    "me" => st.tab = Tab::Me,
+                    "scan" => st.page = Some(Page::Scan),
+                    "settings" => {
+                        st.tab = Tab::Me;
+                        st.page = Some(Page::Settings);
+                    }
+                    "about" => {
+                        st.tab = Tab::Me;
+                        st.page = Some(Page::About);
+                    }
+                    "approval" => {
+                        st.tab = Tab::Workspace;
+                        st.mock.app = "approval".to_string();
+                        st.page = Some(Page::AppApproval);
+                    }
+                    "calendar" => {
+                        st.tab = Tab::Workspace;
+                        st.page = Some(Page::AppCalendar);
+                    }
+                    "doc" => {
+                        st.tab = Tab::Workspace;
+                        st.mock.selected_doc = 0;
+                        st.page = Some(Page::DocViewer);
+                    }
+                    "search" => st.page = Some(Page::Search),
+                    "chatinfo" => {
+                        st.selected = Some("oc_product_rd".to_string());
+                        st.messages = demo::messages("oc_product_rd");
+                        st.page = Some(Page::ChatInfo);
+                    }
+                    "plus" => {
+                        st.selected = Some("oc_zhangwei".to_string());
+                        st.messages = demo::messages("oc_zhangwei");
+                        st.panel = Panel::Plus;
+                    }
+                    "emoji" => {
+                        st.selected = Some("oc_zhangwei".to_string());
+                        st.messages = demo::messages("oc_zhangwei");
+                        st.panel = Panel::Emoji;
+                    }
+                    "login" => {
+                        st.screen = Screen::Login;
+                        st.demo = false;
+                    }
+                    "dark" => st.dark_override = Some(true),
+                    _ => {}
+                }
+                if view == "dark" {
+                    st.dark_override = Some(true);
+                }
+            }
+            if let Ok(draft) = std::env::var("FEISHU_DEMO_DRAFT") {
+                st.draft.insert(&draft);
+            }
+        }
+        st
+    }
+}
+
+impl State {
+    pub fn palette(&self, cx: &Cx<State>) -> Palette {
+        Palette::new(self.dark_override.unwrap_or(cx.system_dark()))
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, tx: &mut Tx) {
+        let until = tx.clock + 3.5;
+        self.toast = Some((msg.into(), until));
+        tx.wake_at(until);
+    }
+
+    /// Starts connecting to the Feishu Open Platform with the fields entered on the login page.
+    pub fn connect(&mut self, tx: &mut Tx) {
+        if self.login_busy {
+            return;
+        }
+        let app_id = self.login_app_id.text.trim().to_string();
+        let app_secret = self.login_app_secret.text.trim().to_string();
+        let user_token = self.login_user_token.text.trim().to_string();
+        if user_token.is_empty() && (app_id.is_empty() || app_secret.is_empty()) {
+            self.login_error = Some("请填写 App ID 与 App Secret，或填写 User Access Token".to_string());
+            tx.wake_after(Duration::from_millis(60));
+            return;
+        }
+        self.login_error = None;
+        self.login_busy = true;
+        self.api.send(Cmd::Connect { app_id, app_secret, user_token });
+        tx.wake_after(Duration::from_millis(250));
+    }
+
+    pub fn enter_demo(&mut self, tx: &mut Tx) {
+        self.demo = true;
+        self.demo_jobs.clear();
+        self.account = Some(demo::account());
+        self.auth_mode = "demo".to_string();
+        self.screen = Screen::Main;
+        self.page = None;
+        self.tab = Tab::Chats;
+        self.panel = Panel::None;
+        self.chat_plus_open = false;
+        self.chats = demo::chats();
+        self.chats_loaded = true;
+        self.contacts = demo::contacts();
+        self.contacts_loaded = true;
+        self.departments = demo::departments();
+        self.selected = None;
+        self.messages.clear();
+        self.draft.clear();
+        self.login_error = None;
+        self.login_busy = false;
+        self.toast = None;
+        self.stop_media_sessions();
+        self.mock = Mock::default();
+        self.selected_contact = None;
+        self.next_chats_refresh = 0.0;
+        self.next_msgs_refresh = 0.0;
+        tx.wake_after(Duration::from_millis(200));
+    }
+
+    fn go_main(&mut self, user: UserProfile, mode: String, tx: &mut Tx) {
+        self.demo = false;
+        self.demo_jobs.clear();
+        self.account = Some(user);
+        self.auth_mode = mode;
+        self.screen = Screen::Main;
+        self.tab = Tab::Chats;
+        self.page = None;
+        self.panel = Panel::None;
+        self.chat_plus_open = false;
+        self.login_busy = false;
+        self.login_error = None;
+        self.selected = None;
+        self.messages.clear();
+        self.draft.clear();
+        self.chats.clear();
+        self.chats_loaded = false;
+        self.contacts.clear();
+        self.contacts_loaded = false;
+        self.departments.clear();
+        self.mock = Mock::default();
+        self.selected_contact = None;
+        self.toast = None;
+        self.api.send(Cmd::RefreshChats);
+        self.api.send(Cmd::RefreshContacts);
+        self.next_chats_refresh = tx.clock + 10.0;
+        tx.wake_after(Duration::from_millis(200));
+    }
+
+    pub fn logout(&mut self, tx: &mut Tx) {
+        self.stop_media_sessions();
+        if !self.demo {
+            self.api.send(Cmd::Logout);
+        }
+        self.demo = false;
+        self.demo_jobs.clear();
+        self.mock = Mock::default();
+        self.selected_contact = None;
+        self.page = None;
+        self.panel = Panel::None;
+        self.chat_plus_open = false;
+        self.tab = Tab::Chats;
+        self.contacts.clear();
+        self.contacts_loaded = false;
+        self.departments.clear();
+        self.chats.clear();
+        self.chats_loaded = false;
+        self.selected = None;
+        self.messages.clear();
+        self.draft.clear();
+        self.account = None;
+        self.auth_mode.clear();
+        self.login_busy = false;
+        self.login_error = None;
+        self.screen = Screen::Login;
+        self.toast = None;
+        tx.wake_after(Duration::from_millis(150));
+    }
+
+    /// Stops any active call audio/camera, voice recording/playback and scan request.
+    fn stop_media_sessions(&mut self) {
+        self.stop_call_media();
+        if let Some(rec) = self.voice_rec.take() {
+            rec.cancel();
+        }
+        self.voice_auto_stop = None;
+        self.voice_playing = None;
+        self.media_target = None;
+        self.scan_requested = false;
+        self.scan_auto_pending = false;
+    }
+
+    pub fn set_tab(&mut self, tab: Tab, tx: &mut Tx) {
+        self.tab = tab;
+        self.page = None;
+        self.mock.history.clear();
+        self.chat_plus_open = false;
+        if tab == Tab::Contacts && !self.contacts_loaded && !self.demo {
+            self.api.send(Cmd::RefreshContacts);
+        }
+        if tab == Tab::Chats && !self.chats_loaded && !self.demo {
+            self.api.send(Cmd::RefreshChats);
+        }
+        tx.wake_after(Duration::from_millis(80));
+    }
+
+    pub fn open_page(&mut self, page: Page) {
+        if let Some(cur) = self.page {
+            if cur != page {
+                self.mock.history.push(cur);
+            }
+        }
+        self.page = Some(page);
+        self.chat_plus_open = false;
+        self.panel = Panel::None;
+        self.mock.view_image = None;
+        self.selected_contact = None;
+        match page {
+            Page::Scan => {
+                self.mock.scan_state = 0;
+                self.mock.scan_result = None;
+                self.scan_requested = false;
+                self.scan_auto_pending = true;
+            }
+            Page::Search => self.mock.search_query.clear(),
+            _ => {}
+        }
+    }
+
+    pub fn open_app(&mut self, app_id: &str) {
+        self.mock.app = app_id.to_string();
+        let page = match app_id {
+            "calendar" => Page::AppCalendar,
+            "task" => Page::AppTask,
+            "approval" => Page::AppApproval,
+            "attendance" | "checkin" => Page::AppAttendance,
+            "bitable" => Page::AppBitable,
+            "doc" => Page::AppDoc,
+            _ => Page::AppGeneric,
+        };
+        self.open_page(page);
+    }
+
+    pub fn open_doc(&mut self, idx: usize) {
+        self.mock.selected_doc = idx.min(mock_data::DOCS.len() - 1);
+        self.open_page(Page::DocViewer);
+    }
+
+    pub fn close_page(&mut self) {
+        self.mock.view_image = None;
+        self.selected_contact = None;
+        self.page = self.mock.history.pop();
+    }
+
+    pub fn open_contact(&mut self, id: String) {
+        self.selected_contact = Some(id);
+        self.open_page(Page::ContactProfile);
+    }
+
+    pub fn select_chat(&mut self, id: String, tx: &mut Tx) {
+        if self.selected.as_deref() == Some(id.as_str()) && self.page.is_none() {
+            return;
+        }
+        self.selected = Some(id.clone());
+        self.messages.clear();
+        self.draft.clear();
+        self.panel = Panel::None;
+        self.chat_plus_open = false;
+        self.page = None;
+        self.mock.history.clear();
+        self.mark_read(&id);
+        self.next_msgs_refresh = tx.clock;
+        if self.demo {
+            self.messages = demo::messages(&id);
+            return;
+        }
+        self.messages.clear();
+        self.api.send(Cmd::LoadMessages { chat_id: id });
+        tx.wake_after(Duration::from_millis(250));
+    }
+
+    pub fn close_thread(&mut self) {
+        if let Some(rec) = self.voice_rec.take() {
+            rec.cancel();
+        }
+        self.voice_auto_stop = None;
+        self.voice_playing = None;
+        self.selected = None;
+        self.messages.clear();
+        self.draft.clear();
+        self.panel = Panel::None;
+        self.page = None;
+        self.mock.history.clear();
+    }
+
+    /// Handles a committed system back gesture: cancels a recording, closes the call or image
+    /// viewer, pops one page or chat, otherwise returns to the Chats tab. `false` at the main
+    /// list lets the OS background the app.
+    pub fn handle_back(&mut self, tx: &mut Tx) -> bool {
+        if self.screen != Screen::Main {
+            return false;
+        }
+        if self.voice_rec.is_some() {
+            self.finish_voice_record(true, tx);
+            return true;
+        }
+        if self.mock.call.is_some() {
+            self.hangup(tx);
+            return true;
+        }
+        if self.mock.view_image.is_some() {
+            self.mock.view_image = None;
+            return true;
+        }
+        if self.page.is_some() {
+            self.close_page();
+            return true;
+        }
+        if self.selected.is_some() {
+            self.close_thread();
+            return true;
+        }
+        if self.chat_plus_open {
+            self.chat_plus_open = false;
+            return true;
+        }
+        if self.tab != Tab::Chats {
+            self.set_tab(Tab::Chats, tx);
+            return true;
+        }
+        false
+    }
+
+    pub fn start_call(&mut self, tx: &mut Tx) {
+        self.start_call_with_video(true, tx);
+    }
+
+    pub fn start_voice_call(&mut self, tx: &mut Tx) {
+        self.start_call_with_video(false, tx);
+    }
+
+    fn start_call_with_video(&mut self, video: bool, tx: &mut Tx) {
+        let Some(thread) = self.selected.clone() else { return };
+        if !self.demo {
+            self.show_toast("演示模式或示例通话支持本地音视频", tx);
+            return;
+        }
+        let name = self.thread_name(&thread);
+        self.panel = Panel::None;
+        self.stop_call_media();
+        self.mock.call_muted = false;
+        self.mock.call_speaker = video;
+        self.mock.call = Some(Call { thread, name, started_at: tx.clock, connected_at: None, video, elapsed: 0 });
+        tx.wake_after(Duration::from_millis(200));
+    }
+
+    pub fn call_contact(&mut self, id: String, tx: &mut Tx) {
+        if !self.demo {
+            self.show_toast("演示模式或示例通话支持本地音视频", tx);
+            return;
+        }
+        let name = self.thread_name(&id);
+        self.stop_call_media();
+        self.mock.call_muted = false;
+        self.mock.call_speaker = false;
+        self.mock.call = Some(Call { thread: id, name, started_at: tx.clock, connected_at: None, video: true, elapsed: 0 });
+        tx.wake_after(Duration::from_millis(200));
+    }
+
+    pub fn hangup(&mut self, tx: &mut Tx) {
+        let Some(call) = self.mock.call.take() else { return };
+        self.stop_call_media();
+        let label = if let Some(c) = call.connected_at {
+            let secs = (tx.clock - c).max(0.0) as u32;
+            let body = format!("通话时长 {:02}:{:02}", secs / 60, secs % 60);
+            if self.selected.as_deref() == Some(call.thread.as_str()) {
+                self.messages.push(Message {
+                    id: format!("demo-call-{}", self.mock.incoming_seq),
+                    chat_id: call.thread.clone(),
+                    outgoing: false,
+                    sender_id: String::new(),
+                    sender_name: None,
+                    body: body.clone(),
+                    time: model::hm_from_ms(model::now_ms()),
+                    create_ms: model::now_ms(),
+                    kind: MsgKind::System,
+                    pending: false,
+                    failed: false,
+                    image_key: None,
+                    file_name: None,
+                    duration_ms: None,
+                });
+            }
+            body
+        } else {
+            "已取消".to_string()
+        };
+        self.show_toast(format!("通话结束 · {label}"), tx);
+    }
+
+    pub fn thread_name(&self, id: &str) -> String {
+        if let Some(c) = self.chats.iter().find(|c| c.id == id) {
+            return c.name.clone();
+        }
+        if let Some(c) = self.contacts.iter().find(|c| c.id == id) {
+            return c.name.clone();
+        }
+        id.to_string()
+    }
+
+    pub fn toggle_pin(&mut self, chat_id: &str, tx: &mut Tx) {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.pinned = !c.pinned;
+            let on = c.pinned;
+            self.show_toast(if on { "已置顶会话" } else { "已取消置顶" }, tx);
+        }
+    }
+
+    pub fn toggle_mute(&mut self, chat_id: &str, tx: &mut Tx) {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.muted = !c.muted;
+            let on = c.muted;
+            self.show_toast(if on { "已开启消息免打扰" } else { "已关闭消息免打扰" }, tx);
+        }
+    }
+
+    pub fn mark_read(&mut self, chat_id: &str) {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.unread = 0;
+        }
+    }
+
+    /// Opens the full-screen viewer for an image message.
+    pub fn view_image(&mut self, id: &str) {
+        self.mock.view_image = Some(id.to_string());
+    }
+
+    pub fn mock_scan(&mut self, tx: &mut Tx) {
+        self.mock.scan_result = Some("https://www.feishu.cn/".to_string());
+        self.mock.scan_state = 1;
+        self.show_toast("扫描成功", tx);
+    }
+
+    pub fn toggle_panel(&mut self, panel: Panel) {
+        self.panel = if self.panel == panel { Panel::None } else { panel };
+    }
+
+    pub fn insert_draft(&mut self, s: &str, tx: &mut Tx) {
+        self.draft.insert(s);
+        tx.wake_after(Duration::from_millis(60));
+    }
+
+    pub fn send_draft(&mut self, tx: &mut Tx) {
+        let text = self.draft.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.draft.clear();
+        if let Some(thread) = self.selected.clone() {
+            let _ = self.push_outgoing_to(&thread, MsgKind::Text, text, tx);
+        }
+    }
+
+    /// Sends a simulated non-text message in demo mode.
+    pub fn send_mock(&mut self, kind: MsgKind, body: &str, tx: &mut Tx) {
+        if !self.demo {
+            self.show_toast("演示模式才支持发送非文本消息", tx);
+            return;
+        }
+        self.panel = Panel::None;
+        if let Some(thread) = self.selected.clone() {
+            let _ = self.push_outgoing_to(&thread, kind, body.to_string(), tx);
+        }
+    }
+
+    /// Appends an outgoing message (targeting `thread` even if another chat is open) and returns
+    /// its message id.
+    pub fn push_outgoing_to(&mut self, thread: &str, kind: MsgKind, body: String, tx: &mut Tx) -> String {
+        let thread = thread.to_string();
+        self.pending_seq += 1;
+        let tmp = format!("pending-{}", self.pending_seq);
+        let viewing = self.selected.as_deref() == Some(thread.as_str());
+        let now_ms = model::now_ms();
+        if viewing {
+            self.messages.push(Message {
+                id: tmp.clone(),
+                chat_id: thread.clone(),
+                outgoing: true,
+                sender_id: self.account.as_ref().map(|a| a.open_id.clone()).unwrap_or_default(),
+                sender_name: None,
+                body: body.clone(),
+                time: model::hm_from_ms(now_ms),
+                create_ms: now_ms,
+                kind,
+                pending: true,
+                failed: false,
+                image_key: None,
+                file_name: if kind == MsgKind::File { Some(body.clone()) } else { None },
+                duration_ms: None,
+            });
+        }
+        let preview = model::preview_for(kind, &body);
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == thread) {
+            c.preview = preview;
+            c.time = model::clock_hm(now_ms);
+            c.time_ms = now_ms;
+        }
+        if self.demo {
+            let sent_at = tx.clock;
+            self.demo_jobs.push(demo::Job { thread, client_id: tmp.clone(), sent_at, marked: false, replied: false });
+            self.toast = None;
+            tx.wake_after(Duration::from_millis(300));
+            return tmp;
+        }
+        if kind != MsgKind::Text {
+            if let Some(m) = self.messages.iter_mut().find(|m| m.id == tmp) {
+                m.pending = false;
+                m.failed = true;
+            }
+            self.show_toast("真实账号暂只支持发送文本消息", tx);
+            return tmp;
+        }
+        self.api.send(Cmd::SendText { chat_id: thread, text: body, uuid: tmp.clone() });
+        self.toast = None;
+        tx.wake_after(Duration::from_millis(400));
+        tmp
+    }
+
+    fn on_event(&mut self, ev: Evt, tx: &mut Tx) -> bool {
+        match ev {
+            Evt::Connected { user, mode } => {
+                self.go_main(user, mode, tx);
+                true
+            }
+            Evt::Chats(items) => {
+                if self.demo {
+                    return false;
+                }
+                let mut next = items;
+                for chat in next.iter_mut() {
+                    if let Some(old) = self.chats.iter().find(|c| c.id == chat.id) {
+                        chat.pinned = old.pinned;
+                        chat.muted = old.muted;
+                        if chat.preview.is_empty() {
+                            chat.preview = old.preview.clone();
+                            chat.time = old.time.clone();
+                            chat.time_ms = old.time_ms;
+                        }
+                        if self.selected.as_deref() == Some(chat.id.as_str()) {
+                            chat.unread = 0;
+                        }
+                    }
+                }
+                self.chats = next;
+                self.chats_loaded = true;
+                true
+            }
+            Evt::Messages { chat_id, items } => {
+                if self.demo {
+                    return false;
+                }
+                if let Some(last) = items.last() {
+                    if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+                        c.preview = model::preview_for(last.kind, &last.body);
+                        c.time = last.time.clone();
+                        c.time_ms = last.create_ms;
+                    }
+                }
+                if self.selected.as_deref() == Some(chat_id.as_str()) {
+                    let mut merged = items;
+                    // Keep local pending/failed bubbles that the server has not echoed yet.
+                    for local in self.messages.drain(..) {
+                        if local.id.starts_with("pending-") && !merged.iter().any(|m| m.id == local.id) {
+                            merged.push(local);
+                        }
+                    }
+                    self.messages = merged;
+                    true
+                } else {
+                    false
+                }
+            }
+            Evt::Sent { chat_id: _, uuid, ok, error } => {
+                let mut changed = false;
+                if let Some(m) = self.messages.iter_mut().find(|m| m.id == uuid) {
+                    m.pending = false;
+                    m.failed = !ok;
+                    changed = true;
+                }
+                if let Some(err) = error {
+                    self.show_toast(format!("发送失败：{err}"), tx);
+                }
+                changed
+            }
+            Evt::Contacts { items, departments } => {
+                if self.demo {
+                    return false;
+                }
+                self.contacts = items;
+                if !departments.is_empty() {
+                    self.departments = departments;
+                }
+                self.contacts_loaded = true;
+                true
+            }
+            Evt::Failed { context, error } => {
+                if context == "connect" {
+                    self.login_busy = false;
+                    self.login_error = Some(error);
+                    true
+                } else if context == "chats" {
+                    self.chats_loaded = true;
+                    self.show_toast(format!("加载会话失败：{error}"), tx);
+                    true
+                } else if context == "contacts" {
+                    self.contacts_loaded = true;
+                    self.show_toast(format!("加载通讯录失败：{error}"), tx);
+                    true
+                } else {
+                    self.show_toast(error, tx);
+                    true
+                }
+            }
+        }
+    }
+}
+
+fn setup(s: &mut State, waker: Waker) {
+    media::setup(s, waker);
+}
+
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    while let Ok(ev) = s.api.evt_rx.try_recv() {
+        changed |= s.on_event(ev, tx);
+    }
+    if let Some((_, until)) = s.toast {
+        if now >= until {
+            s.toast = None;
+            changed = true;
+        }
+    }
+    match &s.screen {
+        Screen::Login => {
+            if s.login_busy {
+                tx.wake_after(Duration::from_millis(200));
+            }
+        }
+        Screen::Main => {
+            changed |= s.poll_media(now, tx);
+            if s.demo {
+                changed |= poll_demo(s, now, tx);
+            } else {
+                let mut next_due = f64::INFINITY;
+                if now >= s.next_chats_refresh {
+                    s.next_chats_refresh = now + 10.0;
+                    s.api.send(Cmd::RefreshChats);
+                }
+                next_due = next_due.min(s.next_chats_refresh);
+                if let Some(chat) = s.selected.clone() {
+                    if now >= s.next_msgs_refresh {
+                        s.next_msgs_refresh = now + 4.0;
+                        s.api.send(Cmd::LoadMessages { chat_id: chat });
+                    }
+                    next_due = next_due.min(s.next_msgs_refresh);
+                }
+                let wait = (next_due - now).clamp(0.05, 2.0);
+                tx.wake_after(Duration::from_secs_f64(wait));
+            }
+        }
+    }
+    changed
+}
+
+/// Demo-mode timers: pending → sent, scripted replies, call countdown and incoming messages.
+fn poll_demo(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut wake_at: Option<f64> = None;
+    for job in &mut s.demo_jobs {
+        let sent_done = job.sent_at + 0.45;
+        if !job.marked && now >= sent_done {
+            job.marked = true;
+            if let Some(m) = s.messages.iter_mut().find(|m| m.id == job.client_id && m.pending) {
+                m.pending = false;
+                changed = true;
+            }
+        }
+        if !job.marked {
+            wake_at = Some(wake_at.map_or(sent_done, |t: f64| t.min(sent_done)));
+        }
+        let reply_done = job.sent_at + 1.6;
+        if !job.replied && now >= reply_done {
+            job.replied = true;
+            if s.selected.as_deref() == Some(job.thread.as_str()) {
+                let (sender, sender_name) = demo::reply_sender(&job.thread);
+                let ordinal = s.pending_seq;
+                let body = demo::reply_text(&job.thread, ordinal);
+                let now_ms = model::now_ms();
+                s.messages.push(Message {
+                    id: format!("demo-reply-{}", job.client_id),
+                    chat_id: job.thread.clone(),
+                    outgoing: false,
+                    sender_id: sender,
+                    sender_name,
+                    body: body.to_string(),
+                    time: model::hm_from_ms(now_ms),
+                    create_ms: now_ms,
+                    kind: MsgKind::Text,
+                    pending: false,
+                    failed: false,
+                    image_key: None,
+                    file_name: None,
+                    duration_ms: None,
+                });
+                changed = true;
+            }
+        }
+        if !job.replied {
+            wake_at = Some(wake_at.map_or(reply_done, |t: f64| t.min(reply_done)));
+        }
+    }
+    if s.demo_jobs.iter().all(|j| j.marked && j.replied) {
+        s.demo_jobs.clear();
+    }
+    if let Some(call) = s.mock.call.clone() {
+        if let Some(c) = s.mock.call.as_mut() {
+            if c.connected_at.is_none() && now >= call.started_at + 1.8 {
+                c.connected_at = Some(now);
+            }
+            if let Some(t0) = c.connected_at {
+                c.elapsed = (now - t0).max(0.0) as u32;
+            }
+        }
+        changed = true;
+        wake_at = Some(wake_at.map_or(now + 0.25, |t: f64| t.min(now + 0.25)));
+    }
+    if s.mock.next_incoming_at <= 0.0 {
+        s.mock.next_incoming_at = now + 14.0;
+    } else if now >= s.mock.next_incoming_at {
+        s.mock.incoming_seq += 1;
+        let idx = ((s.mock.incoming_seq - 1) as usize) % demo::INCOMING.len();
+        let (chat_id, sender, sname, body) = demo::INCOMING[idx];
+        let chat_id = chat_id.to_string();
+        let viewing = s.selected.as_deref() == Some(chat_id.as_str()) && s.page.is_none();
+        let mut muted = false;
+        let now_ms = model::now_ms();
+        if let Some(c) = s.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.preview = body.to_string();
+            c.time = model::clock_hm(now_ms);
+            c.time_ms = now_ms;
+            muted = c.muted;
+            if !muted && !viewing {
+                c.unread += 1;
+            }
+        }
+        if viewing {
+            s.messages.push(Message {
+                id: format!("demo-in-{}", s.mock.incoming_seq),
+                chat_id: chat_id.clone(),
+                outgoing: false,
+                sender_id: sender.to_string(),
+                sender_name: Some(sname.to_string()),
+                body: body.to_string(),
+                time: model::hm_from_ms(now_ms),
+                create_ms: now_ms,
+                kind: MsgKind::Text,
+                pending: false,
+                failed: false,
+                image_key: None,
+                file_name: None,
+                duration_ms: None,
+            });
+            changed = true;
+        } else if !muted {
+            s.show_toast(format!("{sname} 发来一条消息"), tx);
+        }
+        s.mock.next_incoming_at = now + 30.0;
+    }
+    wake_at = Some(wake_at.map_or(s.mock.next_incoming_at, |t: f64| t.min(s.mock.next_incoming_at)));
+    if let Some(t) = wake_at {
+        tx.wake_after(Duration::from_secs_f64((t - now).clamp(0.05, 2.0)));
+    }
+    changed
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    ui::view(s, cx)
+}
+
+/// System back gesture entry (Android predictive back, OpenHarmony `onBackPressed`).
+fn on_back(s: &mut State, ev: rune::BackGestureEvent, tx: &mut Tx) -> bool {
+    match ev {
+        rune::BackGestureEvent::Committed => s.handle_back(tx),
+        _ => false,
+    }
+}
+
+pub fn build_app() -> App<State> {
+    App::new(AppSpec {
+        poll: Some(poll),
+        setup: Some(setup),
+        ..AppSpec::new("飞书", (412.0, 892.0), State::default, view)
+    })
+    .on_back_gesture(on_back)
+}
+
+pub fn start() {
+    build_app().run();
+}
+
+rune::rune_ohos_main!(start);
