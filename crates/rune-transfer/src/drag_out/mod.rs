@@ -59,6 +59,12 @@ pub use drag_image::{DragImage, DragImageEl};
 use drag_image::Placement;
 mod operation;
 pub use operation::{DragOperation, DragOperations};
+mod resume;
+#[doc(hidden)]
+pub use resume::{RESUME_INSET_PT, ResumeGate, ResumeWindowRect, ShouldResume};
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use resume::supports_resume_in_app;
 
 /// Whether a host window on this platform starts OS drag sessions (`wayland` selects Linux
 /// Wayland `wl_data_source`; non-Wayland desktop Unix uses X11 XDND v5 when built with `x11`).
@@ -182,6 +188,7 @@ pub struct DragItem {
     operations: u8,
     backing: Option<Color>,
     within_app: bool,
+    resume_in_app: bool,
     files_only: bool,
     on_image: ImageSink,
 }
@@ -200,6 +207,7 @@ impl Default for DragItem {
             operations: DragOperation::Copy.bit(),
             backing: None,
             within_app: false,
+            resume_in_app: false,
             files_only: false,
             on_image: ImageSink::default(),
         }
@@ -518,6 +526,45 @@ impl DragItem {
         self
     }
 
+    /// Resume a suspended in-app payload drag when the pointer re-enters any visible window of
+    /// this process past an 8 pt inset hysteresis margin without releasing the primary button.
+    ///
+    /// Applies to dual `El::on_drag_payload` + `El::drag_out` drags and `Tx::handoff_drag_out`.
+    /// By default, handoff is one-way. If [`Self::within_app`] is also set, `within_app` takes
+    /// precedence and [`Self::resumes_in_app`] returns `false`.
+    ///
+    /// While the OS owns the pointer, the logical in-app drag stays suspended under the same
+    /// `AppDragId`: `on_payload_drag_start` does not re-fire on re-entry, and
+    /// `on_payload_drag_end` fires once at the final end (`Dropped`, `Cancelled`, `Escaped`,
+    /// `ReleasedOutside`, or `HandedOff` if the OS drag ends externally without returning). Each
+    /// OS excursion pairs `on_drag_start` with `on_drag_end`, reporting [`DragOutcome::Resumed`]
+    /// when cancelled by re-entry; leaving again hands back off to a new OS drag session.
+    ///
+    /// Platform support (public OS APIs only):
+    /// - **Windows:** cancels `DoDragDrop` via `IDropSource::QueryContinueDrag`
+    ///   (`DRAGDROP_S_CANCEL`) while `MK_LBUTTON` stays held, then re-captures pointer input on
+    ///   the source window.
+    /// - **Linux X11:** sends `XdndLeave` to any hovered external target, releases the XDND
+    ///   worker's pointer/keyboard grab and drag icon, and resumes in-app dragging.
+    /// - **Linux Wayland:** dual `on_drag_payload` + `drag_out` drags already share one
+    ///   `wl_data_source` across leave and re-enter without ending in [`DragOutcome::Resumed`];
+    ///   explicit `Tx::handoff_drag_out` stays one-way because `wl_data_source.destroy` cannot
+    ///   return an implicit pointer grab mid-press.
+    /// - **macOS (and iOS, Android, web):** stays one-way (`PayloadDragOutcome::HandedOff`);
+    ///   public `NSDraggingSession` / `UIDragInteraction` APIs cannot cancel a drag and return
+    ///   live pointer control while the button stays held.
+    ///
+    /// ```
+    /// # use rune_transfer::DragItem;
+    /// assert!(!DragItem::new().resumes_in_app());
+    /// assert!(DragItem::new().file("/a.png").resume_in_app().resumes_in_app());
+    /// assert!(!DragItem::new().file("/a.png").resume_in_app().within_app().resumes_in_app());
+    /// ```
+    pub fn resume_in_app(mut self) -> Self {
+        self.resume_in_app = true;
+        self
+    }
+
     /// Omit Rune's synthesized plain-text path and generic URL fallbacks for files added via
     /// [`Self::file`], so targets such as text fields do not paste a file's path on drop.
     ///
@@ -584,6 +631,10 @@ impl DragItem {
     pub fn allows_move(&self) -> bool { self.offers(DragOperation::Move) }
     /// Whether the app's own windows take this drag's drop ([`DragItem::within_app`]).
     pub fn drops_within_app(&self) -> bool { self.within_app }
+    /// Whether a handed-off in-app payload drag resumes when re-entering a visible window of this
+    /// app ([`DragItem::resume_in_app`]). Returns `false` when [`DragItem::within_app`] is also
+    /// set.
+    pub fn resumes_in_app(&self) -> bool { self.resume_in_app && !self.within_app }
     /// Whether synthesized plain-text path and generic URL fallbacks are omitted for files
     /// ([`DragItem::files_only`]).
     pub fn is_files_only(&self) -> bool { self.files_only }
@@ -634,6 +685,10 @@ pub enum DragOutcome {
     /// an unaccepted drop (macOS, or Wayland before a drop is performed), or
     /// aborted (timeout, lost display/selection, window closed, never started).
     Cancelled,
+    /// The pointer re-entered a visible window of this app while the primary button stayed held,
+    /// cancelling the OS drag excursion so a suspended in-app payload drag resumed
+    /// ([`DragItem::resume_in_app`]).
+    Resumed,
 }
 
 /// A drag the runtime asked the host to start, inside the pointer event that crossed the

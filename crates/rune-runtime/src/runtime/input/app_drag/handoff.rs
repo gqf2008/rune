@@ -33,6 +33,13 @@ impl DualDragOut {
     }
 }
 
+/// Saved process-global session state while an in-app payload drag is temporarily handed off to
+/// a resumable OS `drag_out` session ([`crate::DragItem::resume_in_app`]).
+#[doc(hidden)] pub struct SuspendedAppDrag {
+    pub active: super::global::ActiveAppDrag,
+    pub started_outside: bool,
+}
+
 /// Fallback `on_drag_start` / `on_drag_end` handlers retained across a dual-drag handoff so both
 /// callbacks still fire even when the source element unmounted while dragging in-app.
 #[derive(Default)]
@@ -258,7 +265,7 @@ impl RuntimeCore {
         let Some(item) = f(app.states_ref()).filter(|item| !item.is_empty()) else {
             return false;
         };
-        self.complete_app_drag_handoff(item, at)
+        self.complete_app_drag_handoff(item, at, true)
     }
 
     /// Explicitly hands off the active in-app drag owned by this window to an OS `drag_out`
@@ -272,22 +279,37 @@ impl RuntimeCore {
             .pos
             .or_else(|| self.pointer.app_drag.handoff.as_ref().map(|d| d.press))
             .unwrap_or((0.0, 0.0));
-        self.complete_app_drag_handoff(item, at)
+        let started_outside = !self.in_viewport(at.0, at.1);
+        self.complete_app_drag_handoff(item, at, started_outside)
     }
 
-    fn complete_app_drag_handoff(&mut self, item: crate::DragItem, at: (f32, f32)) -> bool {
+    fn complete_app_drag_handoff(
+        &mut self,
+        item: crate::DragItem,
+        at: (f32, f32),
+        started_outside: bool,
+    ) -> bool {
         let (id, source_path) = match &self.pointer.app_drag.phase {
             AppDragPhase::Dragging { id, source_path, .. } => (*id, source_path.clone()),
             _ => return false,
         };
-        if super::global::take_global_if_id(id).is_none() {
+        let Some(active) = super::global::take_global_if_id(id) else {
             return false;
-        }
-        let dual = self.pointer.app_drag.handoff.take();
+        };
+        let suspend = self.pointer.app_drag.os_drag_resume && item.resumes_in_app();
+        let taken_dual = (!suspend).then(|| self.pointer.app_drag.handoff.take()).flatten();
         self.stop_drag_edge_scroll();
-        let effects = step_app_drag(&mut self.pointer.app_drag.phase, AppDragEvent::Handoff);
+        let event = if suspend { AppDragEvent::Suspend } else { AppDragEvent::Handoff };
+        let effects = step_app_drag(&mut self.pointer.app_drag.phase, event);
         self.app_drag_pointer_leave();
-        self.pointer.app_drag.preview.clear_session();
+        if suspend {
+            // Keep `preview.builder`, `handoff`, and `end_handler` intact while the OS owns the
+            // pointer; clearing the global slot already drops the drawn ghost on the next frame.
+            self.pointer.app_drag.suspended = Some(SuspendedAppDrag { active, started_outside });
+            self.pointer.app_drag.needs_host_resume = false;
+        } else {
+            self.pointer.app_drag.preview.clear_session();
+        }
         self.pointer.note_button_up(crate::PointerButton::Primary);
         self.drop_press();
         self.pointer_leave();
@@ -300,6 +322,7 @@ impl RuntimeCore {
             }
         }
 
+        let dual_ref = taken_dual.as_ref().or(self.pointer.app_drag.handoff.as_ref());
         let live = self.live_index(&source_path);
         let (rect, orig_bounds, grab_offset, on_start, on_end) = match live {
             Some(i) => {
@@ -313,13 +336,13 @@ impl RuntimeCore {
                     ((bounds[0] + bounds[2]).min(clip[2]) - x0).max(0.0),
                     ((bounds[1] + bounds[3]).min(clip[3]) - y0).max(0.0),
                 ];
-                let grab = dual.as_ref().map_or([0.0, 0.0], |d| d.grab_offset);
-                let on_start = n.handlers.on_drag_start.clone().or_else(|| dual.as_ref().and_then(|d| d.on_start.clone()));
-                let on_end = n.handlers.on_drag_end.clone().or_else(|| dual.as_ref().and_then(|d| d.on_end.clone()));
+                let grab = dual_ref.map_or([0.0, 0.0], |d| d.grab_offset);
+                let on_start = n.handlers.on_drag_start.clone().or_else(|| dual_ref.and_then(|d| d.on_start.clone()));
+                let on_end = n.handlers.on_drag_end.clone().or_else(|| dual_ref.and_then(|d| d.on_end.clone()));
                 (rect, bounds, grab, on_start, on_end)
             }
-            None => match dual {
-                Some(d) => (d.rect, d.bounds, d.grab_offset, d.on_start, d.on_end),
+            None => match dual_ref {
+                Some(d) => (d.rect, d.bounds, d.grab_offset, d.on_start.clone(), d.on_end.clone()),
                 None => ([at.0, at.1, 0.0, 0.0], [at.0, at.1, 0.0, 0.0], [0.0, 0.0], None, None),
             },
         };
@@ -346,6 +369,117 @@ impl RuntimeCore {
             press: at,
         });
         true
+    }
+
+    /// Whether this window currently holds an in-app payload drag suspended during an OS
+    /// `drag_out` excursion ([`crate::DragItem::resume_in_app`]).
+    #[inline]
+    #[doc(hidden)] pub fn has_suspended_app_drag(&self) -> bool {
+        self.pointer.app_drag.is_suspended()
+    }
+
+    /// Returns `Some(started_outside)` when this window has a suspended in-app payload drag,
+    /// indicating whether the OS excursion began outside the window's content viewport.
+    #[inline]
+    #[doc(hidden)] pub fn suspended_app_drag_started_outside(&self) -> Option<bool> {
+        self.pointer.app_drag.suspended.as_ref().map(|s| s.started_outside)
+    }
+
+    /// Whether the host sink holds a queued [`crate::DragOutcome::Resumed`] for this window's
+    /// currently suspended in-app payload drag.
+    #[doc(hidden)] pub fn has_pending_drag_end_resumed(&self) -> bool {
+        let Some(path) = self.pointer.app_drag.suspended_path() else {
+            return false;
+        };
+        self.pointer
+            .drag_ends
+            .borrow()
+            .iter()
+            .any(|(p, o)| *o == crate::DragOutcome::Resumed && p == path)
+    }
+
+    /// Resumes this window's suspended in-app payload drag under its original `AppDragId` without
+    /// re-firing `on_payload_drag_start`. Returns `false` when nothing is suspended or another
+    /// in-app drag is already globally active.
+    #[doc(hidden)] pub fn resume_suspended_app_drag(&mut self, at: Option<(f32, f32)>) -> bool {
+        if !self.pointer.app_drag.is_suspended() || super::global::is_globally_active() {
+            return false;
+        }
+        let Some(saved) = self.pointer.app_drag.suspended.take() else {
+            return false;
+        };
+        let _ = step_app_drag(&mut self.pointer.app_drag.phase, AppDragEvent::Resume);
+        super::global::publish_global(saved.active);
+        self.pointer.app_drag.reset_outside_handoff();
+        self.pointer.app_drag.needs_host_resume = true;
+        self.pointer.note_button_down(crate::PointerButton::Primary);
+        if let Some((x, y)) = at {
+            self.pointer.pos = Some((x, y));
+            self.app_drag_pointer_move(x, y);
+            self.drag_edge_scroll_moved(x, y);
+        }
+        true
+    }
+
+    /// Eagerly resumes a suspended in-app payload drag from the host loop before the queued
+    /// `Action::DragEnd(_, DragOutcome::Resumed)` runs on the next frame, preventing that queued
+    /// action from prematurely resuming a subsequent second OS excursion.
+    #[doc(hidden)] pub fn resume_suspended_app_drag_eager(&mut self) -> bool {
+        if !self.has_pending_drag_end_resumed() {
+            return false;
+        }
+        if self.resume_suspended_app_drag(None) {
+            self.pointer.app_drag.eager_resumes =
+                self.pointer.app_drag.eager_resumes.saturating_add(1);
+            return true;
+        }
+        false
+    }
+
+    /// Consumes the flag set when a suspended in-app drag transitioned back to `Dragging` so the
+    /// host re-captures pointer input and routes the current cursor position once.
+    #[inline]
+    #[doc(hidden)] pub fn take_needs_host_resume(&mut self) -> bool {
+        std::mem::take(&mut self.pointer.app_drag.needs_host_resume)
+    }
+
+    /// Handles `Action::DragEnd(path, DragOutcome::Resumed)` before `on_drag_end` runs.
+    /// Returns `(resumed_now, blocked_finish_path)`.
+    pub(crate) fn handle_suspended_app_drag_resumed(
+        &mut self,
+        path: &str,
+    ) -> (bool, Option<types::NodePath>) {
+        if self.pointer.app_drag.eager_resumes > 0 {
+            self.pointer.app_drag.eager_resumes -= 1;
+            return (false, None);
+        }
+        if self.pointer.app_drag.suspended_path() != Some(path) {
+            return (false, None);
+        }
+        if self.resume_suspended_app_drag(None) {
+            (true, None)
+        } else {
+            (false, self.take_suspended_app_drag_for_end(path))
+        }
+    }
+
+    /// Transitions a suspended in-app drag matching `path` to `Idle` when its OS excursion ended
+    /// without returning, returning the source path so the caller can deliver
+    /// `PayloadDragOutcome::HandedOff`.
+    pub(crate) fn take_suspended_app_drag_for_end(
+        &mut self,
+        path: &str,
+    ) -> Option<types::NodePath> {
+        if self.pointer.app_drag.suspended_path() != Some(path) {
+            return None;
+        }
+        self.pointer.app_drag.suspended = None;
+        self.pointer.app_drag.handoff = None;
+        let effects = step_app_drag(&mut self.pointer.app_drag.phase, AppDragEvent::Handoff);
+        effects.into_iter().find_map(|e| match e {
+            AppDragEffect::Finish { source_path, .. } => Some(source_path),
+            _ => None,
+        })
     }
 
     /// Executes a pending [`crate::Tx::handoff_drag_out`] request immediately after the calling

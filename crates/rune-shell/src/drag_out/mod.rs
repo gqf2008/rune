@@ -90,12 +90,38 @@ pub use rune_transfer::drag_out::{
     on_action: Option<rune_transfer::drag_out::OnDragAction>,
     done: Box<dyn FnOnce(DragOutcome)>,
 ) {
+    begin_with_hooks(window, start, snapshot, wake, on_action, None, done);
+}
+
+/// Like [`begin_with_action`], also cancelling with [`DragOutcome::Resumed`] when `resume_gate`
+/// reports pointer re-entry on platforms whose public OS drag API allows mid-press cancellation
+/// (Windows, Linux X11).
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(unix, not(target_os = "ios"), not(target_os = "android"))
+    )),
+    allow(unused_variables)
+)]
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
+#[doc(hidden)] pub fn begin_with_hooks(
+    window: &winit::window::Window,
+    start: DragOutStart,
+    snapshot: Option<DragImage>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    on_action: Option<rune_transfer::drag_out::OnDragAction>,
+    resume_gate: Option<rune_transfer::drag_out::ResumeGate>,
+    done: Box<dyn FnOnce(DragOutcome)>,
+) {
     #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11")))]
     let _ = &wake;
     #[cfg(target_os = "macos")]
     {
-        // Public `NSDraggingSource` does not report the destination's chosen operation mid-drag.
-        let _ = on_action;
+        // Public `NSDraggingSource` / `NSDraggingSession` neither report the destination's chosen
+        // operation mid-drag nor allow cancelling to return live pointer control mid-press.
+        let _ = (on_action, resume_gate);
         let picture = picture(&start.item, snapshot);
         rune_transfer::drag_out::macos::begin_in(
             || crate::platform::macos::content_view(window),
@@ -111,7 +137,17 @@ pub use rune_transfer::drag_out::{
             return done(DragOutcome::Cancelled);
         };
         let picture = picture(&start.item, snapshot);
-        rune_transfer::drag_out::windows::begin_with_action(
+        let should_resume: Option<rune_transfer::drag_out::ShouldResume> = resume_gate.map(|gate| {
+            let gate = std::cell::RefCell::new(gate);
+            Box::new(move || {
+                let Some((sx, sy)) = crate::platform::win32::pointer_position() else {
+                    return false;
+                };
+                let top = crate::platform::win32::top_window_at(sx, sy);
+                gate.borrow_mut().check(sx, sy, top)
+            }) as rune_transfer::drag_out::ShouldResume
+        });
+        rune_transfer::drag_out::windows::begin_with_hooks(
             hwnd as usize,
             window.scale_factor() as f32,
             start,
@@ -119,6 +155,7 @@ pub use rune_transfer::drag_out::{
             crate::platform::win32::drop_target::mute,
             |run| window.post_win32_deferred_action(run),
             on_action,
+            should_resume,
             done,
         );
     }
@@ -132,11 +169,12 @@ pub use rune_transfer::drag_out::{
         let picture = picture(&start.item, snapshot);
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
         if crate::platform::x11::window_ids(window).is_some() {
-            crate::platform::x11::drag_source::begin_drag_with_action(
-                window, start, picture, wake, on_action, done,
+            crate::platform::x11::drag_source::begin_drag_with_hooks(
+                window, start, picture, wake, on_action, resume_gate, done,
             );
             return;
         }
+        let _ = resume_gate;
         let scale = window.scale_factor() as f32;
         let offers = crate::platform::wayland::drag_source::mime::session_offers_from_item(&start.item);
         let actions_mask =

@@ -213,6 +213,8 @@ impl State {
         timestamp: u32,
     },
     EscapePressed,
+    /// Pointer re-entered a visible Rune window past the resume inset while button 1 stayed held.
+    ResumeInApp,
     SelectionRequest {
         requestor: u32,
         selection: u32,

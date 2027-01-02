@@ -474,21 +474,43 @@ impl RuntimeCore {
                     self.pointer.active_drag_bounds = None;
                     self.pointer.drag_image_request = None;
                 }
-                let moved_text = self.run_text_drag_os_end(app, &path, outcome, one);
+                let (resumed, blocked_end) = if outcome == crate::DragOutcome::Resumed {
+                    self.handle_suspended_app_drag_resumed(&path)
+                } else {
+                    (false, None)
+                };
+                let mut ran = self.run_text_drag_os_end(app, &path, outcome, one);
                 let fallback = self.pointer.app_drag.take_handoff_drag_end(&path);
-                let Some(f) = self
+                if let Some(f) = self
                     .node(&path)
                     .and_then(|n| n.handlers.on_drag_end.clone())
                     .or(fallback)
-                else {
-                    return moved_text;
-                };
-                if moved_text {
-                    one.chain_step(|one| f(app.states(), outcome, one));
-                } else {
-                    f(app.states(), outcome, one);
+                {
+                    if ran {
+                        one.chain_step(|one| f(app.states(), outcome, one));
+                    } else {
+                        f(app.states(), outcome, one);
+                    }
+                    ran = true;
                 }
-                true
+                let finish_path = blocked_end.or_else(|| {
+                    (outcome != crate::DragOutcome::Resumed)
+                        .then(|| self.take_suspended_app_drag_for_end(&path))
+                        .flatten()
+                });
+                if let Some(end_path) = finish_path {
+                    let mut ended = false;
+                    let end_outcome = rune_el::app_drag::PayloadDragOutcome::HandedOff;
+                    if ran {
+                        one.chain_step(|one| {
+                            ended = self.deliver_app_drag_end(app, &end_path, end_outcome, one);
+                        });
+                    } else {
+                        ended = self.deliver_app_drag_end(app, &end_path, end_outcome, one);
+                    }
+                    ran |= ended;
+                }
+                ran || resumed
             }
             Action::Files(event) => self.run_files(app, event, one),
             Action::AppDrag(event) => self.run_app_drag(app, *event, one),

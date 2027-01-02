@@ -63,6 +63,16 @@ pub(crate) fn ungrab_pointer(inner: &X11WindowInner) {
     xcb.sync().ok();
 }
 
+pub(crate) fn query_pointer(inner: &X11WindowInner) -> Option<(i32, i32, bool)> {
+    let root = inner.xconn.default_root().root;
+    let p = inner.xconn.xcb().query_pointer(root).ok()?.reply().ok()?;
+    p.same_screen.then_some((
+        i32::from(p.root_x),
+        i32::from(p.root_y),
+        p.mask.contains(xproto::KeyButMask::BUTTON1),
+    ))
+}
+
 pub(crate) fn set_aspect_ratio(inner: &X11WindowInner, ratio: Option<(i32, i32)>) {
     inner.state.lock().unwrap().aspect_ratio = ratio;
     inner.apply_normal_hints();

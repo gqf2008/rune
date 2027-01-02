@@ -543,6 +543,7 @@ impl Host {
                 rt.enable_async_system_fallbacks();
             }
             rt.set_os_drag(rune_transfer::drag_out::supported(wayland));
+            rt.set_os_drag_resume(rune_transfer::drag_out::supports_resume_in_app(wayland));
             rt.transparent = options.transparent;
             rt.track_marks = has_comp;
             rt.wall_start = Some(crate::time::now());
