@@ -38,6 +38,8 @@ mod bit;
 mod context;
 mod decode;
 mod dict;
+#[cfg(test)]
+mod dict_tests;
 mod error;
 mod huffman;
 #[cfg(feature = "std")]

@@ -117,6 +117,7 @@ pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2Error> {
 /// Decodes a WOFF2 font container into raw SFNT (TTF, OTF, or TTC) bytes, rejecting any input,
 /// declared SFNT size, Brotli stream expansion, or reconstructed output exceeding `max_bytes`.
 #[cfg(feature = "woff2")]
+#[inline(never)]
 pub fn decode_woff2_with_limit(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, Woff2Error> {
     if bytes.len() < 4 || !is_woff2(bytes) {
         return Err(Woff2Error::InvalidSignature);
@@ -208,6 +209,11 @@ fn warn_woff2_disabled_once() {
 
 /// Decodes a WOFF2 font for registration, emitting a one-time stderr warning when a WOFF2 font
 /// is dropped because the opt-in `woff2` Cargo feature is disabled.
+///
+/// Kept `#[cold] #[inline(never)]` so plain SFNT registration paths stay separate from the WOFF2
+/// and Brotli decoders under profile-guided `rune split`.
+#[cold]
+#[inline(never)]
 pub fn decode_woff2_for_registration(bytes: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     #[cfg(feature = "woff2")]
     {
@@ -226,6 +232,19 @@ pub fn decode_woff2_for_registration(bytes: &[u8], max_bytes: usize) -> Option<V
     }
 }
 
+#[cold]
+#[inline(never)]
+fn decode_shared_woff2(bytes: &[u8], max_bytes: usize) -> Option<Arc<[u8]>> {
+    decode_woff2_for_registration(bytes, max_bytes).map(Arc::from)
+}
+
+#[cold]
+#[inline(never)]
+fn decode_static_woff2(data: &[u8]) -> Option<FontBlob> {
+    let decoded = decode_woff2_for_registration(data, MAX_WOFF2_DECOMPRESSED_BYTES)?;
+    Some(FontBlob::from_vec(decoded))
+}
+
 /// Normalizes owned/shared font bytes for registration: passes raw SFNT bytes through untouched
 /// and decodes WOFF2 containers within `max_bytes`. Returns `None` on empty, oversized, or
 /// corrupt WOFF2 input.
@@ -234,7 +253,7 @@ pub fn decode_if_woff2(bytes: Arc<[u8]>, max_bytes: usize) -> Option<Arc<[u8]>> 
         return None;
     }
     if is_woff2(&bytes) {
-        decode_woff2_for_registration(&bytes, max_bytes).map(Arc::from)
+        decode_shared_woff2(&bytes, max_bytes)
     } else {
         Some(bytes)
     }
@@ -243,13 +262,16 @@ pub fn decode_if_woff2(bytes: Arc<[u8]>, max_bytes: usize) -> Option<Arc<[u8]>> 
 /// Normalizes a static embedded font slice for registration: zero-copy for SFNT slices, or
 /// decoded SFNT `Blob` when `data` is a WOFF2 container. Returns `None` on empty, oversized,
 /// or corrupt WOFF2 input.
+///
+/// Only the length and [`is_woff2`] checks run inline; WOFF2 decoding stays in a separate
+/// `#[cold] #[inline(never)]` function so SFNT-only launches do not pull the decoder into `main`.
+#[inline]
 pub fn normalize_static_font(data: &'static [u8]) -> Option<FontBlob> {
     if data.is_empty() || data.len() > MAX_WOFF2_DECOMPRESSED_BYTES {
         return None;
     }
     if is_woff2(data) {
-        let decoded = decode_woff2_for_registration(data, MAX_WOFF2_DECOMPRESSED_BYTES)?;
-        Some(FontBlob::from_vec(decoded))
+        decode_static_woff2(data)
     } else {
         Some(FontBlob::from_static(data))
     }
