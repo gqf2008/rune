@@ -127,7 +127,9 @@ fn form_view(s: &State, p: &Palette) -> El {
         );
     }
 
-    let label = if s.login_busy { "正在连接飞书开放平台…" } else { "连接飞书开放平台（Bot）" };
+    // Only show the connecting label for the bot connect action; a pending device-flow prompt
+    // shares `login_busy` but has its own status inside the device card below.
+    let label = if s.login_busy && s.device_prompt.is_none() { "正在连接飞书开放平台…" } else { "连接飞书开放平台（Bot）" };
     card = card.child(
         el().w_full().h(44.0).radius(8.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center()
             .key("login-connect")
