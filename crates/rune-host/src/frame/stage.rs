@@ -43,7 +43,7 @@ pub use rune_present::timing::stage::{
 #[doc(hidden)] pub use rune_present::timing::stage::{
     FrameStageScope, HostObservability, ObservationRegistration, ObservationSlot,
     OnFrameObservation, OnFrameStage, OnWindowFocus, OnWindowKey, OnWindowPointer, SharedWindowPointer, StageGuard, StageRegistration,
-    StageScopeGuard, WindowObservability, active, emit, mask_outer_scope, obs_active,
+    StageScopeGuard, StageTapGuard, WindowObservability, active, emit, enter_stage_tap, mask_outer_scope, obs_active,
 };
 pub use rune_present::timing::touch::{
     TouchEncodeSample, TouchEncodedTiming, TouchPresentStatus, TouchPresentTiming,

@@ -415,6 +415,11 @@ impl CpuPainter {
         FillReport::default()
     }
 
+    #[doc(hidden)]
+    pub fn fill_masks_for(&self, _atlas: &mut Atlas, _instances: &[rune_paint::Instance]) -> FillReport {
+        FillReport::default()
+    }
+
     #[doc(hidden)] pub fn upload_plan_for<'a>(
         &'a self,
         painted: &'a Painted,

@@ -328,6 +328,14 @@ impl CpuPainter {
         fill::fill_with_scratch(atlas, &|threads| Threads { pool: &self.pool, extra: (threads - 1).min(self.pool.threads() - 1) }, &mut scratch)
     }
 
+    /// Fills only queued glyph masks referenced by `instances`, leaving unreferenced masks pending.
+    #[doc(hidden)]
+    pub fn fill_masks_for(&self, atlas: &mut rune_text::Atlas, instances: &[rune_paint::Instance]) -> super::FillReport {
+        if !atlas.has_pending_fills() { return super::FillReport { threads: 1, ..super::FillReport::default() }; }
+        let mut scratch = self.fill_scratch.lock().unwrap_or_else(|e| e.into_inner());
+        fill::fill_for_instances_with_scratch(atlas, instances, &|threads| Threads { pool: &self.pool, extra: (threads - 1).min(self.pool.threads() - 1) }, &mut scratch)
+    }
+
     /// How a host with a retained surface updates it for `painted` on a `size` surface with row
     /// pitch `stride` bytes: when `painted` matches this painter's current generation, size, and
     /// stride with retained tile state intact and scrolled cleanly, returns the validated in-surface

@@ -420,6 +420,7 @@ impl Atlas {
     pub fn flush_all_fills_on_cpu(&mut self) -> bool { false }
     pub fn take_fills(&mut self) -> Vec<(usize, Vec<QueuedFill>)> { Vec::new() }
     pub fn take_cpu_fills(&mut self) -> Vec<(usize, Vec<QueuedFill>)> { Vec::new() }
+    pub fn take_cpu_fills_matching(&mut self, _keep: impl FnMut(usize, [u32; 4]) -> bool) -> Vec<(usize, Vec<QueuedFill>)> { Vec::new() }
     pub fn refill_gpu_masks(&mut self) {}
     pub fn invalidate_outlines(&mut self) { let _ = self.outlines.invalidate(); }
     pub fn has_gpu_masks(&self) -> bool { false }

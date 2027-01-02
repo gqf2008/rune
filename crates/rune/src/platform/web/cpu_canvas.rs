@@ -351,7 +351,7 @@ impl CpuCanvas {
         }
         self.scale = effective_scale;
         let start = crate::time::now();
-        self.painter.fill_masks(&mut app.rt_mut().text.atlas);
+        match &scaled { Some(s) => self.painter.fill_masks_for(&mut app.rt_mut().text.atlas, &s.instances), None => self.painter.fill_masks(&mut app.rt_mut().text.atlas) };
         let filled = crate::time::now();
         let effective_sync_caches = scaled.is_none() && sync_caches;
         let (painted, degraded, comp_animating) = if cpu_comp {
@@ -565,7 +565,7 @@ impl CpuCanvas {
         self.last_degraded = degraded;
         let put = crate::time::now();
         let measure = stats_wanted();
-        let Some((px, swizzle_us)) = self.upload_frame(&painted.rects, w, h, full_upload, allow_gl, measure) else {
+        let Some((px, swizzle_us)) = ({ let _p = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Present); self.upload_frame(&painted.rects, w, h, full_upload, allow_gl, measure) }) else {
             self.rgba_strip = Vec::new();
             self.size = (0, 0);
             self.last_degraded = false;

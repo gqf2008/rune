@@ -315,6 +315,11 @@ impl ApplicationHandler<Wake> for Browser {
                 return;
             }
             Wake::SyncTimer => { self.on_raf_stall_watchdog(event_loop); return; }
+            Wake::PostFirstFrame => {
+                if let Some(r) = &mut *self.running.borrow_mut() { r.flush_post_first_frame(); }
+                self.islands.flush_post_first_frame();
+                return;
+            }
             #[cfg(debug_assertions)]
             Wake::DevTeardown => { self.end(event_loop); return; }
             #[cfg(debug_assertions)]
@@ -400,7 +405,7 @@ impl ApplicationHandler<Wake> for Browser {
                 if self.resize_redraw.fired() { self.redraw(event_loop, false); }
                 return;
             }
-            Wake::Islands | Wake::SyncGroup(_) | Wake::SyncUrl | Wake::IslandResizeRedraw(_) | Wake::SyncTimer => return,
+            Wake::Islands | Wake::SyncGroup(_) | Wake::SyncUrl | Wake::IslandResizeRedraw(_) | Wake::SyncTimer | Wake::PostFirstFrame => return,
             #[cfg(debug_assertions)]
             Wake::DevTeardown | Wake::DevRebuild => return,
         }

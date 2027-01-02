@@ -677,8 +677,11 @@ pub(super) fn submit_gpu_frame(
         drop(frame);
         return SubmittedGpu { present_ok: false, copy: None };
     }
-    before_present();
-    side.gpu.queue.present(frame);
+    {
+        let _present = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Present);
+        before_present();
+        side.gpu.queue.present(frame);
+    }
     on_presented(side);
     if let Some((batch, poll_device)) = capture {
         finish_capture(batch, poll_device, frame_capture.sink());

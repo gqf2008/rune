@@ -573,6 +573,44 @@ impl Running {
             let ([top, bottom, layout_h], displaced) = bridge_visual.unwrap_or(([0.0; 3], false));
             sync_visual_viewport(&self.input.handle, top, bottom, layout_h, app_handles_keyboard, displaced);
         }
+        if web_math::first_frame::should_defer_a11y_sync(self.presented, self.input.document, focus) {
+            self.first_frame.defer_a11y();
+        } else {
+            self.sync_a11y_and_families();
+        }
+        // `Tx::announce`: the page's own live regions say it, as the native tree's announcer does.
+        for (words, how) in self.app.rt_mut().host.announcement.drain_pending_for_cursor(&mut self.input.announced) {
+            announce_a11y(&self.input.handle, &words, how == crate::LiveRegion::Assertive);
+        }
+        let rt = self.app.rt();
+        if self.input.document {
+            let page = (rt.page_height().ceil(), rt.has_focus());
+            if self.input.page.replace(page) != Some(page) {
+                sync_page(&self.input.handle, page.0, page.1);
+            }
+            // A horizontal viewport Rune scrolled (a wheel or a key on desktop) moves the mirror's
+            // container to match; one the browser scrolled already says where it is.
+            let handle = &self.input.handle;
+            let next = rt.page_scroll_x();
+            for (path, x, rtl) in &next {
+                let known = self.input.scroll_x.iter().find(|(p, _, _)| p == path).map(|(_, x, rtl)| (*x, *rtl));
+                if known.is_none_or(|(kx, krtl)| (kx - x).abs() > 0.5 || krtl != *rtl) {
+                    sync_scroll_x(handle, path, *x, *rtl);
+                }
+            }
+            self.input.scroll_x = next;
+        }
+        if focus && !dismiss_keyboard && !matches!(self.app.rt().native_view_focus_owner(), crate::native_view::focus::KeyboardOwner::Hosted { .. }) {
+            activate(&self.input.handle);
+        }
+        self.sync_pointer_lock();
+    }
+
+    /// Syncs resolved font families, computes the web accessibility mirror frame event (scanning
+    /// the committed tree on first build), and updates focus-a11y. Deferred past Frame 0 present
+    /// in app mode (`!document`) and flushed in the next task or before the first input event.
+    pub(super) fn sync_a11y_and_families(&mut self) {
+        let rt = self.app.rt();
         if !self.input.document {
             let (sans, mono) = rt.font_families();
             let font_epoch = rt.text.text_epoch();
@@ -605,32 +643,6 @@ impl Running {
         self.run_a11y_schedule(event);
         // An app's focus, for a reader: the browser's focus stays on the canvas or its text field.
         self.sync_focus_a11y();
-        // `Tx::announce`: the page's own live regions say it, as the native tree's announcer does.
-        for (words, how) in self.app.rt_mut().host.announcement.drain_pending_for_cursor(&mut self.input.announced) {
-            announce_a11y(&self.input.handle, &words, how == crate::LiveRegion::Assertive);
-        }
-        let rt = self.app.rt();
-        if self.input.document {
-            let page = (rt.page_height().ceil(), rt.has_focus());
-            if self.input.page.replace(page) != Some(page) {
-                sync_page(&self.input.handle, page.0, page.1);
-            }
-            // A horizontal viewport Rune scrolled (a wheel or a key on desktop) moves the mirror's
-            // container to match; one the browser scrolled already says where it is.
-            let handle = &self.input.handle;
-            let next = rt.page_scroll_x();
-            for (path, x, rtl) in &next {
-                let known = self.input.scroll_x.iter().find(|(p, _, _)| p == path).map(|(_, x, rtl)| (*x, *rtl));
-                if known.is_none_or(|(kx, krtl)| (kx - x).abs() > 0.5 || krtl != *rtl) {
-                    sync_scroll_x(handle, path, *x, *rtl);
-                }
-            }
-            self.input.scroll_x = next;
-        }
-        if focus && !dismiss_keyboard && !matches!(self.app.rt().native_view_focus_owner(), crate::native_view::focus::KeyboardOwner::Hosted { .. }) {
-            activate(&self.input.handle);
-        }
-        self.sync_pointer_lock();
     }
 
     fn run_a11y_schedule(&mut self, event: crate::runtime::web_a11y::schedule::ScheduleEvent) {

@@ -755,6 +755,75 @@ const canvas = page.locator('canvas[data-rune-canvas]'); // not `canvas`: strict
 await canvas.click();
 ```
 
+### First-frame timing and budget
+
+For the first 3 drawn frames by default, Rune emits User Timing `performance.measure` entries from
+its existing frame-stage and frame-profile scopes (no `frame-profile` Cargo feature required).
+Each entry records `detail: { frame }` (zero-based drawn frame index); skipped, covered, or
+unchanged frames do not consume the budget, and once the budget reaches zero steady-state frames
+make no timing calls:
+
+| Measure name | Phase |
+| --- | --- |
+| `rune:frame:poll` | `AppSpec.poll` and follow-up poll rounds |
+| `rune:frame:commit` | Tree commit (inclusive of nested `view`, `layout`, and `apply`) |
+| `rune:frame:view` | App `view` build |
+| `rune:frame:layout` | Layout and nested text measurement |
+| `rune:frame:apply` | Applying committed layout, scroll, focus, and motion state |
+| `rune:frame:paint-build` | Building draw instances from the committed tree |
+| `rune:frame:cpu-paint` | CPU-first rasterization (inclusive of nested `present` on CPU frames) |
+| `rune:frame:gpu-encode` | GPU command encoding once drawing on WebGPU |
+| `rune:frame:present` | CPU canvas `putImageData` / WebGL2 blit, or GPU `queue.present` |
+
+Because phases nest (`view`, `layout`, and `apply` inside `commit`; `present` inside `cpu-paint` on
+CPU frames), inspect them as a flamechart in DevTools or subtract child spans instead of summing
+every entry. Override the frame count before startup with `globalThis.__runeFrameMeasures`: `false`
+or `0` disables measures, `true` traces every drawn frame, and a positive number `N` traces the
+first `Math.floor(N)` drawn frames.
+
+```js
+performance.getEntriesByType('measure')
+  .filter((e) => e.name.startsWith('rune:frame:'))
+  .map(({ name, startTime, duration, detail }) => ({ frame: detail?.frame, name, startTime, duration }));
+```
+
+**Deferred first-frame work.** Before the first frame presents, Rune keeps non-visual work off the
+critical path:
+
+- **Boot-capped HiDPI glyph masks:** When `CpuFirst` paints a temporary boot frame below native DPR
+  (`<= 1.25x`, `<= 2.0M` px), the CPU painter fills only the glyph masks referenced by that scaled
+  frame. Native-scale glyph masks stay queued for WebGPU's `FillPass` or a later native-scale CPU
+  frame.
+- **App-mode accessibility and font-family sync:** Outside `App::web_document()`, the initial
+  accessibility mirror cache scan, live-region digest, font-family DOM sync, and focus-mirror update
+  wait until a zero-delay task after the first present (and flush immediately before the first
+  post-present input event or assistive-tech demand). `App::web_document()` stays synchronous so
+  static-snapshot hand-off sees the mirror at once.
+- **Custom-shader prewarming:** `App::prewarm_shaders` and `Tx::prewarm_shader` requests are queued
+  during Frame 0 and compiled after the first present.
+- **Already lazy or post-present:** Hit-test grids and packed hit lists build lazily on first query;
+  `Tx::prepare_text`, `App::font_url_later`, page font sharing, and input-path warmup run after the
+  first present.
+
+**Budget and settings that lower it.** Aim to keep the first frame's main-thread CPU time below the
+browser's 50 ms long-task threshold (and well inside a 100 ms cold-interaction target on your
+target hardware); measure your own app's split with `rune:frame:*` and adjust:
+
+- `App::cpu_first(CpuFirst::Auto)` (default): paints Frame 0 on the capped CPU canvas instead of
+  blocking on WebGPU adapter/device/pipeline startup.
+- `App::on_ready`: start network fetches, indexing, and secondary state after Frame 0 presents, and
+  land early updates with `tx.instant()`.
+- `App::layout_seed`: persist first-frame layout reads across launches so Frame 0 builds the view
+  once instead of re-committing after measurement.
+- `App::font_url_later`, `App::font_url_on_demand`, and `App::font_url_for`: keep fonts that Frame 0
+  does not draw off startup download and parsing.
+- `App::prewarm_effects` and `App::prewarm_shaders`: keep optional GPU pipeline prewarming scoped to
+  effects and shaders the app actually uses.
+- `App::srgb_blend(true)`: avoids linear-light degradation/conversion overhead when matching CSS
+  gamma-space blending on the CPU canvas.
+- `virtual_rows`, `memo`, and `El::viewport_text_fill`: mount only visible rows and keep long
+  multi-line text inputs bounded to the viewport on Frame 0.
+
 ## Panics on `wasm32` (`runepanic`)
 
 During startup (`App::run`, `App::try_run`, and `rune::web::mount_island`), Rune installs a

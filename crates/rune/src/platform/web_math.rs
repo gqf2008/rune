@@ -10,6 +10,7 @@ pub(crate) mod click_through;
 pub(crate) mod cpu_canvas;
 pub(crate) mod document_band;
 pub(crate) mod draw_mode;
+pub(crate) mod first_frame;
 pub(crate) mod focus_policy;
 pub(crate) mod gpu_recovery;
 pub(crate) mod handover_machine;

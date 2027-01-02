@@ -671,7 +671,7 @@ impl IslandManager {
                 suspended: initial_suspended, frame_touch: web_math::present::WebFrameTouch::Full, raf_wake: web_math::raf_wake::initial_web_raf_state(slot.occluded, !doc_visible), embedded, document: false,
                 presented: false, cpu_blocked_on_gpu: false, last_presented: None,
                 window_key, window_handle, owns_gpu_device, shares_gpu_device, gpu_device_lost: false, on_ready,
-                first_ready: web_math::ready::WebFirstReady::default(), ready_alive: Rc::new(std::cell::Cell::new(true)), initial_covered_polled: false,
+                first_ready: web_math::ready::WebFirstReady::default(), first_frame: super::super::frame::new_first_frame(), ready_alive: Rc::new(std::cell::Cell::new(true)), initial_covered_polled: false,
                 frame_reports, observability,
                 late_fonts, fonts: spec_fonts, band: None, size: physical, cursor,
                 lifecycle,

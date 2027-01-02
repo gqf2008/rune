@@ -72,6 +72,13 @@ impl CpuPainter {
         self.0.fill_masks(atlas)
     }
 
+    /// Fills only queued glyph masks referenced by `instances`, leaving unreferenced masks pending.
+    #[doc(hidden)]
+    #[inline]
+    pub fn fill_masks_for(&self, atlas: &mut rune_text::Atlas, instances: &[rune_paint::Instance]) -> FillReport {
+        self.0.fill_masks_for(atlas, instances)
+    }
+
     /// Paints `scene` into `target`, reusing unchanged tiles from the previous frame.
     #[inline]
     pub fn paint(&mut self, scene: &Scene<'_>, target: &mut Target<'_>) -> Result<Painted, NeedsGpu> {

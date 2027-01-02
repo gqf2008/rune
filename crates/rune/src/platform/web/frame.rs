@@ -15,6 +15,8 @@ use super::{Browser, Running, Wake, after, draw::HandingOver, full_faces, gpu::{
 mod loops;
 mod quiet;
 pub(super) mod raf_stall;
+mod trace;
+pub(super) use trace::new_first_frame;
 pub(super) use super::panic_hook::run_with_island_recovery;
 pub(super) use super::surface::{CPU_MAX_DIM, ResizeRedraw, band_css, set_band_height};
 
@@ -42,8 +44,9 @@ impl<'a> WebFrameHost<'a> {
         reclaim_was_untouched: bool,
     ) -> Self {
         let frame_scope = r.observability.enter_frame(&mut r.frame_reports);
+        let trace_scope = trace::FrameTraceScope::enter(&r.first_frame, matches!(r.draw, Draw::Cpu { .. } | Draw::HandingOver(_)));
         Self {
-            r, window, proxy, frame_scope, first_presented_at: None, non_ambient_drawn_at: None,
+            r, window, proxy, frame_scope, trace_scope, first_presented_at: None, non_ambient_drawn_at: None,
             now: None, commits: 0, had_input: false, ran_loop_step: false, loop_needs_input_sync: false, urgent_frame: false, in_canvas_animating: false, looped: None, reblend_tried: None,
             touch: web_math::present::WebFrameTouch::Untouched,
             frame_decision: web_math::present::WebFrameDecision::Full,
@@ -61,6 +64,7 @@ struct WebFrameHost<'a> {
     window: &'a Arc<Window>,
     proxy: &'a EventLoopProxy<Wake>,
     frame_scope: crate::frame::stage::FrameStageScope,
+    trace_scope: trace::FrameTraceScope,
     first_presented_at: Option<Instant>,
     non_ambient_drawn_at: Option<Instant>,
     now: Option<Instant>,
@@ -572,6 +576,7 @@ impl FrameHost for WebFrameHost<'_> {
         let now = self.now.unwrap_or(submitted);
         // Close `Redraw` and the thread-local stage scope before encoded delivery and before
         // post-report work (`sync_band`, `sync_web_images`, `inspect_frame`, `on_ready`).
+        self.trace_scope.finish(&mut self.r.first_frame, self.drawn || self.flip_drawn);
         let saved = self.frame_scope.saved_attempt();
         self.frame_scope.end();
         if self.drawn || self.flip_drawn {
@@ -599,6 +604,7 @@ impl FrameHost for WebFrameHost<'_> {
             crate::marks::mark("web.first.presented");
             self.r.input.presented(&self.r.shared);
             self.r.on_first_frame_presented();
+            self.r.schedule_post_first_frame(self.proxy);
             page_fonts::share_later(self.r.fonts, self.r.shared.clone());
             let proxy = self.proxy.clone();
             full_faces::fetch(

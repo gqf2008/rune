@@ -724,6 +724,10 @@ impl Running {
                 incoming.iter().cloned(),
             );
         }
+        if !self.presented {
+            if !self.prewarm_shaders.is_empty() { self.first_frame.defer_prewarm(); }
+            return;
+        }
         if let Draw::Gpu(side) = &mut self.draw {
             if !self.prewarm_shaders.is_empty()
                 && side.renderer.prewarm_shaders() != self.prewarm_shaders.as_slice()
