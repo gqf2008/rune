@@ -39,6 +39,11 @@ web-browser = ["dep:wasm-bindgen"]
 # browser's Canvas 2D platform face (`"Rune Platform"`), omits bundled web font bytes, and avoids
 # calling into `rune-font` so the linker drops it from the final `.wasm`. No effect on native or WASI.
 web-platform-text = ["web-browser"]
+# Opt-in Web (`wasm32-unknown-unknown`) split-chunk loading for the bundled cut-Inter fallback
+# faces when built with `scripts/web-build.sh --split` (`--cfg rune_wasm_split`). Keeps the three
+# `assets/web/first/Inter-*.ttf` payloads out of `main` until a run falls back to Inter or names
+# it. Inert outside `--split` browser builds or when `embedded-sans` is off.
+web-inter-split = []
 # Internal test hooks consumed by `rune-text`'s `[dev-dependencies]` integration tests.
 test-hooks = []
 

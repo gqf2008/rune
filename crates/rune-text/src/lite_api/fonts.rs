@@ -49,6 +49,12 @@ pub mod full_faces {
     pub fn set_embedded_inter_fetcher(_hook: EmbeddedInterFetcher) {}
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn set_cut_inter_loader(_hook: EmbeddedInterFetcher) {}
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn install_cut_inter() {}
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub fn embedded_inter() -> bool {
         false
     }

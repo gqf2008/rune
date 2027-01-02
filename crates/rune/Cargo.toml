@@ -430,6 +430,12 @@ split = ["dep:rune-split-macro"]
 # hidden text proxies, and focus in `main`. Inert outside `--split` browser builds; omit for
 # `App::web_document()` apps that need synchronous first-frame mirroring.
 web-a11y-split = ["full-runtime", "rune-runtime-a11y/web-a11y-split"]
+# Opt-in Web (`wasm32-unknown-unknown`) split-chunk loading for the bundled cut-Inter fallback
+# faces (~147 KB Brotli) when built with `scripts/web-build.sh --split` (`--cfg rune_wasm_split`).
+# Emits a lazy `rune-inter-fallback` chunk loaded on first fallback so apps registering their own
+# UI font keep `embedded-fonts` with zero Inter bytes in `main`. Inert outside `--split` browser
+# builds or when `embedded-sans` is off; omit for Inter-primary apps needing first-frame Inter.
+web-inter-split = ["full-runtime", "rune-text/web-inter-split"]
 # Linux and web (`wasm32`): spell check text fields (`El::spellcheck`) against Hunspell
 # dictionaries via `rune-hunspell` (MIT) on Linux and lazy `spell.wasm` on web, with
 # `rune-unicode` for word boundaries (installed system dictionaries on Linux, fetched

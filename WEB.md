@@ -357,6 +357,15 @@ text proxies, and focus in `main`. Leave `web-a11y-split` off for `App::web_docu
 need synchronous first-frame mirroring (if enabled anyway, document mode starts loading the chunk
 on mount and holds `[data-rune-static]` until the first flush).
 
+When an app registers its own UI sans font while keeping `embedded-fonts` (or `embedded-sans`) as a
+fallback, Rune defers registering the three bundled cut-Inter faces (~147 KB Brotli) until a run
+actually falls back to Inter or names it (default and mono-only apps still register Inter before
+the first frame). In `rune split --profile` builds, an app whose own font covers startup keeps
+those bytes out of `main` automatically. For explicit `--split` builds (without `--profile`),
+enable the opt-in `web-inter-split` feature on `rune` to place the cut-Inter faces in a lazy
+`rune-inter-fallback` chunk loaded on first fallback; leave it off for Inter-primary apps that
+need synchronous first-frame Inter.
+
 ### Wiring a split entrypoint with `rune::split::slot`
 
 Pair `#[rune::split("inspector")]` with `rune::split::slot` so deadlines, bounded retries,

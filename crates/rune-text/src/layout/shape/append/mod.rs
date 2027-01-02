@@ -473,6 +473,7 @@ impl TextSystem {
         if self.shaped_epoch != epoch_before
             || self.font_state.fonts.mutation_epoch() != font_epoch_before
         {
+            self.flush_font_effects();
             return None;
         }
 

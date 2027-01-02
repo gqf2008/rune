@@ -272,13 +272,86 @@ pub fn native_inter_blob(index: usize) -> &'static Blob {
 #[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
 static EMBEDDED_INTER_BLOBS: OnceLock<[Blob; EMBEDDED_INTER_COUNT]> = OnceLock::new();
 
+/// Initializes and returns the cached `FontBlob` handles for all three bundled cut-Inter faces
+/// (Regular, Medium, SemiBold). Kept `#[cold] #[inline(never)]` so `EMBEDDED_INTER_BYTES` stays
+/// isolated from the launch path in `rune split --profile` and inside the `rune-inter-fallback`
+/// chunk under `web-inter-split` + `--cfg rune_wasm_split`.
+#[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
+#[cold]
+#[inline(never)]
+pub fn init_embedded_inter_blobs() -> &'static [Blob; EMBEDDED_INTER_COUNT] {
+    EMBEDDED_INTER_BLOBS.get_or_init(|| EMBEDDED_INTER_BYTES.map(Blob::from_static))
+}
+
+/// Returns the cached cut-Inter `FontBlob` handles if already initialized, without referencing
+/// `EMBEDDED_INTER_BYTES`.
+#[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
+#[inline]
+pub fn ready_embedded_inter_blobs() -> Option<&'static [Blob; EMBEDDED_INTER_COUNT]> {
+    EMBEDDED_INTER_BLOBS.get()
+}
+
 /// Returns the cached `FontBlob` handle for cut-Inter face `index` (`0..3`: Regular, Medium,
 /// SemiBold) so shared and isolated collections share canonical blob IDs for O(1) detection.
 #[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
+#[cold]
+#[inline(never)]
 pub fn embedded_inter_blob(index: usize) -> &'static Blob {
-    let blobs = EMBEDDED_INTER_BLOBS
-        .get_or_init(|| EMBEDDED_INTER_BYTES.map(Blob::from_static));
-    &blobs[index]
+    &init_embedded_inter_blobs()[index]
+}
+
+/// Registers already-initialized cut-Inter `blobs` into `collection` with canonical `Inter`
+/// family metadata and `faces` weight overrides, without referencing `EMBEDDED_INTER_BYTES`.
+#[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
+pub fn register_embedded_inter_blobs_into(
+    collection: &mut Collection,
+    blobs: &[Blob; EMBEDDED_INTER_COUNT],
+    faces: &[face_weights::FaceWeights],
+) -> Vec<FamilyId> {
+    let mut registered = Vec::with_capacity(EMBEDDED_INTER_COUNT);
+    for (i, &weight) in BUNDLED_INTER_WEIGHTS.iter().enumerate() {
+        let mut added = face_weights::register_canonical_blob_with(
+            collection,
+            blobs[i].clone(),
+            BUNDLED_INTER_FAMILY,
+            weight,
+            faces,
+        );
+        rune_core::sort::small_sort_unstable_by(&mut added, |a, b| a < b);
+        registered.extend(added);
+    }
+    registered
+}
+
+/// Registers cut-Inter into `collection` only if [`init_embedded_inter_blobs`] has already run,
+/// avoiding any static reference to `EMBEDDED_INTER_BYTES`.
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    rune_wasm_split,
+    feature = "web-inter-split",
+    any(feature = "embedded-sans", test, feature = "test-hooks"),
+))]
+fn try_register_ready_embedded_inter(
+    collection: &mut Collection,
+    faces: &[face_weights::FaceWeights],
+) -> Option<Vec<FamilyId>> {
+    let blobs = ready_embedded_inter_blobs()?;
+    Some(register_embedded_inter_blobs_into(collection, blobs, faces))
+}
+
+/// Initializes and registers all three bundled cut-Inter faces into `collection`.
+#[cfg(all(
+    any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")),
+    not(all(target_arch = "wasm32", target_os = "unknown", rune_wasm_split, feature = "web-inter-split")),
+))]
+#[cold]
+#[inline(never)]
+pub fn register_embedded_inter_into(
+    collection: &mut Collection,
+    faces: &[face_weights::FaceWeights],
+) -> Vec<FamilyId> {
+    register_embedded_inter_blobs_into(collection, init_embedded_inter_blobs(), faces)
 }
 
 /// Whether `blob_id` matches one of the bundled cut-Inter faces (`0..3`), checked in O(1) against
@@ -361,24 +434,34 @@ pub fn register_web_boot_fonts_with(
         registered.extend(added);
     }
     // A web app's own fonts first: each embedded family fills in only when the app brought
-    // none of it, so bundled faces never stand in for the app's own. Full Inter faces are
-    // fetched on demand only once shaped text actually uses cut-Inter or explicitly names Inter.
+    // none of it, so bundled faces never stand in for the app's own. When the app supplies its
+    // own fonts without Inter, defer registering cut-Inter until `TextSystem` sees an unresolved
+    // or Inter sans slot or a shaped run actually falls back to Inter, keeping the cut-Inter
+    // bytes off the launch path. Under `web-inter-split` + `--cfg rune_wasm_split`, cut-Inter
+    // stays in the lazy `rune-inter-fallback` chunk even when `fonts` is empty.
     #[cfg(any(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"), any(test, feature = "test-hooks")))]
     let has_embedded_inter = if embed_inter
         && (fonts.is_empty()
             || family_aliases.resolve_id(collection, BUNDLED_INTER_FAMILY).is_none())
     {
-        for (i, &weight) in BUNDLED_INTER_WEIGHTS.iter().enumerate() {
-            let mut added = face_weights::register_canonical_blob_with(
-                collection,
-                embedded_inter_blob(i).clone(),
-                BUNDLED_INTER_FAMILY,
-                weight,
-                faces,
-            );
-            if fonts.is_empty() {
-                rune_core::sort::small_sort_unstable_by(&mut added, |a, b| a < b);
+        if fonts.is_empty() {
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_os = "unknown",
+                rune_wasm_split,
+                feature = "web-inter-split",
+            ))]
+            if let Some(added) = try_register_ready_embedded_inter(collection, faces) {
                 registered.extend(added);
+            }
+            #[cfg(not(all(
+                target_arch = "wasm32",
+                target_os = "unknown",
+                rune_wasm_split,
+                feature = "web-inter-split",
+            )))]
+            {
+                registered.extend(register_embedded_inter_into(collection, faces));
             }
         }
         true
