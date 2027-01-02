@@ -11,7 +11,7 @@ use rune_paint::{Instance, SpatialNode};
 use rune_present::FrameExecPath;
 use rune_render_core::draw::replay::SpatialFrameReplay;
 
-use super::hit::{StallHitHistory, StallPresentedPose};
+use super::hit::{StallHitHistory, StallHitStore, StallPresentedPose};
 use super::snapshot::{CommittedSpatialSnapshot, capture_pending_snapshot};
 use super::{
     StallFrameRecord, StallGate, StallHandoff, StallLeaseCore, TIMEOUT_RETRY, TurnOutcome,
@@ -51,7 +51,8 @@ pub(crate) struct StallPresent {
     last_revoke_drew: bool,
     revision: u64,
     drain_scratch: Vec<StallFrameRecord>,
-    hit_history: Option<StallHitHistory>,
+    hit_store: StallHitStore,
+    pending_main_present_slot: Option<Arc<PresentedTimeSlot>>,
 }
 
 impl StallPresent {
@@ -83,10 +84,25 @@ impl StallPresent {
         self.revision
     }
 
+    /// Attaches a `PresentedTimeSlot` to the main-thread drawable about to be presented when a
+    /// non-empty stall hit history is waiting to be superseded (or the prior superseding frame
+    /// was discarded by Metal). Zero-cost no-op on normal unstalled frames.
+    pub(crate) fn attach_main_present_slot(&mut self, frame: &rune_gpu::SurfaceTexture) {
+        self.pending_main_present_slot = None;
+        if !self.hit_store.needs_main_present_slot() {
+            return;
+        }
+        let slot = Arc::new(PresentedTimeSlot::default());
+        if present_slot::attach(frame, Arc::clone(&slot)) {
+            self.pending_main_present_slot = Some(slot);
+        }
+    }
+
     fn shutdown(&mut self) -> super::RevokeOutcome {
         self.lease_active = false;
         self.last_handoff = None;
-        self.hit_history = None;
+        self.hit_store.clear();
+        self.pending_main_present_slot = None;
         let outcome = self
             .core
             .take()
@@ -321,8 +337,27 @@ impl Host {
         if self.stall_present.lease_active {
             self.revoke_stall_present();
         }
-        // A new main-thread frame just finished presenting, superseding any prior stall poses.
-        self.stall_present.hit_history = None;
+        // Retire any non-empty stall hit history instead of dropping it so pointer events queued
+        // during a slow handler or `view()` still match the pose shown before this frame scans out.
+        let main_slot = self.stall_present.pending_main_present_slot.take();
+        let anchor = self.clock.last();
+        let period = self
+            .win
+            .as_ref()
+            .and_then(|l| l.native.pacing.as_ref())
+            .map_or(Duration::from_micros(16_667), |p| p.hw_period())
+            .clamp(Duration::from_millis(2), Duration::from_millis(100));
+        let lead = anchor.saturating_duration_since(submitted).min(period);
+        let superseded_fallback_at = if hidden_frame {
+            submitted
+        } else {
+            submitted.checked_add(lead).unwrap_or(submitted)
+        };
+        self.stall_present.hit_store.retire_active(
+            submitted,
+            superseded_fallback_at,
+            if hidden_frame { None } else { main_slot },
+        );
         let enabled = off_thread_redraw_enabled();
         if !enabled {
             return;
@@ -367,7 +402,6 @@ impl Host {
         if !gate.eligible() {
             return;
         }
-        let anchor = self.clock.last();
         let rev = self.stall_present.next_revision();
         let size = (l.config.width, l.config.height);
         let vp = [0.0, 0.0, size.0 as f32, size.1 as f32];
@@ -390,14 +424,14 @@ impl Host {
         let hit_history = (snapshot.rows.len() > 1)
             .then(|| rt.spatial_pose_stamp())
             .flatten()
-            .map(|stamp| StallHitHistory::new(stamp, Arc::clone(&snapshot)));
-        let period = l
-            .native
-            .pacing
-            .as_ref()
-            .map_or(Duration::from_micros(16_667), |p| p.hw_period())
-            .clamp(Duration::from_millis(2), Duration::from_millis(100));
-        let lead = anchor.saturating_duration_since(submitted).min(period);
+            .map(|stamp| {
+                StallHitHistory::with_context(
+                    stamp,
+                    rt.spatial_pose_row_keys(),
+                    submitted,
+                    Arc::clone(&snapshot),
+                )
+            });
         let first_due = submitted + period + stall_grace(period);
         let has_layer_hook = l.native.present.is_some();
         let present_log = l.native.present_log.clone();
@@ -425,7 +459,7 @@ impl Host {
             first_due,
         );
         if armed {
-            self.stall_present.hit_history = hit_history;
+            self.stall_present.hit_store.set_active(hit_history);
         } else {
             self.stall_present.last_handoff = None;
             let _ = rune_gpu::set_metal_surface_off_main_lease(surface, false);
@@ -480,15 +514,15 @@ impl Host {
         }
         // Drop the snapshot immediately on the common unstalled path; keep it only when the worker
         // actually presented a frame so queued pointer events hit-test against what was on screen.
-        if self.stall_present.hit_history.as_ref().is_some_and(StallHitHistory::is_empty) {
-            self.stall_present.hit_history = None;
-        }
+        self.stall_present.hit_store.drop_empty_active();
     }
 
     /// Revokes any active lease and joins the helper thread (called before destroying the window,
     /// surface, or GPU device).
     pub(crate) fn shutdown_stall_present(&mut self) {
         if self.stall_present.core.is_none() && self.stall_present.thread.is_none() {
+            self.stall_present.hit_store.clear();
+            self.stall_present.pending_main_present_slot = None;
             return;
         }
         let outcome = self.stall_present.shutdown();
@@ -526,25 +560,28 @@ impl Host {
     /// input event's arrival timestamp, returning the saved committed pose to restore immediately
     /// after hit-testing. Zero locks and zero allocations when no stall frame was presented.
     pub(crate) fn enter_stall_hit_pose(&mut self) -> Option<SavedSpatialPose> {
-        self.stall_present.hit_history.as_ref()?;
-        if self
-            .stall_present
-            .core
-            .as_ref()
-            .is_some_and(|core| core.has_pending_records())
+        if self.stall_present.hit_store.is_empty() {
+            return None;
+        }
+        if self.stall_present.hit_store.has_active()
+            && self
+                .stall_present
+                .core
+                .as_ref()
+                .is_some_and(|core| core.has_pending_records())
         {
             self.drain_stall_present_records();
         }
-        let history = self.stall_present.hit_history.as_mut()?;
-        if history.is_empty() {
+        if !self.stall_present.hit_store.has_any_frames() {
             return None;
         }
         let rt = self.app.rt_mut();
-        if rt.spatial_pose_stamp() != Some(history.stamp) {
-            self.stall_present.hit_history = None;
-            return None;
-        }
-        history.apply_to(rt, crate::input::time::current(), present_slot::media_clock)
+        self.stall_present.hit_store.apply_to(
+            rt,
+            crate::input::time::current(),
+            crate::time::now(),
+            present_slot::media_clock,
+        )
     }
 
     fn apply_stall_present_records(&mut self, records: &[StallFrameRecord]) {
@@ -570,13 +607,11 @@ impl Host {
                         .push_pending(drawable_seq, frame_seq);
                 }
             }
-            if let Some(history) = self.stall_present.hit_history.as_mut() {
-                history.push(StallPresentedPose {
-                    sample_at: rec.sample_at,
-                    fallback_visible_at: rec.present_returned.max(rec.sample_at),
-                    presented_slot: rec.presented_slot.clone(),
-                });
-            }
+            self.stall_present.hit_store.push_active(StallPresentedPose {
+                sample_at: rec.sample_at,
+                fallback_visible_at: rec.present_returned.max(rec.sample_at),
+                presented_slot: rec.presented_slot.clone(),
+            });
         }
     }
 }

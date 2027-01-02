@@ -27,6 +27,8 @@ use crate::frame::present_time::slot::PresentedTimeSlot;
 use crate::time::Instant;
 
 pub(crate) mod hit;
+#[cfg(test)]
+mod hit_tests;
 #[cfg(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop")))]
 mod macos;
 pub(crate) mod quads;
@@ -542,6 +544,13 @@ impl<T> StallLeaseCore<T> {
 #[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
 #[derive(Default)]
 pub(crate) struct StallPresent;
+
+#[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
+impl StallPresent {
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn attach_main_present_slot(&mut self, _frame: &rune_gpu::SurfaceTexture) {}
+}
 
 #[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
 impl super::Host {
