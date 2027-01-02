@@ -67,7 +67,6 @@ import java.io.InputStream
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.Locale
-import java.util.function.Consumer
 import org.json.JSONObject
 
 /**
@@ -184,7 +183,6 @@ open class RuneView @JvmOverloads constructor(
     private var destroyed = false
     private var componentCallbacks: ComponentCallbacks2? = null
     private var clockReceiver: BroadcastReceiver? = null
-    private var crossWindowBlurListener: Any? = null
     private var accessibilitySettingsObserver: ContentObserver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetwork: Network? = null
@@ -540,7 +538,6 @@ open class RuneView @JvmOverloads constructor(
             applyExcludeFromCapture()
         }
         colorSchemeApplied = applySystemBarAppearance()
-        registerCrossWindowBlurListener()
         registerAccessibilityObservers()
         registerNetworkCallback()
         registerTimeFormatReceiver()
@@ -562,7 +559,6 @@ open class RuneView @JvmOverloads constructor(
         unregisterNetworkCallback()
         unregisterTimeFormatReceiver()
         unregisterAccessibilityObservers()
-        unregisterCrossWindowBlurListener()
         exitAutofillSession()
         selectionOverlay?.dismissAll()
         spellChecker?.releaseSession()
@@ -1212,57 +1208,20 @@ open class RuneView @JvmOverloads constructor(
         }
     }
 
-    private fun readCrossWindowBlurEnabled(): Boolean? {
-        if (Build.VERSION.SDK_INT < 31) return null
-        val wm = context.getSystemService(WindowManager::class.java) ?: return null
-        return try {
-            wm.isCrossWindowBlurEnabled
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun syncSystemAppearance(blurEnabledOverride: Boolean? = null) {
+    private fun syncSystemAppearance() {
         if (detached) return
         val accent = resolveThemeColor(android.R.attr.colorAccent)
         val selection = resolveThemeColor(android.R.attr.textColorHighlight)
-        val blur = blurEnabledOverride ?: readCrossWindowBlurEnabled()
+        // Cross-window blur only governs blurring behind the window (e.g. disabled in battery
+        // saver), so do not report it as reduced transparency for in-window backdrop blur.
         nativeSystemAppearance(
             accent != null,
             accent ?: 0,
             selection != null,
             selection ?: 0,
-            blur != null,
-            blur ?: true,
+            false,
+            true,
         )
-    }
-
-    private fun registerCrossWindowBlurListener() {
-        if (Build.VERSION.SDK_INT < 31 || crossWindowBlurListener != null) return
-        val wm = context.getSystemService(WindowManager::class.java) ?: return
-        val listener = Consumer<Boolean> { enabled ->
-            syncSystemAppearance(blurEnabledOverride = enabled)
-        }
-        try {
-            wm.addCrossWindowBlurEnabledListener(listener)
-            crossWindowBlurListener = listener
-        } catch (_: Throwable) {
-            // Ignore WindowManager environments that refuse blur listeners.
-        }
-    }
-
-    private fun unregisterCrossWindowBlurListener() {
-        val listener = crossWindowBlurListener ?: return
-        crossWindowBlurListener = null
-        if (Build.VERSION.SDK_INT < 31) return
-        val wm = context.getSystemService(WindowManager::class.java) ?: return
-        @Suppress("UNCHECKED_CAST")
-        val consumer = listener as? Consumer<Boolean> ?: return
-        try {
-            wm.removeCrossWindowBlurEnabledListener(consumer)
-        } catch (_: Throwable) {
-            // Ignore teardown races.
-        }
     }
 
     private fun readAnimatorDurationScale(): Float? {
@@ -3745,7 +3704,6 @@ open class RuneView @JvmOverloads constructor(
         unregisterNetworkCallback()
         unregisterTimeFormatReceiver()
         unregisterAccessibilityObservers()
-        unregisterCrossWindowBlurListener()
         exitAutofillSession()
         selectionOverlay?.dismissAll()
         spellChecker?.close()

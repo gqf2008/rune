@@ -303,10 +303,11 @@ unsafe extern "C" {
 }
 
 /// Whether the system asks apps to reduce transparency: macOS/iOS Reduce Transparency
-/// (Accessibility > Display), Windows' Transparency effects turned off, Linux's XDG Settings
-/// portal `org.freedesktop.appearance` `reduced-transparency`, or Android's
-/// `WindowManager.isCrossWindowBlurEnabled` (API 31+). `RUNE_REDUCE_TRANSPARENCY=1` reports it on,
-/// for captures and checks.
+/// (Accessibility > Display), Windows' Transparency effects turned off, or Linux's XDG Settings
+/// portal `org.freedesktop.appearance` `reduced-transparency`. Android's
+/// `WindowManager.isCrossWindowBlurEnabled` (API 31+) is intentionally excluded because it only
+/// governs behind-window blur (and turns off under battery saver or unsupported devices), not
+/// in-window backdrop blur. `RUNE_REDUCE_TRANSPARENCY=1` reports it on, for captures and checks.
 #[doc(hidden)] pub fn reduced_transparency() -> bool {
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(v) = test_overrides::reduced_transparency() { return v; }
