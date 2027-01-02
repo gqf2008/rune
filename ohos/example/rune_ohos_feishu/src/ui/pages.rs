@@ -7,7 +7,7 @@ use crate::icons;
 use crate::mock_data;
 use crate::model::Contact;
 use crate::theme::{Palette, hx, mix};
-use crate::ui::common::{avatar, hairline, icon_button, icon_by_name, page_shell, tile, unread_badge};
+use crate::ui::common::{avatar, hairline, icon_button, icon_by_name, page_shell, tile};
 
 
 // ---- Search ----

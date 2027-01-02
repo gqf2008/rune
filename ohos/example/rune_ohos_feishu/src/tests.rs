@@ -220,3 +220,42 @@ fn app_sender_is_outgoing_even_with_own_open_id() {
     assert!(m.outgoing);
     assert_eq!(m.body, "想你想你呢");
 }
+
+#[test]
+fn device_flow_helpers_parse_prompt_and_poll_states() {
+    use crate::api::{DevicePoll, parse_device_auth, parse_device_poll};
+    assert_eq!(crate::api::base64_encode(b"cli_abc:secret"), "Y2xpX2FiYzpzZWNyZXQ=");
+    let auth = parse_device_auth(&json!({
+        "device_code": "dc_1",
+        "user_code": "ABCD-1234",
+        "verification_uri": "https://accounts.feishu.cn/oauth/v1/device/verify?flow_id=f1",
+        "verification_uri_complete": "https://accounts.feishu.cn/oauth/v1/device/verify?flow_id=f1&user_code=ABCD-1234",
+        "expires_in": 600,
+        "interval": 5
+    }))
+    .expect("device auth");
+    assert_eq!(auth.user_code, "ABCD-1234");
+    assert_eq!(auth.interval, 5);
+    assert!(auth.verification_uri_complete.contains("user_code=ABCD-1234"));
+    assert!(parse_device_auth(&json!({ "message": "Use verification_uri as returned" })).is_err());
+
+    match parse_device_poll(400, r#"{"error":"authorization_pending","error_description":"pending","code":20094}"#) {
+        Ok(DevicePoll::Pending) => {}
+        _ => panic!("expected pending"),
+    }
+    match parse_device_poll(400, r#"{"error":"slow_down","error_description":"slow","code":20095}"#) {
+        Ok(DevicePoll::SlowDown) => {}
+        _ => panic!("expected slow_down"),
+    }
+    match parse_device_poll(400, r#"{"error":"expired_token","error_description":"The device code has expired.","code":20096}"#) {
+        Err(e) => assert!(e.contains("expired") && e.contains("20096"), "{e}"),
+        _ => panic!("expected error"),
+    }
+    match parse_device_poll(200, r#"{"access_token":"u-1","refresh_token":"ur-1","expires_in":7200}"#) {
+        Ok(DevicePoll::Token { access_token, refresh_token }) => {
+            assert_eq!(access_token, "u-1");
+            assert_eq!(refresh_token.as_deref(), Some("ur-1"));
+        }
+        _ => panic!("expected token"),
+    }
+}

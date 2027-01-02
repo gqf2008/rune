@@ -136,30 +136,80 @@ fn form_view(s: &State, p: &Palette) -> El {
     );
     root = root.child(card);
 
-    // ---- Feishu OAuth authorization login ----
-    let oauth = col().w(326.0).mt(12.0).px(20.0).py(16.0).radius(12.0)
+    // ---- Feishu OAuth device-flow login (no redirect URL needed) ----
+    let mut oauth = col().w(326.0).mt(12.0).px(20.0).py(16.0).radius(12.0)
         .fill(p.list_bg).border(1.0, p.border).gap(8.0)
-        .child(text("飞书授权登录（OAuth · 个人身份）".to_string()).font(TextStyle::new(14.0, 600.0)).color(p.text))
+        .child(text("飞书授权登录（设备流 · 个人身份）".to_string()).font(TextStyle::new(14.0, 600.0)).color(p.text))
         .child(
-            text("先在开放平台「安全设置 → 重定向 URL」添加回调地址；点「打开授权页」在浏览器中授权，再把回调地址里的 code 粘贴到这里。".to_string())
+            text("无需配置回调地址：选一个 bot 的 App 凭证，点「获取授权码」，在浏览器 / 飞书 App 中确认显示的验证码即可自动登录。".to_string())
                 .font(TextStyle::new(11.0, 400.0)).color(p.text_muted).wrap().max_w_frac(1.0),
-        )
-        .child(field_label("重定向 URL（Redirect URI）", p))
-        .child(input_field(&s.oauth_redirect, "https://your-app.example/oauth/callback", "oauth-redirect", p))
-        .child(
-            el().w_full().h(38.0).radius(8.0).fill(p.input_bg).hover_fill(p.active).press_fill(p.active).center()
-                .key("oauth-open")
-                .on_press(|st: &mut State, tx: &mut rune::Tx| st.oauth_begin(tx))
-                .child(text("打开飞书授权页".to_string()).font(TextStyle::new(14.0, 500.0)).color(p.accent)),
-        )
-        .child(field_label("授权码（code）", p))
-        .child(input_field(&s.oauth_code, "粘贴回调地址中的 code 参数", "oauth-code", p))
-        .child(
-            el().w_full().h(40.0).radius(8.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center()
-                .key("oauth-finish")
-                .on_press(|st: &mut State, tx: &mut rune::Tx| st.oauth_finish(tx))
-                .child(text("完成授权并登录".to_string()).font(TextStyle::new(14.5, 600.0)).color(Color::WHITE)),
         );
+
+    // Saved bots whose App ID / App Secret can be reused for a user-identity login.
+    let bots: Vec<(String, String, String)> = s
+        .accounts
+        .iter()
+        .filter(|a| !a.app_id.trim().is_empty() && !a.app_secret.trim().is_empty())
+        .map(|a| (a.key.clone(), a.name.clone(), a.app_id.clone()))
+        .collect();
+    if !bots.is_empty() {
+        let cur_id = s.login_app_id.text.trim().to_string();
+        let mut chips = row().w_full().gap(6.0).wrap();
+        for (key, name, app_id) in bots {
+            let k = key.clone();
+            let selected = app_id == cur_id;
+            let (fill, fg) = if selected { (mix(51, 112, 255, 0.16), p.accent) } else { (p.cell_bg, p.text_dim) };
+            chips = chips.child(
+                el().px(9.0).py(5.0).radius(6.0).fill(fill).border(1.0, if selected { p.accent } else { p.border })
+                    .key(format!("oauth-bot-{key}"))
+                    .hover_fill(p.active).press_fill(p.active)
+                    .on_press(move |st: &mut State, tx: &mut rune::Tx| st.fill_creds_from_account(&k, tx))
+                    .child(text(name).font(TextStyle::new(12.0, 500.0)).color(fg).max_lines(1)),
+            );
+        }
+        oauth = oauth.child(field_label("选择 bot 的应用凭证", p)).child(chips);
+    }
+
+    match &s.device_prompt {
+        Some(prompt) => {
+            oauth = oauth
+                .child(
+                    col().w_full().items_center().py(10.0).radius(8.0).fill(p.cell_bg).gap(4.0)
+                        .child(text("验证码（user code）".to_string()).font(TextStyle::new(11.0, 400.0)).color(p.text_muted))
+                        .child(text(prompt.user_code.clone()).font(TextStyle::new(26.0, 700.0)).color(p.accent)),
+                )
+                .child(
+                    text(prompt.verification_uri_complete.clone())
+                        .font(TextStyle::new(10.5, 400.0)).color(p.text_dim).wrap().max_w_frac(1.0),
+                )
+                .child(
+                    el().w_full().h(40.0).radius(8.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center()
+                        .key("device-open")
+                        .on_press(|st: &mut State, tx: &mut rune::Tx| st.device_open(tx))
+                        .child(text("在浏览器打开授权页".to_string()).font(TextStyle::new(14.5, 600.0)).color(Color::WHITE)),
+                )
+                .child(
+                    row().w_full().items_center().gap(6.0)
+                        .child(el().size(7.0, 7.0).radius(4.0).fill(p.accent))
+                        .child(text("等待在浏览器 / 飞书 App 中确认授权…".to_string()).font(TextStyle::new(12.0, 500.0)).color(p.accent).grow(1.0).min_w(0.0)),
+                )
+                .child(
+                    el().w_full().h(36.0).radius(8.0).fill(p.input_bg).hover_fill(p.active).press_fill(p.active).center()
+                        .key("device-cancel")
+                        .on_press(|st: &mut State, tx: &mut rune::Tx| st.device_cancel(tx))
+                        .child(text("取消授权".to_string()).font(TextStyle::new(13.0, 500.0)).color(p.text_dim)),
+                );
+        }
+        None => {
+            let label = if s.login_busy { "正在获取授权码…" } else { "获取授权码（设备流 · 无需回调）" };
+            oauth = oauth.child(
+                el().w_full().h(42.0).radius(8.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center()
+                    .key("device-start")
+                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.device_begin(tx))
+                    .child(text(label.to_string()).font(TextStyle::new(14.5, 600.0)).color(Color::WHITE)),
+            );
+        }
+    }
     root = root.child(oauth);
 
     if !s.accounts.is_empty() {
@@ -196,9 +246,7 @@ fn input_field(edit: &rune::TextEdit, placeholder: &str, key: &'static str, p: &
                 .on_edit(move |st: &mut State| match key {
                     "login-app-id" => &mut st.login_app_id,
                     "login-app-secret" => &mut st.login_app_secret,
-                    "login-user-token" => &mut st.login_user_token,
-                    "oauth-redirect" => &mut st.oauth_redirect,
-                    _ => &mut st.oauth_code,
+                    _ => &mut st.login_user_token,
                 }),
         )
 }

@@ -21,16 +21,20 @@
   即可（支持多个 bot 账号保存与一键切换：我的 → 账号与连接 → 切换 / 添加机器人；同一时刻一个 bot 在线）。
   「添加 / 授权新 bot」可继续连接新的 bot。注意：`accounts.json` 目前明文保存在应用私有沙箱，正式分发应改用系统安全存储
   （鸿蒙 Asset Store Kit / Keychain / DPAPI / libsecret）或把 App Secret 放到服务端。
-- **飞书授权登录（OAuth，个人身份）**：在登录表单填写 App ID / App Secret、重定向 URL（需先在开放平台
-  「安全设置 → 重定向 URL」中配置），点「打开飞书授权页」在浏览器中通过
-  `https://accounts.feishu.cn/open-apis/authen/v1/authorize` 授权（scope 含 `offline_access`），把回调地址里的
-  `code` 粘贴回来点「完成授权并登录」；客户端用 `POST https://accounts.feishu.cn/oauth/v3/token` 换取
-  `access_token` + `refresh_token`，并调用 `authen/v1/user_info` 获取个人资料；access_token 过期时自动用
-  refresh_token 续期并把轮换后的 refresh_token 保存回 `accounts.json`。OAuth 账号以个人身份读取会话/消息/通讯录，
-  受权限范围限制（实时接收仍依赖机器人长连接，OAuth 账号使用定时刷新）。
-- **登录页**：飞书 Logo；App ID、App Secret、User Access Token 三个输入框；「连接飞书开放平台」按钮
-  （调用 `authen/v1/user_info` 或 `auth/v3/tenant_access_token/internal` + `bot/v3/info`）；
-  「先体验演示界面（无需登录）」进入离线示例；连接错误直接显示在卡片内。
+- **飞书授权登录（OAuth 设备流，个人身份，无需回调地址）**：与 lark-cli 相同的 RFC 8628 设备授权流程。
+  在登录表单的「飞书授权登录（设备流 · 个人身份）」卡片里，点选要授权哪个 bot 的 App ID / App Secret
+  （已保存的 bot 以胶囊列出，也可手动填写），点「获取授权码」；客户端用 Basic 认证调用
+  `POST https://accounts.feishu.cn/oauth/v1/device_authorization` 拿到 `user_code` 与 `verification_uri_complete`
+  并显示验证码，后台用 `POST https://open.feishu.cn/open-apis/authen/v2/oauth/token`
+  （`grant_type=urn:ietf:params:oauth:grant-type:device_code`）轮询；点「在浏览器打开授权页」在浏览器 / 飞书 App
+  中确认验证码后自动完成登录（不需要配置重定向 URL，也不需要粘贴 code）。成功后调用 `authen/v1/user_info`
+  获取个人资料，`refresh_token` 失效时用 `POST https://accounts.feishu.cn/oauth/v3/token` 续期并轮换保存。
+  OAuth 账号以个人身份读取会话 / 消息 / 通讯录，受开放平台已开通的用户身份权限限制（实时接收仍依赖机器人长连接，
+  OAuth 账号使用定时刷新；以用户身份发送消息需在开放平台开通 `im:message` 与 `im:message.send_as_user`）。
+- **登录页**：已保存的 bot 选择列表（点选即登录），「添加 / 授权新 bot」进入表单；表单含 App ID、App Secret、
+  User Access Token 三个输入框、「连接飞书开放平台（Bot）」按钮（调用 `authen/v1/user_info` 或
+  `auth/v3/tenant_access_token/internal` + `bot/v3/info`）以及「飞书授权登录（设备流）」卡片（选 bot 凭证 →
+  获取授权码 → 浏览器确认）；「先体验演示界面（无需登录）」进入离线示例；连接错误直接显示在卡片内。
 - **消息**：标题 + 扫一扫 / `+` 弹出菜单（发起群聊、添加联系人、扫一扫、我的日程）；搜索栏；筛选胶囊
   （全部 / 未读 / 单聊 / 群组）；会话列表（渐变首字头像、机器人标识、置顶、免打扰、未读数、置顶/静音图标）。
 - **聊天页**：返回、会话名称（群聊显示成员数）、`···` 会话信息页；时间分隔、系统提示、左右气泡
@@ -66,11 +70,13 @@
 | 通讯录成员 | `GET /contact/v3/users?department_id=0&department_id_type=open_department_id&page_size=50&user_id_type=open_id` |
 | 部门列表 | `GET /contact/v3/departments?parent_department_id=0&department_id_type=open_department_id&page_size=50` |
 | 事件长连接 | `POST /callback/ws/endpoint`（`{"AppID","AppSecret"}`）→ `wss://…`；`pbbp2.Frame` protobuf 二进制帧（ping / event / ack），接收 `im.message.receive_v1` |
+| 设备授权（OAuth） | `POST https://accounts.feishu.cn/oauth/v1/device_authorization`（Basic `AppID:AppSecret`，form `client_id` / `scope`）→ `device_code` / `user_code` / `verification_uri_complete` / `interval` / `expires_in` |
+| 设备令牌轮询 | `POST https://open.feishu.cn/open-apis/authen/v2/oauth/token`（`grant_type=urn:ietf:params:oauth:grant-type:device_code`、`device_code`、`client_id`、`client_secret`）；`authorization_pending` / `slow_down` 继续轮询，成功后返回 `access_token` + `refresh_token` |
 
-- **User Access Token**（`u-...`）：在飞书开放平台开发者后台通过 OAuth 授权（`authen/v1/authorize` →
-  `authen/v2/oauth/token`）获取，代表个人身份；需要 `im:chat:read`、`im:message`、`im:message:readonly`、
-  `im:message:send_as_user` / `im:message:send_as_bot`、`contact:user.base:readonly`、
-  `contact:department.base:readonly` 等权限（以开放平台实际开通为准）。示例优先使用该令牌。
+- **User Access Token**（`u-...`）：由登录页的设备流授权（或开放平台其他 OAuth 流程）获取，代表个人身份；
+  示例请求的 scope 为应用已开通的用户身份权限：`im:message`、`im:message:readonly`、`im:chat:read`、
+  `im:chat.members:read`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`offline_access`
+  （以开放平台实际开通为准）。也可以手动粘贴已有的 User Access Token。
 - **App ID / App Secret**：仅填写这两项时，示例获取 `tenant_access_token`，以应用（机器人）身份调用接口；
   只能看到机器人所在的会话，发送消息以应用身份发出。
 - 消息类型解析：`text`、`post`（富文本，含 `@` 提及替换与富文本段落展平）、`image`、`file`、`audio`、
@@ -182,8 +188,8 @@ rune_ohos_feishu/
 
 - 真实模式仅实现了拉取会话 / 历史消息 / 通讯录与发送文本消息；群聊创建、发送富媒体、搜索服务端消息、
   云文档 / 审批 / 日历等业务接口尚未接入（工作台应用为示例页面）。
-- 真实模式没有实现 OAuth 回调登录流程，需要在登录页粘贴开放平台获取的 User Access Token 或填写
-  App ID / App Secret。
+- 真实模式使用 OAuth 设备流登录（无需回调地址），未实现网页重定向回调流程；以用户身份发送消息还需要在开放平台
+  申请 `im:message.send_as_user` 权限。
 - 通讯录接口需要相应权限；权限不足时通讯录页会显示空列表并给出提示，不影响消息页。
 - 真实模式下除长连接推送外，还会定时刷新会话（10 秒）与当前会话消息（4 秒）作为兜底；长连接断线后每 5 秒重连，
   平台不保留离线事件，断线期间发出的消息不会补发。长连接状态显示在工作台顶部卡片与「账号与连接」页的「实时消息」一栏

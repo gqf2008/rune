@@ -18,11 +18,21 @@ pub const BASE: &str = "https://open.feishu.cn/open-apis";
 
 pub enum Cmd {
     Connect { app_id: String, app_secret: String, user_token: String },
-    /// Feishu OAuth authorization-code login: exchange the code (v3 token endpoint) and load
-    /// the personal profile.
-    OAuth { app_id: String, app_secret: String, code: String, redirect_uri: String },
     /// Reconnect a saved OAuth account with its stored refresh token.
     ConnectOAuth { app_id: String, app_secret: String, refresh_token: String },
+    /// Starts the Feishu OAuth 2.0 Device Authorization Grant (RFC 8628). No redirect URL or
+    /// callback is needed: the user opens `verification_uri_complete` and confirms the code.
+    DeviceStart { app_id: String, app_secret: String, scope: String },
+    /// Cancels a pending device authorization poll.
+    DeviceCancel,
+    /// Internal: the device flow was approved and returned a user token.
+    DeviceToken {
+        app_id: String,
+        app_secret: String,
+        access_token: String,
+        refresh_token: Option<String>,
+        user: UserProfile,
+    },
     RefreshChats,
     LoadMessages { chat_id: String },
     SendText { chat_id: String, text: String, uuid: String },
@@ -32,6 +42,15 @@ pub enum Cmd {
 
 pub enum Evt {
     Connected { user: UserProfile, mode: String, key: String, access_token: String, refresh_token: Option<String> },
+    /// Device flow prompt: show this code and open the verification URL; the background
+    /// poller emits `Connected` as soon as the user approves in the browser / Feishu app.
+    DeviceCode {
+        user_code: String,
+        verification_uri: String,
+        verification_uri_complete: String,
+        expires_in: u64,
+        interval: u64,
+    },
     /// A refreshed OAuth access token (and rotated refresh token, if any).
     TokenRefreshed { access_token: String, refresh_token: Option<String> },
     Chats(Vec<Chat>),
@@ -67,9 +86,10 @@ impl Api {
 pub fn spawn() -> Api {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (evt_tx, evt_rx) = mpsc::channel();
+    let cmd_back = cmd_tx.clone();
     let _ = std::thread::Builder::new()
         .name("feishu-api".into())
-        .spawn(move || worker(cmd_rx, evt_tx));
+        .spawn(move || worker(cmd_rx, evt_tx, cmd_back));
     Api { cmd_tx, evt_rx }
 }
 
@@ -142,7 +162,22 @@ fn authed_call(s: &mut Session, method: &str, path: &str, body: Option<Value>) -
     }
 }
 
-fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
+fn spawn_ws(agent: &ureq::Agent, app_id: &str, app_secret: &str, key: &str, tx: &Sender<Evt>, stop: &Arc<AtomicBool>) {
+    if app_id.is_empty() || app_secret.is_empty() {
+        return;
+    }
+    let ws_tx = tx.clone();
+    let ws_agent = agent.clone();
+    let ws_stop = stop.clone();
+    let ws_aid = app_id.to_string();
+    let ws_asec = app_secret.to_string();
+    let ws_key = key.to_string();
+    let _ = std::thread::Builder::new()
+        .name("feishu-ws".into())
+        .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_key, ws_tx, ws_stop));
+}
+
+fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
     // ureq's `native-tls` feature only provides an adapter; install the OS TLS connector
     // explicitly (SChannel on Windows, Security.framework on macOS, OpenSSL on Linux/OHOS).
     let mut builder = ureq::AgentBuilder::new()
@@ -153,11 +188,15 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
     }
     let agent = builder.build();
     let mut session: Option<Session> = None;
+    let mut device_stop: Option<Arc<AtomicBool>> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Connect { app_id, app_secret, user_token } => {
                 if let Some(old) = session.take() {
                     old.stop.store(true, Ordering::Release);
+                }
+                if let Some(d) = device_stop.take() {
+                    d.store(true, Ordering::Release);
                 }
                 match connect(&agent, &app_id, &app_secret, &user_token) {
                     Ok((token, user, mode)) => {
@@ -171,17 +210,7 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                         };
                         // Feishu long connection (event subscription) needs app credentials; it
                         // delivers p2p/group messages that the chat list API does not expose.
-                        if !aid.is_empty() && !asec.is_empty() {
-                            let ws_tx = tx.clone();
-                            let ws_agent = agent.clone();
-                            let ws_stop = stop.clone();
-                            let ws_aid = aid.clone();
-                            let ws_asec = asec.clone();
-                            let ws_key = key.clone();
-                            let _ = std::thread::Builder::new()
-                                .name("feishu-ws".into())
-                                .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_key, ws_tx, ws_stop));
-                        }
+                        spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
                         let own = user.open_id.clone();
                         session = Some(Session {
                             agent: agent.clone(),
@@ -202,51 +231,20 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                     }
                 }
             }
-            Cmd::OAuth { app_id, app_secret, code, redirect_uri } => {
-                if let Some(old) = session.take() {
-                    old.stop.store(true, Ordering::Release);
-                }
-                match oauth_login(&agent, &app_id, &app_secret, Some(&code), &redirect_uri) {
-                    Ok((token, refresh, user)) => {
-                        let aid = app_id.trim().to_string();
-                        let asec = app_secret.trim().to_string();
-                        let key = format!("oauth:{aid}:{}", user.open_id);
-                        let stop = Arc::new(AtomicBool::new(false));
-                        session = Some(Session {
-                            agent: agent.clone(),
-                            token: token.clone(),
-                            own_open_id: user.open_id.clone(),
-                            members: HashMap::new(),
-                            stop,
-                            app_id: aid,
-                            app_secret: asec,
-                            account_key: key.clone(),
-                            refresh_token: refresh.clone(),
-                            events: tx.clone(),
-                        });
-                        let _ = tx.send(Evt::Connected {
-                            user,
-                            mode: "user_access_token".to_string(),
-                            key,
-                            access_token: token,
-                            refresh_token: refresh,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
-                    }
-                }
-            }
             Cmd::ConnectOAuth { app_id, app_secret, refresh_token } => {
                 if let Some(old) = session.take() {
                     old.stop.store(true, Ordering::Release);
                 }
-                match oauth_login(&agent, &app_id, &app_secret, None, &refresh_token) {
+                if let Some(d) = device_stop.take() {
+                    d.store(true, Ordering::Release);
+                }
+                match oauth_login(&agent, &app_id, &app_secret, &refresh_token) {
                     Ok((token, refresh, user)) => {
                         let aid = app_id.trim().to_string();
                         let asec = app_secret.trim().to_string();
                         let key = format!("oauth:{aid}:{}", user.open_id);
                         let stop = Arc::new(AtomicBool::new(false));
+                        spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
                         session = Some(Session {
                             agent: agent.clone(),
                             token: token.clone(),
@@ -272,9 +270,59 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                     }
                 }
             }
+            Cmd::DeviceStart { app_id, app_secret, scope } => {
+                if let Some(d) = device_stop.take() {
+                    d.store(true, Ordering::Release);
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                device_stop = Some(stop.clone());
+                let d_agent = agent.clone();
+                let d_evt = tx.clone();
+                let d_cmd = cmd_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("feishu-device".into())
+                    .spawn(move || device_flow(d_agent, app_id, app_secret, scope, d_evt, d_cmd, stop));
+            }
+            Cmd::DeviceCancel => {
+                if let Some(d) = device_stop.take() {
+                    d.store(true, Ordering::Release);
+                }
+            }
+            Cmd::DeviceToken { app_id, app_secret, access_token, refresh_token, user } => {
+                if let Some(old) = session.take() {
+                    old.stop.store(true, Ordering::Release);
+                }
+                let aid = app_id.trim().to_string();
+                let asec = app_secret.trim().to_string();
+                let key = format!("oauth:{aid}:{}", user.open_id);
+                let stop = Arc::new(AtomicBool::new(false));
+                spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
+                session = Some(Session {
+                    agent: agent.clone(),
+                    token: access_token.clone(),
+                    own_open_id: user.open_id.clone(),
+                    members: HashMap::new(),
+                    stop,
+                    app_id: aid,
+                    app_secret: asec,
+                    account_key: key.clone(),
+                    refresh_token: refresh_token.clone(),
+                    events: tx.clone(),
+                });
+                let _ = tx.send(Evt::Connected {
+                    user,
+                    mode: "user_access_token".to_string(),
+                    key,
+                    access_token,
+                    refresh_token,
+                });
+            }
             Cmd::Logout => {
                 if let Some(old) = session.take() {
                     old.stop.store(true, Ordering::Release);
+                }
+                if let Some(d) = device_stop.take() {
+                    d.store(true, Ordering::Release);
                 }
             }
             Cmd::RefreshChats => {
@@ -460,51 +508,11 @@ fn format_oauth_value(v: &Value, code: i64) -> String {
     format!("{desc}（code {code}）")
 }
 
-/// Exchanges an authorization code (or refresh token) for a user access token and profile.
-fn oauth_login(
-    agent: &ureq::Agent,
-    app_id: &str,
-    app_secret: &str,
-    code: Option<&str>,
-    redirect_uri_or_refresh: &str,
-) -> Result<(String, Option<String>, UserProfile), String> {
-    let app_id = app_id.trim();
-    let app_secret = app_secret.trim();
-    if app_id.is_empty() || app_secret.is_empty() {
-        return Err("飞书授权登录需要填写 App ID 和 App Secret".to_string());
-    }
-    let v = match code {
-        Some(code) => {
-            let code = code.trim();
-            if code.is_empty() {
-                return Err("请粘贴授权回调地址中的 code".to_string());
-            }
-            post_form(
-                "https://accounts.feishu.cn/oauth/v3/token",
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("client_id", app_id),
-                    ("client_secret", app_secret),
-                    ("code", code),
-                    ("redirect_uri", redirect_uri_or_refresh.trim()),
-                ],
-            )?
-        }
-        None => post_form(
-            "https://accounts.feishu.cn/oauth/v3/token",
-            &[
-                ("grant_type", "refresh_token"),
-                ("client_id", app_id),
-                ("client_secret", app_secret),
-                ("refresh_token", redirect_uri_or_refresh.trim()),
-            ],
-        )?,
-    };
-    let token = str_of(&v["access_token"]);
-    let refresh = nonempty(str_of(&v["refresh_token"]));
-    let info = call(agent, "GET", "/authen/v1/user_info", &token, None)?;
+/// Loads the personal profile for a user access token.
+fn fetch_user_profile(agent: &ureq::Agent, token: &str) -> Result<UserProfile, String> {
+    let info = call(agent, "GET", "/authen/v1/user_info", token, None)?;
     let d = info.get("data").cloned().unwrap_or(Value::Null);
-    let profile = UserProfile {
+    Ok(UserProfile {
         name: nonempty(str_of(&d["name"])).unwrap_or_else(|| "飞书用户".to_string()),
         en_name: nonempty(str_of(&d["en_name"])),
         open_id: str_of(&d["open_id"]),
@@ -514,8 +522,281 @@ fn oauth_login(
         mobile: nonempty(str_of(&d["mobile"])),
         avatar_url: nonempty(str_of(&d["avatar_url"])),
         is_bot: false,
-    };
+    })
+}
+
+/// Refreshes a user access token with its (single-use) refresh token and loads the profile.
+fn oauth_login(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    refresh_token: &str,
+) -> Result<(String, Option<String>, UserProfile), String> {
+    let app_id = app_id.trim();
+    let app_secret = app_secret.trim();
+    if app_id.is_empty() || app_secret.is_empty() {
+        return Err("飞书授权登录需要填写 App ID 和 App Secret".to_string());
+    }
+    let refresh_token = refresh_token.trim();
+    if refresh_token.is_empty() {
+        return Err("该账号缺少刷新令牌，请重新授权登录".to_string());
+    }
+    let v = post_form(
+        "https://accounts.feishu.cn/oauth/v3/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", app_id),
+            ("client_secret", app_secret),
+            ("refresh_token", refresh_token),
+        ],
+    )?;
+    let token = str_of(&v["access_token"]);
+    let refresh = nonempty(str_of(&v["refresh_token"]));
+    let profile = fetch_user_profile(agent, &token)?;
     Ok((token, refresh, profile))
+}
+
+/// Scopes requested by the device-flow login. `offline_access` is required for a refresh token.
+pub const DEVICE_SCOPE: &str =
+    "im:message im:message:readonly im:chat:read im:chat.members:read im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user offline_access";
+
+const DEVICE_AUTH_URL: &str = "https://accounts.feishu.cn/oauth/v1/device_authorization";
+const TOKEN_V2_URL: &str = "https://open.feishu.cn/open-apis/authen/v2/oauth/token";
+
+/// Minimal standard Base64 encoder for the HTTP Basic `client_id:client_secret` header.
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Response fields of a successful device authorization request.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceAuth {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+pub(crate) fn parse_device_auth(v: &Value) -> Result<DeviceAuth, String> {
+    let auth = DeviceAuth {
+        device_code: str_of(&v["device_code"]),
+        user_code: str_of(&v["user_code"]),
+        verification_uri: str_of(&v["verification_uri"]),
+        verification_uri_complete: nonempty(str_of(&v["verification_uri_complete"]))
+            .unwrap_or_else(|| str_of(&v["verification_uri"])),
+        expires_in: v["expires_in"].as_u64().unwrap_or(600),
+        interval: v["interval"].as_u64().unwrap_or(5).max(1),
+    };
+    if auth.device_code.is_empty() || auth.user_code.is_empty() || auth.verification_uri_complete.is_empty() {
+        return Err(format!(
+            "设备授权响应缺少字段：{}",
+            truncate(&v.to_string(), 160)
+        ));
+    }
+    Ok(auth)
+}
+
+/// Calling `POST /oauth/v1/device_authorization` (Basic auth, form body).
+fn device_authorize(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    scope: &str,
+) -> Result<DeviceAuth, String> {
+    let app_id = app_id.trim();
+    let app_secret = app_secret.trim();
+    if app_id.is_empty() || app_secret.is_empty() {
+        return Err("飞书授权登录需要填写 App ID 和 App Secret".to_string());
+    }
+    let mut scopes: Vec<&str> = scope.split_whitespace().collect();
+    if !scopes.iter().any(|s| *s == "offline_access") {
+        scopes.push("offline_access");
+    }
+    let body = format!(
+        "client_id={}&scope={}",
+        url_escape(app_id),
+        url_escape(&scopes.join(" "))
+    );
+    let basic = base64_encode(format!("{app_id}:{app_secret}").as_bytes());
+    let sent = agent
+        .post(DEVICE_AUTH_URL)
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .set("Authorization", &format!("Basic {basic}"))
+        .send_string(&body);
+    let text = match sent {
+        Ok(resp) => resp.into_string().map_err(|e| format!("读取响应失败：{e}"))?,
+        Err(ureq::Error::Status(status, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(format_oauth_error(status, &body));
+        }
+        Err(e) => return Err(format!("网络错误：{e}")),
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("响应不是 JSON：{}", truncate(&text, 160)))?;
+    parse_device_auth(&value)
+}
+
+pub(crate) enum DevicePoll {
+    Pending,
+    SlowDown,
+    Token { access_token: String, refresh_token: Option<String> },
+}
+
+/// One poll of the device token endpoint; `authorization_pending` / `slow_down` are normal
+/// states while the user has not yet approved the request.
+pub(crate) fn parse_device_poll(status: u16, text: &str) -> Result<DevicePoll, String> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|_| format!("授权响应不是 JSON：{}", truncate(text, 160)))?;
+    let token = nonempty(str_of(&value["access_token"]));
+    let err = str_of(&value["error"]);
+    if let Some(access_token) = token {
+        return Ok(DevicePoll::Token {
+            access_token,
+            refresh_token: nonempty(str_of(&value["refresh_token"])),
+        });
+    }
+    match err.as_str() {
+        "authorization_pending" => Ok(DevicePoll::Pending),
+        "slow_down" => Ok(DevicePoll::SlowDown),
+        _ => {
+            let code = value.get("code").and_then(Value::as_i64).unwrap_or(status as i64);
+            Err(format_oauth_value(&value, code))
+        }
+    }
+}
+
+fn device_poll(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    device_code: &str,
+) -> Result<DevicePoll, String> {
+    let payload = json!({
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": device_code,
+        "client_id": app_id,
+        "client_secret": app_secret,
+    });
+    let sent = agent
+        .post(TOKEN_V2_URL)
+        .set("Content-Type", "application/json; charset=utf-8")
+        .send_string(&payload.to_string());
+    let (status, text) = match sent {
+        Ok(resp) => (resp.status(), resp.into_string().map_err(|e| format!("读取响应失败：{e}"))?),
+        Err(ureq::Error::Status(status, resp)) => (status, resp.into_string().unwrap_or_default()),
+        Err(e) => return Err(format!("网络错误：{e}")),
+    };
+    parse_device_poll(status, &text)
+}
+
+/// Runs the RFC 8628 device flow: request a code, emit `Evt::DeviceCode`, poll until the user
+/// approves (or the code expires / the flow is cancelled), then hand the token to the worker.
+fn device_flow(
+    agent: ureq::Agent,
+    app_id: String,
+    app_secret: String,
+    scope: String,
+    evt: Sender<Evt>,
+    cmd: Sender<Cmd>,
+    stop: Arc<AtomicBool>,
+) {
+    let auth = match device_authorize(&agent, &app_id, &app_secret, &scope) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = evt.send(Evt::Failed { context: "connect".into(), error: e });
+            return;
+        }
+    };
+    let _ = evt.send(Evt::DeviceCode {
+        user_code: auth.user_code.clone(),
+        verification_uri: auth.verification_uri.clone(),
+        verification_uri_complete: auth.verification_uri_complete.clone(),
+        expires_in: auth.expires_in,
+        interval: auth.interval,
+    });
+    let mut interval = auth.interval.max(1);
+    let mut transient_failures = 0u32;
+    let deadline = std::time::Instant::now() + Duration::from_secs(auth.expires_in.max(1));
+    loop {
+        // Sleep in short slices so a cancel (Logout / new login / leaving the page) is prompt.
+        let mut waited = 0u64;
+        let total = interval * 1000;
+        while waited < total {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            let step = (total - waited).min(100);
+            std::thread::sleep(Duration::from_millis(step));
+            waited += step;
+        }
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = evt.send(Evt::Failed {
+                context: "connect".into(),
+                error: "设备授权已过期，请重新发起授权登录".to_string(),
+            });
+            return;
+        }
+        match device_poll(&agent, &app_id, &app_secret, &auth.device_code) {
+            Ok(DevicePoll::Pending) => transient_failures = 0,
+            Ok(DevicePoll::SlowDown) => {
+                transient_failures = 0;
+                interval = (interval + 5).min(60);
+            }
+            Ok(DevicePoll::Token { access_token, refresh_token }) => {
+                match fetch_user_profile(&agent, &access_token) {
+                    Ok(user) => {
+                        let _ = cmd.send(Cmd::DeviceToken {
+                            app_id,
+                            app_secret,
+                            access_token,
+                            refresh_token,
+                            user,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = evt.send(Evt::Failed { context: "connect".into(), error: e });
+                    }
+                }
+                return;
+            }
+            Err(e) => {
+                // Network hiccups while the user is in the browser must not abandon the flow;
+                // only a terminal OAuth error (expired / denied / invalid request) ends polling.
+                let transient = e.starts_with("网络错误")
+                    || e.starts_with("读取响应失败")
+                    || e.starts_with("授权响应不是 JSON");
+                if !transient {
+                    let _ = evt.send(Evt::Failed { context: "connect".into(), error: e });
+                    return;
+                }
+                transient_failures += 1;
+                if transient_failures >= 20 {
+                    let _ = evt.send(Evt::Failed {
+                        context: "connect".into(),
+                        error: format!("设备授权轮询网络不可用：{e}"),
+                    });
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn connect(agent: &ureq::Agent, app_id: &str, app_secret: &str, user_token: &str) -> Result<(String, UserProfile, String), String> {
