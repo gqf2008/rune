@@ -221,6 +221,16 @@ pub fn connections_page(s: &State, p: &Palette) -> El {
     }
     content = content.child(section);
     content = content.child(
+        row().w_full().px(16.0).pt(8.0)
+            .child(
+                el().w_full().h(44.0).radius(8.0).fill(p.cell_bg).center().key("conn-accounts")
+                    .on_press(|st: &mut State, _tx: &mut rune::Tx| st.open_page(Page::Accounts))
+                    .child(row().items_center().gap(8.0)
+                        .child(icon(&icons::USERS, 18.0).color(p.accent))
+                        .child(text(format!("切换 / 添加机器人（{} 个已保存）", s.accounts.len())).font(TextStyle::new(15.0, 500.0)).color(p.accent))),
+            ),
+    );
+    content = content.child(
         text("接口基址：https://open.feishu.cn/open-apis · User Access Token 由飞书 OAuth 授权获得；App ID / App Secret 用于获取 tenant_access_token。".to_string())
             .font(TextStyle::new(11.5, 400.0)).color(p.text_muted).px(16.0).pt(4.0).wrap().max_w_frac(1.0),
     );

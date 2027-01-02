@@ -5,6 +5,7 @@
 //! previewing the UI without credentials; device features on OpenHarmony (scan, camera,
 //! photos, microphone, speaker) are real.
 
+mod accounts;
 mod api;
 mod demo;
 mod device;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use rune::{App, AppSpec, AudioClipPlayer, Camera, Cx, El, Image, ImageCache, Recorder, TextEdit, Titlebar, Tx, Waker};
 
+use accounts::Account;
 use api::{Api, Cmd, Evt};
 use model::{Chat, Contact, Department, Message, MsgKind, UserProfile};
 use theme::Palette;
@@ -54,6 +56,7 @@ pub enum Page {
     General,
     About,
     Connections,
+    Accounts,
     DocViewer,
     AppCalendar,
     AppTask,
@@ -146,6 +149,19 @@ pub struct Call {
     pub elapsed: u32,
 }
 
+enum PendingLogin {
+    App { app_id: String, app_secret: String },
+    OAuth { app_id: String, app_secret: String },
+}
+
+impl PendingLogin {
+    fn creds(&self) -> (String, String) {
+        match self {
+            Self::App { app_id, app_secret } | Self::OAuth { app_id, app_secret } => (app_id.clone(), app_secret.clone()),
+        }
+    }
+}
+
 pub struct State {
     pub api: Api,
     pub screen: Screen,
@@ -159,6 +175,15 @@ pub struct State {
     pub login_error: Option<String>,
     pub login_busy: bool,
     auto_connect: bool,
+    /// Saved bot accounts (multiple bots can be kept; pick one on the login screen).
+    pub accounts: Vec<Account>,
+    /// Login screen shows the add-bot form instead of the saved-bot chooser.
+    pub login_show_add: bool,
+    pub oauth_redirect: TextEdit,
+    pub oauth_code: TextEdit,
+    /// Key of the currently connected account.
+    pub active_key: String,
+    pending_login: Option<PendingLogin>,
     // Main
     pub demo: bool,
     pub chats: Vec<Chat>,
@@ -240,6 +265,12 @@ impl Default for State {
             login_error: None,
             login_busy: false,
             auto_connect: std::env::var_os("FEISHU_AUTOCONNECT").is_some() || has_builtin_credentials(),
+            accounts: Vec::new(),
+            login_show_add: true,
+            oauth_redirect: TextEdit::default(),
+            oauth_code: TextEdit::default(),
+            active_key: String::new(),
+            pending_login: None,
             demo,
             chats,
             chats_loaded,
@@ -309,6 +340,32 @@ impl Default for State {
         if let Ok(token) = std::env::var("FEISHU_USER_TOKEN") {
             st.login_user_token.clear();
             st.login_user_token.insert(token.trim());
+        }
+        // Saved bot accounts (multi-bot login chooser).
+        st.accounts = accounts::load();
+        let env_app_id = std::env::var("FEISHU_APP_ID").ok().unwrap_or_default();
+        let env_secret = std::env::var("FEISHU_APP_SECRET").ok().unwrap_or_default();
+        let seed_id = if env_app_id.trim().is_empty() { builtin_id.trim().to_string() } else { env_app_id.trim().to_string() };
+        let seed_secret = if env_secret.trim().is_empty() { builtin_secret.trim().to_string() } else { env_secret.trim().to_string() };
+        if !seed_id.is_empty() && !seed_secret.is_empty() {
+            let key = format!("app:{seed_id}");
+            if !st.accounts.iter().any(|a| a.key == key) {
+                st.accounts.push(Account {
+                    key,
+                    app_id: seed_id,
+                    app_secret: seed_secret,
+                    mode: "tenant_access_token".to_string(),
+                    name: "飞书机器人".to_string(),
+                    ..Account::default()
+                });
+            }
+        }
+        st.login_show_add = st.accounts.is_empty();
+        if st.accounts.len() > 1 && !start_in_demo {
+            // Several saved bots: let the user pick which bot to log in as.
+            st.auto_connect = false;
+            st.screen = Screen::Login;
+            st.demo = false;
         }
         if start_in_demo {
             if let Ok(view) = std::env::var("FEISHU_DEMO_VIEW") {
@@ -408,8 +465,124 @@ impl State {
         }
         self.login_error = None;
         self.login_busy = true;
+        self.pending_login = Some(PendingLogin::App { app_id: app_id.clone(), app_secret: app_secret.clone() });
         self.api.send(Cmd::Connect { app_id, app_secret, user_token });
         tx.wake_after(Duration::from_millis(250));
+    }
+
+    /// Opens the Feishu OAuth authorization page in the system browser. After authorizing,
+    /// Feishu redirects to the configured redirect URI with `?code=...`; paste that code into
+    /// the login form and call [`Self::oauth_finish`].
+    pub fn oauth_begin(&mut self, tx: &mut Tx) {
+        let app_id = self.login_app_id.text.trim().to_string();
+        let redirect = self.oauth_redirect.text.trim().to_string();
+        if app_id.is_empty() || self.login_app_secret.text.trim().is_empty() {
+            self.login_error = Some("飞书授权登录需要先填写 App ID 和 App Secret".to_string());
+            return;
+        }
+        if redirect.is_empty() {
+            self.login_error = Some("请填写飞书开放平台「安全设置 → 重定向 URL」中配置的回调地址".to_string());
+            return;
+        }
+        let url = format!(
+            "https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id={}&response_type=code&redirect_uri={}&scope=offline_access&state=rune",
+            api::url_escape(&app_id),
+            api::url_escape(&redirect),
+        );
+        match tx.open_url(&url) {
+            Ok(()) => {
+                self.login_error = None;
+                self.show_toast("已在浏览器打开飞书授权页，复制回调地址里的 code 粘贴到下方", tx);
+            }
+            Err(e) => self.login_error = Some(format!("无法打开浏览器：{e}")),
+        }
+    }
+
+    /// Completes the OAuth login with the authorization code from the redirect URL.
+    pub fn oauth_finish(&mut self, tx: &mut Tx) {
+        if self.login_busy {
+            return;
+        }
+        let app_id = self.login_app_id.text.trim().to_string();
+        let app_secret = self.login_app_secret.text.trim().to_string();
+        let redirect = self.oauth_redirect.text.trim().to_string();
+        let code = self.oauth_code.text.trim().to_string();
+        if app_id.is_empty() || app_secret.is_empty() {
+            self.login_error = Some("飞书授权登录需要先填写 App ID 和 App Secret".to_string());
+            return;
+        }
+        if code.is_empty() {
+            self.login_error = Some("请粘贴授权回调地址中的 code 参数".to_string());
+            return;
+        }
+        self.login_error = None;
+        self.login_busy = true;
+        self.pending_login = Some(PendingLogin::OAuth { app_id: app_id.clone(), app_secret: app_secret.clone() });
+        self.api.send(Cmd::OAuth { app_id, app_secret, code, redirect_uri: redirect });
+        tx.wake_after(Duration::from_millis(250));
+    }
+
+    /// Logs in with a saved bot account (one tap on the chooser / accounts page).
+    pub fn choose_account(&mut self, key: &str, tx: &mut Tx) {
+        if self.login_busy {
+            return;
+        }
+        let Some(acc) = self.accounts.iter().find(|a| a.key == key).cloned() else { return };
+        if !acc.can_reconnect() {
+            self.login_error = Some("该 bot 缺少登录凭证，请重新添加".to_string());
+            tx.wake_after(Duration::from_millis(30));
+            return;
+        }
+        self.stop_media_sessions();
+        self.demo = false;
+        self.page = None;
+        self.selected = None;
+        self.messages.clear();
+        self.chats.clear();
+        self.chats_loaded = false;
+        self.contacts.clear();
+        self.contacts_loaded = false;
+        self.departments.clear();
+        self.account = None;
+        self.screen = Screen::Login;
+        self.login_busy = true;
+        self.login_error = None;
+        self.login_show_add = false;
+        self.ws_state = 0;
+        self.ws_detail.clear();
+        self.ws_frames = 0;
+        self.ws_events = 0;
+        // A fresh worker drops the previous session and its long connection.
+        self.api = api::spawn();
+        if acc.is_oauth() {
+            self.pending_login = Some(PendingLogin::OAuth { app_id: acc.app_id.clone(), app_secret: acc.app_secret.clone() });
+            self.api.send(Cmd::ConnectOAuth { app_id: acc.app_id.clone(), app_secret: acc.app_secret.clone(), refresh_token: acc.refresh_token.clone().unwrap_or_default() });
+        } else {
+            self.pending_login = Some(PendingLogin::App { app_id: acc.app_id.clone(), app_secret: acc.app_secret.clone() });
+            self.api.send(Cmd::Connect { app_id: acc.app_id.clone(), app_secret: acc.app_secret.clone(), user_token: String::new() });
+        }
+        tx.wake_after(Duration::from_millis(250));
+    }
+
+    /// Removes a saved bot from the list (logging it out first when it is active).
+    pub fn remove_account(&mut self, key: &str, tx: &mut Tx) {
+        self.accounts.retain(|a| a.key != key);
+        accounts::save(&self.accounts);
+        if self.active_key == key {
+            self.logout(tx);
+        } else {
+            self.login_show_add = self.accounts.is_empty();
+            tx.wake_after(Duration::from_millis(40));
+        }
+    }
+
+    pub fn back_to_accounts(&mut self, tx: &mut Tx) {
+        if self.accounts.is_empty() {
+            return;
+        }
+        self.login_show_add = false;
+        self.login_error = None;
+        tx.wake_after(Duration::from_millis(30));
     }
 
     pub fn enter_demo(&mut self, tx: &mut Tx) {
@@ -480,6 +653,11 @@ impl State {
         if !self.demo {
             self.api.send(Cmd::Logout);
         }
+        // Drop the old worker (and its long connection); a fresh idle worker is ready for the
+        // next account chooser / login.
+        self.api = api::spawn();
+        self.active_key.clear();
+        self.pending_login = None;
         self.demo = false;
         self.demo_jobs.clear();
         self.mock = Mock::default();
@@ -500,6 +678,11 @@ impl State {
         self.auth_mode.clear();
         self.login_busy = false;
         self.login_error = None;
+        self.login_show_add = self.accounts.is_empty();
+        self.ws_state = 0;
+        self.ws_detail.clear();
+        self.ws_frames = 0;
+        self.ws_events = 0;
         self.screen = Screen::Login;
         self.toast = None;
         tx.wake_after(Duration::from_millis(150));
@@ -857,9 +1040,35 @@ impl State {
 
     fn on_event(&mut self, ev: Evt, tx: &mut Tx) -> bool {
         match ev {
-            Evt::Connected { user, mode } => {
+            Evt::Connected { user, mode, key, access_token, refresh_token } => {
+                let (app_id, app_secret) = self.pending_login.take().map(|p| p.creds()).unwrap_or_default();
+                let previous = self.accounts.iter().find(|a| a.key == key).cloned();
+                let acc = accounts::from_connected(
+                    &key,
+                    &mode,
+                    &user,
+                    &app_id,
+                    &app_secret,
+                    &access_token,
+                    refresh_token.as_deref(),
+                    previous.as_ref(),
+                );
+                accounts::upsert(&mut self.accounts, acc);
+                accounts::save(&self.accounts);
+                self.active_key = key;
+                self.login_show_add = false;
                 self.go_main(user, mode, tx);
                 true
+            }
+            Evt::TokenRefreshed { access_token, refresh_token } => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.key == self.active_key) {
+                    acc.access_token = access_token;
+                    if let Some(rt) = refresh_token {
+                        acc.refresh_token = Some(rt);
+                    }
+                    accounts::save(&self.accounts);
+                }
+                false
             }
             Evt::Chats(items) => {
                 if self.demo {
@@ -1023,6 +1232,7 @@ impl State {
                 if context == "connect" {
                     self.login_busy = false;
                     self.login_error = Some(error);
+                    self.pending_login = None;
                     true
                 } else if context == "chats" {
                     self.chats_loaded = true;

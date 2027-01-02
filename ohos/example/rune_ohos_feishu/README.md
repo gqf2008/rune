@@ -17,6 +17,17 @@
   （头像、搜索、加号、消息 / 通讯录 / 日历 / 云文档 / 多维表格 / 工作台 / 我的）、中间列表栏（随导航切换会话列表 /
   通讯录 / 工作台 / 我的）、右侧内容栏（聊天或页面，未选中时显示占位提示）；手机端（OHOS，412pt）保持底部四标签
   的移动版布局。
+- **多 bot 登录**：登录过的 bot 保存在应用数据目录 `accounts.json`，登录页显示已保存的机器人列表，点选要登录的 bot
+  即可（支持多个 bot 账号保存与一键切换：我的 → 账号与连接 → 切换 / 添加机器人；同一时刻一个 bot 在线）。
+  「添加 / 授权新 bot」可继续连接新的 bot。注意：`accounts.json` 目前明文保存在应用私有沙箱，正式分发应改用系统安全存储
+  （鸿蒙 Asset Store Kit / Keychain / DPAPI / libsecret）或把 App Secret 放到服务端。
+- **飞书授权登录（OAuth，个人身份）**：在登录表单填写 App ID / App Secret、重定向 URL（需先在开放平台
+  「安全设置 → 重定向 URL」中配置），点「打开飞书授权页」在浏览器中通过
+  `https://accounts.feishu.cn/open-apis/authen/v1/authorize` 授权（scope 含 `offline_access`），把回调地址里的
+  `code` 粘贴回来点「完成授权并登录」；客户端用 `POST https://accounts.feishu.cn/oauth/v3/token` 换取
+  `access_token` + `refresh_token`，并调用 `authen/v1/user_info` 获取个人资料；access_token 过期时自动用
+  refresh_token 续期并把轮换后的 refresh_token 保存回 `accounts.json`。OAuth 账号以个人身份读取会话/消息/通讯录，
+  受权限范围限制（实时接收仍依赖机器人长连接，OAuth 账号使用定时刷新）。
 - **登录页**：飞书 Logo；App ID、App Secret、User Access Token 三个输入框；「连接飞书开放平台」按钮
   （调用 `authen/v1/user_info` 或 `auth/v3/tenant_access_token/internal` + `bot/v3/info`）；
   「先体验演示界面（无需登录）」进入离线示例；连接错误直接显示在卡片内。

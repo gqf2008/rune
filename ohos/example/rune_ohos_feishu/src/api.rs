@@ -18,6 +18,11 @@ pub const BASE: &str = "https://open.feishu.cn/open-apis";
 
 pub enum Cmd {
     Connect { app_id: String, app_secret: String, user_token: String },
+    /// Feishu OAuth authorization-code login: exchange the code (v3 token endpoint) and load
+    /// the personal profile.
+    OAuth { app_id: String, app_secret: String, code: String, redirect_uri: String },
+    /// Reconnect a saved OAuth account with its stored refresh token.
+    ConnectOAuth { app_id: String, app_secret: String, refresh_token: String },
     RefreshChats,
     LoadMessages { chat_id: String },
     SendText { chat_id: String, text: String, uuid: String },
@@ -26,7 +31,9 @@ pub enum Cmd {
 }
 
 pub enum Evt {
-    Connected { user: UserProfile, mode: String },
+    Connected { user: UserProfile, mode: String, key: String, access_token: String, refresh_token: Option<String> },
+    /// A refreshed OAuth access token (and rotated refresh token, if any).
+    TokenRefreshed { access_token: String, refresh_token: Option<String> },
     Chats(Vec<Chat>),
     Messages { chat_id: String, items: Vec<Message> },
     Sent { chat_id: String, uuid: String, ok: bool, error: Option<String> },
@@ -74,13 +81,34 @@ struct Session {
     stop: Arc<AtomicBool>,
     app_id: String,
     app_secret: String,
+    account_key: String,
+    refresh_token: Option<String>,
+    events: Sender<Evt>,
 }
 
 impl Session {
-    /// Exchanges the app credentials for a fresh tenant token (when the 2 hour token expires).
+    /// Refreshes the access token: OAuth accounts use their one-time refresh token (v3 token
+    /// endpoint); app accounts exchange App ID/Secret for a new tenant token (2 hour lifetime).
     fn refresh_token(&mut self) -> Result<(), String> {
         if self.app_id.is_empty() || self.app_secret.is_empty() {
             return Err("访问令牌已失效，请重新登录".to_string());
+        }
+        if let Some(rt) = self.refresh_token.clone() {
+            let v = post_form(
+                "https://accounts.feishu.cn/oauth/v3/token",
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("client_id", &self.app_id),
+                    ("client_secret", &self.app_secret),
+                    ("refresh_token", &rt),
+                ],
+            )?;
+            let token = nonempty(str_of(&v["access_token"])).ok_or_else(|| "刷新用户令牌失败".to_string())?;
+            let new_rt = nonempty(str_of(&v["refresh_token"])).or(Some(rt));
+            self.token = token.clone();
+            self.refresh_token = new_rt.clone();
+            let _ = self.events.send(Evt::TokenRefreshed { access_token: token, refresh_token: new_rt });
+            return Ok(());
         }
         let v = call(
             &self.agent,
@@ -136,6 +164,11 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                         let stop = Arc::new(AtomicBool::new(false));
                         let aid = app_id.trim().to_string();
                         let asec = app_secret.trim().to_string();
+                        let key = if mode == "tenant_access_token" {
+                            format!("app:{aid}")
+                        } else {
+                            format!("oauth:{aid}:{}", user.open_id)
+                        };
                         // Feishu long connection (event subscription) needs app credentials; it
                         // delivers p2p/group messages that the chat list API does not expose.
                         if !aid.is_empty() && !asec.is_empty() {
@@ -144,21 +177,95 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                             let ws_stop = stop.clone();
                             let ws_aid = aid.clone();
                             let ws_asec = asec.clone();
+                            let ws_key = key.clone();
                             let _ = std::thread::Builder::new()
                                 .name("feishu-ws".into())
-                                .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_tx, ws_stop));
+                                .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_key, ws_tx, ws_stop));
                         }
                         let own = user.open_id.clone();
                         session = Some(Session {
                             agent: agent.clone(),
-                            token,
+                            token: token.clone(),
                             own_open_id: own,
                             members: HashMap::new(),
                             stop,
                             app_id: aid,
                             app_secret: asec,
+                            account_key: key.clone(),
+                            refresh_token: None,
+                            events: tx.clone(),
                         });
-                        let _ = tx.send(Evt::Connected { user, mode });
+                        let _ = tx.send(Evt::Connected { user, mode, key, access_token: token, refresh_token: None });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
+                    }
+                }
+            }
+            Cmd::OAuth { app_id, app_secret, code, redirect_uri } => {
+                if let Some(old) = session.take() {
+                    old.stop.store(true, Ordering::Release);
+                }
+                match oauth_login(&agent, &app_id, &app_secret, Some(&code), &redirect_uri) {
+                    Ok((token, refresh, user)) => {
+                        let aid = app_id.trim().to_string();
+                        let asec = app_secret.trim().to_string();
+                        let key = format!("oauth:{aid}:{}", user.open_id);
+                        let stop = Arc::new(AtomicBool::new(false));
+                        session = Some(Session {
+                            agent: agent.clone(),
+                            token: token.clone(),
+                            own_open_id: user.open_id.clone(),
+                            members: HashMap::new(),
+                            stop,
+                            app_id: aid,
+                            app_secret: asec,
+                            account_key: key.clone(),
+                            refresh_token: refresh.clone(),
+                            events: tx.clone(),
+                        });
+                        let _ = tx.send(Evt::Connected {
+                            user,
+                            mode: "user_access_token".to_string(),
+                            key,
+                            access_token: token,
+                            refresh_token: refresh,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
+                    }
+                }
+            }
+            Cmd::ConnectOAuth { app_id, app_secret, refresh_token } => {
+                if let Some(old) = session.take() {
+                    old.stop.store(true, Ordering::Release);
+                }
+                match oauth_login(&agent, &app_id, &app_secret, None, &refresh_token) {
+                    Ok((token, refresh, user)) => {
+                        let aid = app_id.trim().to_string();
+                        let asec = app_secret.trim().to_string();
+                        let key = format!("oauth:{aid}:{}", user.open_id);
+                        let stop = Arc::new(AtomicBool::new(false));
+                        session = Some(Session {
+                            agent: agent.clone(),
+                            token: token.clone(),
+                            own_open_id: user.open_id.clone(),
+                            members: HashMap::new(),
+                            stop,
+                            app_id: aid,
+                            app_secret: asec,
+                            account_key: key.clone(),
+                            refresh_token: refresh.clone(),
+                            events: tx.clone(),
+                        });
+                        let _ = tx.send(Evt::Connected {
+                            user,
+                            mode: "user_access_token".to_string(),
+                            key,
+                            access_token: token,
+                            refresh_token: refresh,
+                        });
                     }
                     Err(e) => {
                         let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
@@ -218,6 +325,14 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                 }
             }
         }
+    }
+    _worker_exit_stop(&mut session);
+}
+
+// ensure the long-connection thread stops when the worker exits
+fn _worker_exit_stop(session: &mut Option<Session>) {
+    if let Some(s) = session.take() {
+        s.stop.store(true, Ordering::Release);
     }
 }
 
@@ -281,6 +396,126 @@ fn truncate(s: &str, max: usize) -> String {
     } else {
         s.chars().take(max).collect::<String>() + "…"
     }
+}
+
+
+pub(crate) fn url_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// POST an `application/x-www-form-urlencoded` request (Feishu OAuth v3 token endpoint).
+fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
+    let body: String = fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", url_escape(k), url_escape(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+    let sent = agent
+        .post(url)
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .send_string(&body);
+    let text = match sent {
+        Ok(resp) => resp.into_string().map_err(|e| format!("读取响应失败：{e}"))?,
+        Err(ureq::Error::Status(status, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(format_oauth_error(status, &body));
+        }
+        Err(e) => return Err(format!("网络错误：{e}")),
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|_| format!("响应不是 JSON：{}", truncate(&text, 160)))?;
+    if let Some(code) = value.get("code").and_then(Value::as_i64) {
+        if code != 0 {
+            return Err(format_oauth_value(&value, code));
+        }
+    }
+    if value.get("access_token").is_none() {
+        return Err(format!("OAuth 响应缺少 access_token：{}", truncate(&text, 160)));
+    }
+    Ok(value)
+}
+
+fn format_oauth_error(status: u16, body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        let code = v.get("code").and_then(Value::as_i64).unwrap_or(0);
+        return format_oauth_value(&v, if code != 0 { code } else { status as i64 });
+    }
+    format!("HTTP {status}：{}", truncate(body, 120))
+}
+
+fn format_oauth_value(v: &Value, code: i64) -> String {
+    let desc = v
+        .get("error_description")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("msg").and_then(Value::as_str))
+        .or_else(|| v.get("error").and_then(Value::as_str))
+        .unwrap_or("授权请求失败");
+    format!("{desc}（code {code}）")
+}
+
+/// Exchanges an authorization code (or refresh token) for a user access token and profile.
+fn oauth_login(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    code: Option<&str>,
+    redirect_uri_or_refresh: &str,
+) -> Result<(String, Option<String>, UserProfile), String> {
+    let app_id = app_id.trim();
+    let app_secret = app_secret.trim();
+    if app_id.is_empty() || app_secret.is_empty() {
+        return Err("飞书授权登录需要填写 App ID 和 App Secret".to_string());
+    }
+    let v = match code {
+        Some(code) => {
+            let code = code.trim();
+            if code.is_empty() {
+                return Err("请粘贴授权回调地址中的 code".to_string());
+            }
+            post_form(
+                "https://accounts.feishu.cn/oauth/v3/token",
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("client_id", app_id),
+                    ("client_secret", app_secret),
+                    ("code", code),
+                    ("redirect_uri", redirect_uri_or_refresh.trim()),
+                ],
+            )?
+        }
+        None => post_form(
+            "https://accounts.feishu.cn/oauth/v3/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("refresh_token", redirect_uri_or_refresh.trim()),
+            ],
+        )?,
+    };
+    let token = str_of(&v["access_token"]);
+    let refresh = nonempty(str_of(&v["refresh_token"]));
+    let info = call(agent, "GET", "/authen/v1/user_info", &token, None)?;
+    let d = info.get("data").cloned().unwrap_or(Value::Null);
+    let profile = UserProfile {
+        name: nonempty(str_of(&d["name"])).unwrap_or_else(|| "飞书用户".to_string()),
+        en_name: nonempty(str_of(&d["en_name"])),
+        open_id: str_of(&d["open_id"]),
+        user_id: nonempty(str_of(&d["user_id"])),
+        tenant_key: nonempty(str_of(&d["tenant_key"])),
+        email: nonempty(str_of(&d["email"])).or_else(|| nonempty(str_of(&d["enterprise_email"]))),
+        mobile: nonempty(str_of(&d["mobile"])),
+        avatar_url: nonempty(str_of(&d["avatar_url"])),
+        is_bot: false,
+    };
+    Ok((token, refresh, profile))
 }
 
 fn connect(agent: &ureq::Agent, app_id: &str, app_secret: &str, user_token: &str) -> Result<(String, UserProfile, String), String> {
@@ -376,7 +611,7 @@ fn fetch_chats(s: &mut Session) -> Result<Vec<Chat>, String> {
     }
     // Add p2p bot chats discovered through long-connection events and saved locally;
     // GET /im/v1/chats does not list them.
-    for saved in load_event_chats() {
+    for saved in load_event_chats(&s.account_key) {
         if !chats.iter().any(|c| c.id == saved.id) {
             chats.push(saved);
         }
@@ -851,10 +1086,10 @@ fn set_tcp_timeouts(stream: &mut tungstenite::stream::MaybeTlsStream<std::net::T
     }
 }
 
-fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, tx: Sender<Evt>, stop: Arc<AtomicBool>) {
+fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, account_key: String, tx: Sender<Evt>, stop: Arc<AtomicBool>) {
     let mut chat_names: HashMap<String, (Option<String>, HashMap<String, String>)> = HashMap::new();
     while !stop.load(Ordering::Acquire) {
-        if let Err(e) = ws_session(&agent, &app_id, &app_secret, &tx, &stop, &mut chat_names) {
+        if let Err(e) = ws_session(&agent, &app_id, &app_secret, &account_key, &tx, &stop, &mut chat_names) {
             eprintln!("[feishu-ws] error: {e}");
             if !stop.load(Ordering::Acquire) {
                 let _ = tx.send(Evt::Realtime { connected: false, error: Some(e) });
@@ -951,6 +1186,7 @@ fn ws_session(
     agent: &ureq::Agent,
     app_id: &str,
     app_secret: &str,
+    account_key: &str,
     tx: &Sender<Evt>,
     stop: &AtomicBool,
     chat_names: &mut HashMap<String, (Option<String>, HashMap<String, String>)>,
@@ -980,7 +1216,7 @@ fn ws_session(
 
     let (mut socket, _resp) = tungstenite::connect(url.as_str()).map_err(|e| format!("连接长连接失败：{e}"))?;
     let ping_gap = Duration::from_secs(ping_interval);
-    set_tcp_timeouts(socket.get_mut(), ping_gap * 2 + Duration::from_secs(5), Duration::from_secs(10));
+    set_tcp_timeouts(socket.get_mut(), Duration::from_secs(5), Duration::from_secs(10));
     socket
         .send(tungstenite::Message::Binary(encode_frame(&Frame::ping(service_id))))
         .map_err(|e| format!("发送 ping 失败：{e}"))?;
@@ -1097,6 +1333,7 @@ fn ws_session(
                                 }
                                 let kind = if chat_type == "p2p" { "p2p" } else { "group" };
                                 save_event_chat(
+                                    account_key,
                                     chat_id,
                                     chat_name.as_deref().unwrap_or(""),
                                     kind,
@@ -1145,13 +1382,21 @@ fn ws_session(
 
 // ---- Local persistence for event-only chats (p2p bot conversations) ----
 
-fn event_chats_path() -> Option<std::path::PathBuf> {
+fn event_chats_path(account_key: &str) -> Option<std::path::PathBuf> {
     let dirs = rune::dirs::AppDirs::new("dev.rune.feishu")?;
-    Some(dirs.data().join("event_chats.json"))
+    // One file per bot account so multiple bots never mix their event-only p2p chats.
+    let safe: String = account_key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let dir = dirs.data();
+    if safe == "app_cli_abb26f46ce385d11" {
+        // keep the pre-accounts single-account file readable for the built-in bot
+        let legacy = dir.join("event_chats.json");
+        if legacy.exists() { return Some(legacy); }
+    }
+    Some(dir.join(format!("event_chats-{safe}.json")))
 }
 
-fn load_event_chats() -> Vec<Chat> {
-    let Some(path) = event_chats_path() else { return Vec::new() };
+fn load_event_chats(account_key: &str) -> Vec<Chat> {
+    let Some(path) = event_chats_path(account_key) else { return Vec::new() };
     let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
     let Ok(list) = serde_json::from_str::<Vec<Value>>(&text) else { return Vec::new() };
     list.into_iter()
@@ -1179,8 +1424,8 @@ fn load_event_chats() -> Vec<Chat> {
         .collect()
 }
 
-fn save_event_chat(id: &str, name: &str, kind: &str, preview: &str, time: &str, time_ms: i64) {
-    let Some(path) = event_chats_path() else { return };
+fn save_event_chat(account_key: &str, id: &str, name: &str, kind: &str, preview: &str, time: &str, time_ms: i64) {
+    let Some(path) = event_chats_path(account_key) else { return };
     let mut list: Vec<Value> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

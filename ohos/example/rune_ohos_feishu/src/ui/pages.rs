@@ -7,7 +7,7 @@ use crate::icons;
 use crate::mock_data;
 use crate::model::Contact;
 use crate::theme::{Palette, hx, mix};
-use crate::ui::common::{avatar, hairline, icon_button, icon_by_name, page_shell, tile};
+use crate::ui::common::{avatar, hairline, icon_button, icon_by_name, page_shell, tile, unread_badge};
 
 
 // ---- Search ----
@@ -641,3 +641,70 @@ pub fn app_generic(s: &State, p: &Palette) -> El {
     page_shell(app.name, p, content, "app-generic-scroll")
 }
 
+
+
+// ---- Saved bot accounts (multi-bot chooser) ----
+
+pub fn accounts_page(s: &State, p: &Palette) -> El {
+    let mut content = col().w_full().fill(p.list_bg).gap(8.0).pb(28.0);
+    content = content.child(
+        text("已保存的机器人 · 点击切换登录".to_string())
+            .font(TextStyle::new(12.5, 600.0)).color(p.text_dim).px(16.0).pt(12.0),
+    );
+    let mut list = col().w_full().fill(p.cell_bg);
+    if s.accounts.is_empty() {
+        list = list.child(
+            row().w_full().px(16.0).py(18.0)
+                .child(text("还没有保存的机器人".to_string()).font(TextStyle::new(14.0, 400.0)).color(p.text_dim)),
+        );
+    }
+    for (i, acc) in s.accounts.iter().enumerate() {
+        if i > 0 {
+            list = list.child(hairline(p, 68.0));
+        }
+        let key = acc.key.clone();
+        let key_remove = acc.key.clone();
+        let active = s.active_key == acc.key;
+        let mode = if acc.is_oauth() { "个人身份 · OAuth" } else { "应用身份 · Bot" };
+        let sub = format!("{mode} · {}", acc.app_id);
+        list = list.child(
+            row().w_full().h(68.0).px(16.0).center_y().gap(12.0).key(format!("account-{i}"))
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.choose_account(&key, tx))
+                .child(avatar(&acc.key, &acc.name, 42.0, 10.0))
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(3.0)
+                        .child(
+                            row().items_center().gap(6.0)
+                                .child(text(acc.name.clone()).font(TextStyle::new(15.5, 500.0)).color(p.text).max_lines(1))
+                                .child(if active {
+                                    el().px(5.0).py(1.5).radius(3.0).fill(mix(0, 179, 101, 0.14))
+                                        .child(text("当前登录".to_string()).font(TextStyle::new(9.5, 600.0)).color(hx("#00B365")))
+                                } else { el().size(0.0, 0.0) }),
+                        )
+                        .child(text(sub).font(TextStyle::new(11.5, 400.0)).color(p.text_dim).max_lines(1)),
+                )
+                .child(
+                    el().px(8.0).py(4.0).radius(6.0).key(format!("account-remove-{i}"))
+                        .on_press(move |st: &mut State, tx: &mut rune::Tx| st.remove_account(&key_remove, tx))
+                        .child(text("移除".to_string()).font(TextStyle::new(12.5, 500.0)).color(p.danger)),
+                ),
+        );
+    }
+    content = content.child(list);
+    content = content.child(
+        row().w_full().px(16.0).pt(8.0)
+            .child(
+                el().w_full().h(44.0).radius(8.0).fill(p.accent).center().key("accounts-add")
+                    .on_press(|st: &mut State, tx: &mut rune::Tx| {
+                        st.logout(tx);
+                        st.login_show_add = true;
+                    })
+                    .child(text("添加 / 授权新 bot".to_string()).font(TextStyle::new(15.0, 600.0)).color(Color::WHITE)),
+            ),
+    );
+    content = content.child(
+        text("每个 bot 使用各自的 App ID / App Secret（应用身份）或飞书授权登录（个人身份 OAuth）。切换 bot 会断开当前 bot 并连接所选 bot。".to_string())
+            .font(TextStyle::new(11.5, 400.0)).color(p.text_muted).px(16.0).pt(6.0).wrap().max_w_frac(1.0),
+    );
+    page_shell("机器人与账号", p, content, "accounts-scroll")
+}
