@@ -784,4 +784,5 @@ fn resolve_display(
         app.gpu_loss_latch.clone(),
     )
     .with_prewarm_shaders(app.prewarm_shaders.clone())
+    .with_resources(app.runtime.resources.clone())
 }

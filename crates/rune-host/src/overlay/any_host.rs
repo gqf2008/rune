@@ -721,6 +721,9 @@ impl PendingOverlay for OverlayHost {
     fn inherit_in_window_popup_menus(&mut self, enabled: bool) {
         OverlayHost::inherit_in_window_popup_menus(self, enabled);
     }
+    fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources) {
+        OverlayHost::set_resources(self, resources);
+    }
     fn set_prewarm_effects(&mut self, effects: crate::PrewarmEffects) {
         OverlayHost::set_prewarm_effects(self, effects);
     }

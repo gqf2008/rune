@@ -83,6 +83,7 @@ impl AnyWindowSpec {
     }
 
     pub fn key(&self) -> &str { self.inner().key() }
+    #[doc(hidden)] pub fn inherit_resources(&mut self, parent: &rune_el::runtime::cx::resources::Resources) { self.inner_mut().inherit_resources(parent); }
 
     /// Rejects this unstarted window spec (for example due to an empty or duplicate key),
     /// permanently closing its returned [`WindowHandle`](crate::WindowHandle) with `reason` and
@@ -217,7 +218,7 @@ trait ErasedWindow {
     fn is_shared(&self) -> bool { false }
     fn is_overlay(&self) -> bool { false }
     fn into_shared_any(self: Box<Self>) -> Result<Box<dyn std::any::Any>, Box<dyn ErasedWindow>>;
-    fn take_windows(&mut self) -> Vec<AnyWindowSpec>;
+    fn take_windows(&mut self) -> Vec<AnyWindowSpec>; fn inherit_resources(&mut self, _parent: &rune_el::runtime::cx::resources::Resources) {}
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     fn child_windows(&self) -> &[AnyWindowSpec] { &[] }
@@ -334,7 +335,7 @@ fn reject_shared_web_in_canvas(handle: &crate::WindowHandle) -> String {
 }
 
 impl<S: 'static> ErasedWindow for Erased<S> {
-    fn key(&self) -> &str { &self.spec.key }
+    fn key(&self) -> &str { &self.spec.key } fn inherit_resources(&mut self, parent: &rune_el::runtime::cx::resources::Resources) { self.spec.app.inherit_resources(parent); }
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn reject(self: Box<Self>, reason: String) {
         reject_erased_core(self.handle.as_ref(), &self.spec.app.shared.core, reason);

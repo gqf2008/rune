@@ -268,6 +268,7 @@ fn finish_shared_host(typed: Box<dyn WindowApp>, p: SharedHostFinish) -> Host {
         prewarm_effects: defaults.prewarm_effects,
         prewarm_shaders: defaults.prewarm_shaders.clone(),
         gpu_loss_latch: defaults.gpu_loss_latch.clone(),
+        resources: defaults.resources.clone(),
     };
     let prewarm_shaders = p.prewarm_shaders.unwrap_or(defaults.prewarm_shaders);
     let geometry = SpecGeometry {

@@ -187,6 +187,8 @@ pub mod runtime {
         mod network_status_tests;
         #[path = "cx/provided_tests.rs"]
         mod provided_tests;
+        #[path = "cx/resources_tests.rs"]
+        mod resources_tests;
         #[path = "cx/shader_status_tests.rs"]
         mod shader_status_tests;
         #[path = "cx/viewport_tests.rs"]

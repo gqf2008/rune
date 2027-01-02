@@ -659,6 +659,7 @@ impl RuntimeCore {
             tx.cold_mut().app_drag_pointer = Some([x, y]);
         }
         if crate::runtime::input::action::queue::in_static_replay() { tx.cold_mut().static_replay = true; }
+        if !self.host.resources.is_empty() { tx.cold_mut().resources = self.host.resources.clone(); }
         if self.tracing() { tx.cold_mut().trace = Some(crate::el::TraceCalls::default()); }
         tx
     }

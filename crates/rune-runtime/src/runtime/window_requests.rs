@@ -238,7 +238,7 @@ use presentation::FitHold;
     /// Pop-up menus asked for (`Tx::popup_menu`) and not yet answered, oldest first.
     #[doc(hidden)] pub popups: popup_dispatch::Popups,
     /// Opt-in (`App::in_window_popup_menus`) routing pop-up and field menus to `on_popup_menu` / `on_field_menu` on macOS and Windows too.
-    #[doc(hidden)] pub in_window_popup_menus: bool,
+    #[doc(hidden)] pub in_window_popup_menus: bool, #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
     /// Lifecycle state of the in-window fallback pop-up menu delivered to `App::on_popup_menu`.
     #[doc(hidden)] pub popup_fallback: popup_fallback::PopupFallbackState,
     /// Monotonic token tagging each opened fallback pop-up menu.
@@ -520,7 +520,7 @@ impl HostState {
             offscreen_url_refusals: Vec::new(),
             offscreen_file_dialog_refusals: Vec::new(),
             popups: Default::default(),
-            in_window_popup_menus: false,
+            in_window_popup_menus: false, resources: Default::default(),
             popup_fallback: Default::default(),
             popup_fallback_seq: 0,
             popup_fallback_open: Rc::new(std::cell::Cell::new(false)),

@@ -81,6 +81,7 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     if let Some(km) = p.defaults.keymap.clone() {
         core.set_keymap(km);
     }
+    core.set_resources(p.defaults.resources.clone());
     core.set_tab_visits_controls(p.tab_visits_controls.unwrap_or(p.defaults.tab_visits_controls));
     core.set_max_native_materials(p.defaults.max_native_materials);
     core.set_blur_policy(p.blur_policy.unwrap_or(p.defaults.blur_policy));

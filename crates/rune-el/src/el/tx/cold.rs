@@ -474,6 +474,8 @@ tx_cold_fields! {
             virtual_selection: Option<Rc<crate::runtime::selectable::LazyVirtualSelection>>,
             /// Active focus chain's keymap snapshot during handler execution.
             keymap_snapshot: Option<Rc<super::KeymapSnapshot>>,
+            /// App-scoped typed resources shared from the owning runtime (`Tx::resource`).
+            resources: crate::runtime::cx::resources::Resources,
             /// `Tx::retained_only`: this handler only mutated state read by queued retained regions.
             retained_only: bool,
             /// `Tx::defer_to_menu`: release an unclaimed key straight to the menu bar, skipping

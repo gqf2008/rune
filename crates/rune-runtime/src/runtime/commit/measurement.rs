@@ -146,6 +146,7 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub clock_generation: Rc<std::cell::Cell<u64>>,
     #[doc(hidden)] pub wall_now_ns: Rc<std::cell::Cell<i128>>,
     #[doc(hidden)] pub display_features: Option<Rc<[crate::DisplayFeature]>>,
+    #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
     #[doc(hidden)] pub maximized: bool,
     #[doc(hidden)] pub full_screen: bool,
     #[doc(hidden)] pub has_native_menubar: bool,

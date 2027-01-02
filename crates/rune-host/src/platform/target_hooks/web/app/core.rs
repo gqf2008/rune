@@ -42,6 +42,7 @@ pub(super) struct StartMeta {
     pub(super) web_idle_surface_reconfigure: Option<std::time::Duration>,
     pub(super) whole_frames: bool,
     pub(super) test_id_attribute: Option<String>,
+    pub(super) resources: rune_el::runtime::cx::resources::Resources,
     #[cfg(debug_assertions)]
     pub(super) restore_key: Option<String>,
 }
@@ -57,6 +58,7 @@ impl StartMeta {
             families: self.families,
             srgb_blend: self.srgb_blend,
             test_id_attribute: self.test_id_attribute,
+            resources: self.resources,
             web_automation: self.automation,
             keep_awake: self.keep_awake,
             inhibit_shortcuts: self.inhibit_shortcuts,

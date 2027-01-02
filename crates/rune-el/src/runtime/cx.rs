@@ -11,7 +11,7 @@ mod keymap;
 mod locale;
 mod native_view;
 #[doc(hidden)] pub mod network_status;
-pub mod provided;
+pub mod provided; #[doc(hidden)] pub mod resources;
 #[doc(hidden)] pub mod shader_status;
 pub mod shortcuts_inhibit;
 #[doc(hidden)] pub mod viewport;
@@ -175,7 +175,7 @@ impl PrimaryPointer {
     pub display_features: Option<Rc<[display_features::DisplayFeature]>>,
     #[doc(hidden)] pub layout: layout_read::LayoutRects,
     pub layout_reads: std::cell::RefCell<layout_read::LayoutReads>,
-    #[doc(hidden)] pub provided: Option<Rc<provided::ScopeNode>>,
+    #[doc(hidden)] pub provided: Option<Rc<provided::ScopeNode>>, #[doc(hidden)] pub resources: resources::Resources,
 }
 
 /// The host's safe-area insets in points, top/right/bottom/left: the browser's on the web,

@@ -604,6 +604,7 @@ fn handle_sync<S: 'static>(
     }
 
     get_host(state).enable_shared_request_forwarding(req.parent_open_urls_natively);
+    get_host(state).sync_shared_resources(&req.parent_resources);
     let mut mutated = false;
     let now = get_host(state).clock.now();
 

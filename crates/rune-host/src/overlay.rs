@@ -239,6 +239,7 @@ pub enum Availability {
     fn inherit_trackpad_scroll_multiplier(&mut self, multiplier: f32);
     fn inherit_trackpad_momentum(&mut self, on: bool);
     fn inherit_in_window_popup_menus(&mut self, enabled: bool);
+    fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources);
     fn set_prewarm_effects(&mut self, effects: crate::PrewarmEffects);
     fn inherit_prewarm_shaders(&mut self, specs: &[crate::ShaderSpec]);
     fn set_gpu_loss_latch(&mut self, latch: Option<Arc<crate::render::loss_latch::GpuLossLatch>>);

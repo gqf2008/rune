@@ -347,6 +347,7 @@ pub(super) fn overlay_defaults_from_shared(
         prewarm_effects: defaults.prewarm_effects,
         prewarm_shaders: defaults.prewarm_shaders.clone(),
         gpu_loss_latch: gpu_loss_latch.cloned(),
+        resources: defaults.resources.clone(),
     }
 }
 

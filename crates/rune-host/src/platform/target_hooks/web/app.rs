@@ -399,6 +399,7 @@ fn build_start<S: 'static>(
         cpu_first: app.cpu_first, web_idle_surface_reconfigure: app.web_idle_surface_reconfigure,
         whole_frames: app.window_options.is_whole_frames(),
         test_id_attribute: app.runtime.test_id_attribute.clone(),
+        resources: app.runtime.resources.clone(),
         #[cfg(debug_assertions)] restore_key,
     };
     Box::new(move |fonts, viewport, env, wake, live_wake| {

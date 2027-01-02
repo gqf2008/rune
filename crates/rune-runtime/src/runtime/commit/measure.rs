@@ -279,7 +279,7 @@ impl Measurement<'_> {
             display_features: self.display_features.clone(),
             layout: self.layout_seen.clone(),
             layout_reads: Default::default(),
-            provided: None,
+            provided: None, resources: self.resources.clone(),
         }
     }
 
