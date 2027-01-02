@@ -1,5 +1,12 @@
-//! Offline demo dataset for the Feishu client (server APIs are mocked in this mode only).
+//! Offline demo data for the Feishu client (server APIs are mocked in this mode only) and the
+//! timers that animate it: pending → sent, scripted replies, call countdown, incoming messages.
 
+use std::time::Duration;
+
+use rune::Tx;
+
+use crate::State;
+use crate::model;
 use crate::model::{Chat, Contact, Department, Message, MsgKind, UserProfile};
 
 pub const DEMO_ACCOUNT_ID: &str = "ou_demo_linxiao";
@@ -201,4 +208,115 @@ pub fn reply_text(chat: &str, ordinal: u64) -> &'static str {
         _ => &["好的。", "收到～", "没问题，下午见。", "哈哈，可以。"],
     };
     pool[(ordinal as usize) % pool.len()]
+}
+
+/// Demo-mode timers: pending → sent, scripted replies, call countdown and incoming messages.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut wake_at: Option<f64> = None;
+    for job in &mut s.demo_jobs {
+        let sent_done = job.sent_at + 0.45;
+        if !job.marked && now >= sent_done {
+            job.marked = true;
+            if let Some(m) = s.messages.iter_mut().find(|m| m.id == job.client_id && m.pending) {
+                m.pending = false;
+                changed = true;
+            }
+        }
+        if !job.marked {
+            wake_at = Some(wake_at.map_or(sent_done, |t: f64| t.min(sent_done)));
+        }
+        let reply_done = job.sent_at + 1.6;
+        if !job.replied && now >= reply_done {
+            job.replied = true;
+            if s.selected.as_deref() == Some(job.thread.as_str()) {
+                let (sender, sender_name) = reply_sender(&job.thread);
+                let ordinal = s.pending_seq;
+                let body = reply_text(&job.thread, ordinal);
+                let now_ms = model::now_ms();
+                s.messages.push(Message {
+                    id: format!("demo-reply-{}", job.client_id),
+                    chat_id: job.thread.clone(),
+                    outgoing: false,
+                    sender_id: sender,
+                    sender_name,
+                    body: body.to_string(),
+                    time: model::hm_from_ms(now_ms),
+                    create_ms: now_ms,
+                    kind: MsgKind::Text,
+                    pending: false,
+                    failed: false,
+                    image_key: None,
+                    file_name: None,
+                    duration_ms: None,
+                });
+                changed = true;
+            }
+        }
+        if !job.replied {
+            wake_at = Some(wake_at.map_or(reply_done, |t: f64| t.min(reply_done)));
+        }
+    }
+    if s.demo_jobs.iter().all(|j| j.marked && j.replied) {
+        s.demo_jobs.clear();
+    }
+    if let Some(call) = s.mock.call.clone() {
+        if let Some(c) = s.mock.call.as_mut() {
+            if c.connected_at.is_none() && now >= call.started_at + 1.8 {
+                c.connected_at = Some(now);
+            }
+            if let Some(t0) = c.connected_at {
+                c.elapsed = (now - t0).max(0.0) as u32;
+            }
+        }
+        changed = true;
+        wake_at = Some(wake_at.map_or(now + 0.25, |t: f64| t.min(now + 0.25)));
+    }
+    if s.mock.next_incoming_at <= 0.0 {
+        s.mock.next_incoming_at = now + 14.0;
+    } else if now >= s.mock.next_incoming_at {
+        s.mock.incoming_seq += 1;
+        let idx = ((s.mock.incoming_seq - 1) as usize) % INCOMING.len();
+        let (chat_id, sender, sname, body) = INCOMING[idx];
+        let chat_id = chat_id.to_string();
+        let viewing = s.selected.as_deref() == Some(chat_id.as_str()) && s.page.is_none();
+        let mut muted = false;
+        let now_ms = model::now_ms();
+        if let Some(c) = s.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.preview = body.to_string();
+            c.time = model::clock_hm(now_ms);
+            c.time_ms = now_ms;
+            muted = c.muted;
+            if !muted && !viewing {
+                c.unread += 1;
+            }
+        }
+        if viewing {
+            s.messages.push(Message {
+                id: format!("demo-in-{}", s.mock.incoming_seq),
+                chat_id: chat_id.clone(),
+                outgoing: false,
+                sender_id: sender.to_string(),
+                sender_name: Some(sname.to_string()),
+                body: body.to_string(),
+                time: model::hm_from_ms(now_ms),
+                create_ms: now_ms,
+                kind: MsgKind::Text,
+                pending: false,
+                failed: false,
+                image_key: None,
+                file_name: None,
+                duration_ms: None,
+            });
+            changed = true;
+        } else if !muted {
+            s.show_toast(format!("{sname} 发来一条消息"), tx);
+        }
+        s.mock.next_incoming_at = now + 30.0;
+    }
+    wake_at = Some(wake_at.map_or(s.mock.next_incoming_at, |t: f64| t.min(s.mock.next_incoming_at)));
+    if let Some(t) = wake_at {
+        tx.wake_after(Duration::from_secs_f64((t - now).clamp(0.05, 2.0)));
+    }
+    changed
 }
