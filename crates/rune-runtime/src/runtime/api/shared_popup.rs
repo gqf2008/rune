@@ -209,6 +209,7 @@ mod imp {
             if !app.has_shared_popup_sync() { return; }
             let mut tx = self.transaction(app);
             let _ = app.shared_popup_op(SharedPopupOp::ParentClosed, &mut tx);
+            self.cancel_shared_popup_close_callbacks(app, &mut tx);
             if let Some(sp) = self.kbd.shared_popup.as_deref_mut() {
                 sp.popup_focused = false;
                 sp.pending_blur = false;

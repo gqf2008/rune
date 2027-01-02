@@ -758,7 +758,7 @@ pub(super) fn run_shared_popup_op<S: 'static>(
             if let Some(shared) = h.shared.as_deref_mut() {
                 shared.focus = SharedFocusState::default();
                 if let Some(reqs) = shared.pending_requests.take() {
-                    reqs.reject_on_parent_close();
+                    reqs.reject_on_parent_close(tx);
                 }
             }
             return SharedPopupOutcome::default();
