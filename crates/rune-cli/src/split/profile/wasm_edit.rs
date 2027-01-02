@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use rune_core::fx::FxHashMap;
-use wasmparser::{FuncType, Parser, Payload, TypeRef, ValType};
+use wasmparser::{FuncType, ValType};
 
 use crate::CliError;
 use crate::args::error_fmt;
@@ -27,8 +27,8 @@ use crate::split::patch::{
     write_uleb128_u32,
 };
 use crate::split::profile::{
-    LOADER_SLOT_EXPORT, PROFILE_HASH_HI_EXPORT, PROFILE_HASH_LO_EXPORT, PROFILE_LEN_EXPORT,
-    PROFILE_WORD_EXPORT, PlaceholderStub, compute_profile_module_hash,
+    PROFILE_HASH_HI_EXPORT, PROFILE_HASH_LO_EXPORT, PROFILE_LEN_EXPORT, PROFILE_WORD_EXPORT,
+    compute_profile_module_hash,
 };
 use crate::split::reloc::{ParsedModule, parse_wasm_module_owned};
 
@@ -145,6 +145,7 @@ pub fn instrument_wasm_bytes(bytes: &[u8]) -> Result<(Vec<u8>, InstrumentSummary
         added_funcs: (4, added_funcs),
         added_globals: (num_words, added_globals),
         added_exports: (4, added_exports),
+        start_func: None,
         added_elements: (0, Vec::new()),
         coalesced_data: coalesced_data.map(|groups| (&parsed, groups)),
         code_mode: CodeEdit::Instrument {
@@ -172,148 +173,15 @@ pub fn instrument_wasm_bytes(bytes: &[u8]) -> Result<(Vec<u8>, InstrumentSummary
     ))
 }
 
-/// Injects `Table(0)` placeholder stubs and the `__rune_split_loader_slot` export into an emitted
-/// `main.wasm` binary (before hashing and stamping `rune_build_id`).
-pub fn inject_placeholder_stubs(
-    main_wasm: &[u8],
-    module: &ParsedModule,
-    stubs: &[PlaceholderStub],
-    loader_slot: u32,
-) -> Result<Vec<u8>, CliError> {
-    if stubs.is_empty() {
-        return Ok(main_wasm.to_vec());
-    }
-    let meta = scan_module_meta(main_wasm)?;
-    if meta.has_loader_export {
-        return Err(error_fmt(format_args!(
-            "emitted `main` already exports `{LOADER_SLOT_EXPORT}`"
-        )));
-    }
-    let orig_total_funcs = meta
-        .num_imported_funcs
-        .checked_add(meta.num_defined_funcs)
-        .ok_or_else(|| CliError::new("function index overflow injecting placeholder stubs"))?;
-
-    let mut type_pool = TypeAppender::new(&meta.types);
-    let ty_loader = type_pool.intern(&FuncType::new([ValType::I32, ValType::I32], []))?;
-    let ty_void_to_i32 = type_pool.intern(&FuncType::new([], [ValType::I32]))?;
-
-    let mut added_funcs = Vec::with_capacity(stubs.len() * 2 + 4);
-    let mut added_code = Vec::with_capacity(stubs.len() * 24 + 16);
-    let mut body_buf = Vec::new();
-    let mut slot_entries: Vec<(u32, u32)> = Vec::with_capacity(stubs.len());
-
-    for (i, stub) in stubs.iter().enumerate() {
-        let func_ty = module.types.get(stub.input_type_idx as usize).ok_or_else(|| {
-            error_fmt(format_args!(
-                "placeholder stub type index {} out of range",
-                stub.input_type_idx
-            ))
-        })?;
-        let out_ty = type_pool.intern(func_ty)?;
-        write_uleb128_u32(out_ty, &mut added_funcs);
-        emit_placeholder_stub_body(
-            func_ty.params().len() as u32,
-            stub.chunk_idx,
-            loader_slot,
-            ty_loader,
-            stub.slot,
-            out_ty,
-            &mut body_buf,
-        );
-        push_len_prefixed(&body_buf, &mut added_code);
-        let stub_fn_idx = orig_total_funcs
-            .checked_add(i as u32)
-            .ok_or_else(|| CliError::new("stub function index overflow"))?;
-        slot_entries.push((stub.slot, stub_fn_idx));
-    }
-
-    let getter_fn_idx = orig_total_funcs
-        .checked_add(stubs.len() as u32)
-        .ok_or_else(|| CliError::new("loader slot getter function index overflow"))?;
-    write_uleb128_u32(ty_void_to_i32, &mut added_funcs);
-    emit_const_i32_body(loader_slot as i32, &mut body_buf);
-    push_len_prefixed(&body_buf, &mut added_code);
-
-    let mut added_exports = Vec::with_capacity(LOADER_SLOT_EXPORT.len() + 8);
-    write_str(LOADER_SLOT_EXPORT, &mut added_exports);
-    added_exports.push(0x00);
-    write_uleb128_u32(getter_fn_idx, &mut added_exports);
-
-    // Coalesce contiguous `Table(0)` stub slots into compact active element segments.
-    slot_entries.sort_unstable_by_key(|&(slot, _)| slot);
-    let (elem_runs, added_elements) = encode_active_element_runs(&slot_entries);
-    let added_fn_count = (stubs.len() + 1) as u32;
-
-    let edits = SectionEdits {
-        added_types: (type_pool.added_count, type_pool.added_bytes),
-        added_funcs: (added_fn_count, added_funcs),
-        added_globals: (0, Vec::new()),
-        added_exports: (1, added_exports),
-        added_elements: (elem_runs, added_elements),
-        coalesced_data: None,
-        code_mode: CodeEdit::Append { count: added_fn_count, bytes: added_code },
-        strip_linking: false,
-    };
-
-    let out = rewrite_wasm_sections(main_wasm, edits)?;
-    validate_wasm(&out, "main")?;
-    Ok(out)
-}
-
-struct ModuleMeta {
-    types: Vec<FuncType>,
-    num_imported_funcs: u32,
-    num_defined_funcs: u32,
-    has_loader_export: bool,
-}
-
-fn scan_module_meta(bytes: &[u8]) -> Result<ModuleMeta, CliError> {
-    let mut types = Vec::new();
-    let mut num_imported_funcs = 0u32;
-    let mut num_defined_funcs = 0u32;
-    let mut has_loader_export = false;
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| error_fmt(format_args!("failed to scan emitted main wasm: {e}")))? {
-            Payload::TypeSection(reader) => {
-                for ty in reader.into_iter_err_on_gc_types() {
-                    types.push(ty.map_err(|e| error_fmt(format_args!("invalid type in main wasm: {e}")))?);
-                }
-            }
-            Payload::ImportSection(reader) => {
-                for imp in reader {
-                    let imp = imp.map_err(|e| error_fmt(format_args!("invalid import in main wasm: {e}")))?;
-                    if matches!(imp.ty, TypeRef::Func(_)) {
-                        num_imported_funcs += 1;
-                    }
-                }
-            }
-            Payload::FunctionSection(reader) => {
-                num_defined_funcs = reader.count();
-            }
-            Payload::ExportSection(reader) => {
-                for exp in reader {
-                    let exp = exp.map_err(|e| error_fmt(format_args!("invalid export in main wasm: {e}")))?;
-                    if exp.name == LOADER_SLOT_EXPORT {
-                        has_loader_export = true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(ModuleMeta { types, num_imported_funcs, num_defined_funcs, has_loader_export })
-}
-
-struct TypeAppender {
+pub(super) struct TypeAppender {
     by_sig: FxHashMap<FuncType, u32>,
     next_idx: u32,
-    added_count: u32,
-    added_bytes: Vec<u8>,
+    pub(super) added_count: u32,
+    pub(super) added_bytes: Vec<u8>,
 }
 
 impl TypeAppender {
-    fn new(existing: &[FuncType]) -> Self {
+    pub(super) fn new(existing: &[FuncType]) -> Self {
         let mut by_sig = FxHashMap::default();
         for (i, ty) in existing.iter().enumerate() {
             by_sig.entry(ty.clone()).or_insert(i as u32);
@@ -326,7 +194,7 @@ impl TypeAppender {
         }
     }
 
-    fn intern(&mut self, ty: &FuncType) -> Result<u32, CliError> {
+    pub(super) fn intern(&mut self, ty: &FuncType) -> Result<u32, CliError> {
         if let Some(&idx) = self.by_sig.get(ty) {
             return Ok(idx);
         }
@@ -342,35 +210,12 @@ impl TypeAppender {
     }
 }
 
-fn encode_active_element_runs(entries: &[(u32, u32)]) -> (u32, Vec<u8>) {
-    let mut out = Vec::new();
-    let mut runs = 0u32;
-    let mut i = 0usize;
-    while i < entries.len() {
-        let start_slot = entries[i].0;
-        let mut end = i + 1;
-        while end < entries.len() && entries[end].0 == entries[end - 1].0.saturating_add(1) {
-            end += 1;
-        }
-        out.extend_from_slice(&[0x00, 0x41]);
-        write_sleb128_i64(i64::from(start_slot as i32), &mut out);
-        out.push(0x0B);
-        write_uleb128_u32((end - i) as u32, &mut out);
-        for &(_, fn_idx) in &entries[i..end] {
-            write_uleb128_u32(fn_idx, &mut out);
-        }
-        runs += 1;
-        i = end;
-    }
-    (runs, out)
-}
-
-fn push_len_prefixed(body: &[u8], out: &mut Vec<u8>) {
+pub(super) fn push_len_prefixed(body: &[u8], out: &mut Vec<u8>) {
     write_uleb128_u32(body.len() as u32, out);
     out.extend_from_slice(body);
 }
 
-fn emit_const_i32_body(value: i32, buf: &mut Vec<u8>) {
+pub(super) fn emit_const_i32_body(value: i32, buf: &mut Vec<u8>) {
     buf.clear();
     buf.push(0x00); // 0 locals
     buf.push(0x41); // i32.const
@@ -409,41 +254,7 @@ fn emit_word_lookup(lo: u32, hi: u32, base_global: u32, buf: &mut Vec<u8>) {
     buf.push(0x0B); // end
 }
 
-fn emit_placeholder_stub_body(
-    param_count: u32,
-    chunk_idx: u32,
-    loader_slot: u32,
-    loader_ty: u32,
-    target_slot: u32,
-    target_ty: u32,
-    buf: &mut Vec<u8>,
-) {
-    buf.clear();
-    buf.push(0x00); // 0 locals
-    // Call host synchronous chunk loader: Table(0)[loader_slot](chunk_idx, target_slot)
-    buf.push(0x41);
-    write_sleb128_i64(i64::from(chunk_idx as i32), buf);
-    buf.push(0x41);
-    write_sleb128_i64(i64::from(target_slot as i32), buf);
-    buf.push(0x41);
-    write_sleb128_i64(i64::from(loader_slot as i32), buf);
-    buf.push(0x11); // call_indirect
-    write_uleb128_u32(loader_ty, buf);
-    buf.push(0x00); // table 0
-    // Re-dispatch to the now-populated real function at Table(0)[target_slot].
-    for p in 0..param_count {
-        buf.push(0x20); // local.get
-        write_uleb128_u32(p, buf);
-    }
-    buf.push(0x41);
-    write_sleb128_i64(i64::from(target_slot as i32), buf);
-    buf.push(0x11); // call_indirect
-    write_uleb128_u32(target_ty, buf);
-    buf.push(0x00); // table 0
-    buf.push(0x0B); // end
-}
-
-enum CodeEdit<'a> {
+pub(super) enum CodeEdit<'a> {
     Append {
         count: u32,
         bytes: Vec<u8>,
@@ -459,15 +270,16 @@ enum CodeEdit<'a> {
     },
 }
 
-struct SectionEdits<'a> {
-    added_types: (u32, Vec<u8>),
-    added_funcs: (u32, Vec<u8>),
-    added_globals: (u32, Vec<u8>),
-    added_exports: (u32, Vec<u8>),
-    added_elements: (u32, Vec<u8>),
-    coalesced_data: Option<(&'a ParsedModule, EmittedDataGroups)>,
-    code_mode: CodeEdit<'a>,
-    strip_linking: bool,
+pub(super) struct SectionEdits<'a> {
+    pub(super) added_types: (u32, Vec<u8>),
+    pub(super) added_funcs: (u32, Vec<u8>),
+    pub(super) added_globals: (u32, Vec<u8>),
+    pub(super) added_exports: (u32, Vec<u8>),
+    pub(super) start_func: Option<u32>,
+    pub(super) added_elements: (u32, Vec<u8>),
+    pub(super) coalesced_data: Option<(&'a ParsedModule, EmittedDataGroups)>,
+    pub(super) code_mode: CodeEdit<'a>,
+    pub(super) strip_linking: bool,
 }
 
 fn plan_instrument_data_coalesce(
@@ -505,7 +317,7 @@ fn plan_instrument_data_coalesce(
     Ok((Some(groups), data_map))
 }
 
-const MANAGED_IDS: [u8; 6] = [1, 3, 6, 7, 9, 10];
+const MANAGED_IDS: [u8; 7] = [1, 3, 6, 7, 8, 9, 10];
 
 fn section_order(id: u8) -> u8 {
     match id {
@@ -530,7 +342,10 @@ fn managed_slot(id: u8) -> Option<usize> {
     MANAGED_IDS.iter().position(|&m| m == id)
 }
 
-fn rewrite_wasm_sections(bytes: &[u8], mut edits: SectionEdits<'_>) -> Result<Vec<u8>, CliError> {
+pub(super) fn rewrite_wasm_sections(
+    bytes: &[u8],
+    mut edits: SectionEdits<'_>,
+) -> Result<Vec<u8>, CliError> {
     if bytes.len() < 8 || bytes[..8] != WASM_HEADER {
         return Err(CliError::new("invalid WebAssembly header"));
     }
@@ -615,6 +430,16 @@ fn emit_managed(
         3 => write_extended_vec_section(3, existing, edits.added_funcs.0, &edits.added_funcs.1, out),
         6 => write_extended_vec_section(6, existing, edits.added_globals.0, &edits.added_globals.1, out),
         7 => write_extended_vec_section(7, existing, edits.added_exports.0, &edits.added_exports.1, out),
+        8 => {
+            if let Some(start_fn) = edits.start_func {
+                let mut buf = Vec::with_capacity(5);
+                write_uleb128_u32(start_fn, &mut buf);
+                write_section(8, &buf, out);
+            } else if let Some(payload) = existing {
+                write_section(8, payload, out);
+            }
+            Ok(())
+        }
         9 => write_extended_vec_section(9, existing, edits.added_elements.0, &edits.added_elements.1, out),
         10 => match &mut edits.code_mode {
             CodeEdit::Append { count, bytes } => {

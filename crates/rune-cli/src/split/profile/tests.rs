@@ -1064,18 +1064,29 @@ fn extract_stub_chunk_and_slot_calls(main_wasm: &[u8]) -> Vec<(u32, u32)> {
     }
     let loader_slot = loader_slot.expect("main.wasm should export __rune_split_loader_slot");
 
-    let mut pairs = Vec::new();
-    for ops in &bodies {
+    let mut helper_chunk = std::collections::BTreeMap::new();
+    for (i, ops) in bodies.iter().enumerate() {
         if let [
             Operator::I32Const { value: chunk_idx },
-            Operator::I32Const { value: target_slot },
+            Operator::LocalGet { local_index: 0 },
             Operator::I32Const { value: call_loader_slot },
             Operator::CallIndirect { .. },
-            ..,
+            Operator::LocalGet { local_index: 0 },
+            Operator::End,
         ] = ops.as_slice()
             && *call_loader_slot as u32 == loader_slot
         {
-            pairs.push((*chunk_idx as u32, *target_slot as u32));
+            helper_chunk.insert(imported_funcs + i as u32, *chunk_idx as u32);
+        }
+    }
+    let mut pairs = Vec::new();
+    for ops in &bodies {
+        for win in ops.windows(2) {
+            if let [Operator::I32Const { value: slot }, Operator::Call { function_index }] = win
+                && let Some(&chunk_idx) = helper_chunk.get(function_index)
+            {
+                pairs.push((chunk_idx, *slot as u32));
+            }
         }
     }
     pairs

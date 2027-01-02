@@ -6,17 +6,22 @@
 //! chunks (default 6 MiB, below Chromium's 8 MB main-thread synchronous compile limit).
 //!
 //! Unlike `#[rune::split]`, `main` data segments (such as vtables) do not pull cold functions
-//! into `main`. Every cold function occupying a `Table(0)` slot or called across module
-//! boundaries gets a placeholder stub in `main` that calls a host-installed synchronous loader
-//! via `Table(0)[__rune_split_loader_slot()]` and then re-dispatches through `Table(0)[slot]`.
+//! into `main`. Cold `Table(0)` slots reachable from `main` get compact placeholder stubs in
+//! `main` (and slots reachable only from `shared` or another chunk get conditional stubs inside
+//! the referencing module) that call a host-installed synchronous loader via
+//! `Table(0)[__rune_split_loader_slot()]` and then re-dispatch through `Table(0)[slot]`.
 //! Instantiating the owning chunk overwrites `Table(0)[slot]` with the real function.
 
 mod pack;
 mod plan;
+mod slots;
+mod stubs;
 mod wasm_edit;
 
 #[cfg(test)]
 mod instrument_tests;
+#[cfg(test)]
+mod stub_tests;
 #[cfg(test)]
 mod tests;
 
@@ -39,9 +44,9 @@ pub use pack::{
 #[cfg(test)]
 pub(crate) use pack::symbol_crate_group;
 pub use plan::{build_profile_split_plan, build_profile_split_plan_with_options};
-pub use wasm_edit::{
-    InstrumentSummary, inject_placeholder_stubs, instrument_wasm_bytes, instrument_wasm_file,
-};
+pub use stubs::inject_placeholder_stubs;
+pub(super) use stubs::{inject_chunk_placeholder_stubs, inject_main_placeholder_stubs};
+pub use wasm_edit::{InstrumentSummary, instrument_wasm_bytes, instrument_wasm_file};
 
 /// 8-byte magic header for binary startup profiles written by `captureSplitProfile`.
 pub const PROFILE_MAGIC: &[u8; 8] = b"RPROF\x01\x00\x00";
@@ -161,7 +166,13 @@ pub struct PlaceholderStub {
 #[derive(Debug, Clone)]
 pub struct ProfileSplitPlan {
     pub plan: SplitPlan,
+    /// Placeholder stubs installed unconditionally by `main` (only slots `main` can reach).
     pub stubs: Vec<PlaceholderStub>,
+    /// Deferred placeholder stubs installed conditionally by `shared` when `Table(0)[slot]` is null.
+    pub shared_stubs: Vec<PlaceholderStub>,
+    /// Deferred placeholder stubs per chunk (parallel to `plan.chunks`), installed conditionally
+    /// when `Table(0)[slot]` is null.
+    pub chunk_stubs: Vec<Vec<PlaceholderStub>>,
     pub loader_slot: Option<u32>,
     /// `(cold_chunk_name, sorted_symbol_names)` for optional `--layout-out` sidecar emission.
     pub cold_layout: Vec<(String, Vec<String>)>,

@@ -675,10 +675,16 @@ fn scan_const_expr_funcs(expr: &ConstExpr<'_>) -> Result<Vec<u32>, CliError> {
     Ok(funcs)
 }
 
+pub(super) fn eval_const_i32_signed(
+    bytes: &[u8], range: Range<usize>, num_imported_globals: u32, defined_globals: &[ParsedGlobal],
+) -> Result<Option<i32>, CliError> {
+    eval_const_i32_depth(bytes, range, num_imported_globals, defined_globals, 0)
+}
+
 fn eval_const_i32(
     bytes: &[u8], range: Range<usize>, num_imported_globals: u32, defined_globals: &[ParsedGlobal],
 ) -> Result<Option<u32>, CliError> {
-    Ok(eval_const_i32_depth(bytes, range, num_imported_globals, defined_globals, 0)?
+    Ok(eval_const_i32_signed(bytes, range, num_imported_globals, defined_globals)?
         .and_then(|v| u32::try_from(v).ok()))
 }
 

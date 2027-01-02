@@ -1,0 +1,1 @@
+- `rune split --profile`: emit placeholder stubs in `main.wasm` only for `main`-reachable cold `Table(0)` slots (omitting self-only cold slots and installing cross-chunk stubs conditionally inside the referencing `shared`/chunk module), and shrink each stub using shared per-chunk `(slot) -> slot` loader helpers plus shared per-`(chunk, signature)` dispatch helpers.

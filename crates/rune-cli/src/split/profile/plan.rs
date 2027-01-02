@@ -2,26 +2,28 @@
 //! planning for `rune split --profile`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
 
-use wasmparser::{RefType, RelocationType, TableType};
+use wasmparser::RelocationType;
 
 use crate::CliError;
 use crate::args::error_fmt;
 use crate::split::abi::{SHARED_CHUNK_NAME, SplitPoint};
-use crate::split::dense::{DenseBitSet, DenseMap, SlotMap, check_dense_index, checked_dense_value};
+use crate::split::dense::{DenseBitSet, check_dense_index};
 use crate::split::graph::{
     OwnerSlot, SplitPlan, WbindgenDescriptors, classify_wbindgen_descriptors,
-    collect_active_table_slots, collect_main_roots, func_slot, group_by_owner,
-    is_table_index_reloc, sort_data_canonical, sort_funcs_canonical, traverse_reachable,
+    collect_active_table_slots, collect_main_roots, group_by_owner, sort_data_canonical,
+    sort_funcs_canonical, traverse_reachable,
 };
 use crate::split::names::DenseNames;
 use crate::split::plan::{
     ChunkBuildCtx, PlannedExport, PlannedExportTarget, bucket_chunk_table_slots, build_chunk_plan,
     build_main_plan, plan_cross_module_exports,
 };
+use crate::split::profile::ProfileSplitPlan;
 use crate::split::profile::pack::pack_cold_chunks;
-use crate::split::profile::{PlaceholderStub, ProfileSplitPlan, SlotMapEntry};
+use crate::split::profile::slots::{
+    PlannedTableSlots, assign_profile_table_slots, ensure_table_import_for_stubs,
+};
 use crate::split::reloc::{LinkingSymbol, ParsedDataKind, ParsedModule};
 use crate::split::shared_guard::collect_shared_indirect_guard;
 
@@ -268,17 +270,23 @@ pub fn build_profile_split_plan_with_options(
         sort_data_canonical(module, &mut chunk_data[data_off[c]..data_off[c + 1]]);
     }
 
-    let (dispatch_slots, all_table_slots, table_type, stubs, slot_map, loader_slot) =
-        assign_profile_table_slots(
-            module,
-            &split_func_set,
-            &wbg,
-            &existing_slots,
-            &func_slots,
-            &data_slots,
-            &chunk_names,
-            cold_start_idx as u32,
-        )?;
+    let PlannedTableSlots {
+        dispatch_slots,
+        all_table_slots,
+        table_type,
+        stubs,
+        slot_map,
+        loader_slot,
+    } = assign_profile_table_slots(
+        module,
+        &split_func_set,
+        &wbg,
+        &existing_slots,
+        &func_slots,
+        &data_slots,
+        &chunk_names,
+        cold_start_idx as u32,
+    )?;
 
     let export_maps = plan_cross_module_exports(
         module, &split_func_set, &wbg, &func_slots,
@@ -321,7 +329,7 @@ pub fn build_profile_split_plan_with_options(
         table_type,
         stable_names,
     };
-    let shared = (!shared_funcs.is_empty() || !shared_data.is_empty())
+    let mut shared = (!shared_funcs.is_empty() || !shared_data.is_empty())
         .then(|| {
             build_chunk_plan(
                 &shared_ctx,
@@ -335,6 +343,9 @@ pub fn build_profile_split_plan_with_options(
             )
         })
         .transpose()?;
+    if let (Some(shared_plan), Some(ls)) = (shared.as_mut(), loader_slot) {
+        ensure_table_import_for_stubs(shared_plan, &stubs.shared, ls, table_type, stable_names);
+    }
 
     let chunk_ctx = ChunkBuildCtx {
         shared_func_exports: &export_maps.shared_func_names,
@@ -357,7 +368,7 @@ pub fn build_profile_split_plan_with_options(
         let split_syms: Vec<String> = exports.iter().map(|e| e.name.clone()).collect();
         let funcs = &chunk_funcs[func_off[chunk_idx]..func_off[chunk_idx + 1]];
         let segs = &chunk_data[data_off[chunk_idx]..data_off[chunk_idx + 1]];
-        chunks.push(build_chunk_plan(
+        let mut chunk_plan = build_chunk_plan(
             &chunk_ctx,
             name,
             OwnerSlot::Chunk(chunk_idx as u32),
@@ -366,12 +377,24 @@ pub fn build_profile_split_plan_with_options(
             exports,
             split_syms,
             std::mem::take(&mut active_table_slots[chunk_idx + 1]),
-        )?);
+        )?;
+        if let Some(ls) = loader_slot {
+            ensure_table_import_for_stubs(
+                &mut chunk_plan,
+                &stubs.chunks[chunk_idx],
+                ls,
+                table_type,
+                stable_names,
+            );
+        }
+        chunks.push(chunk_plan);
     }
 
     Ok(ProfileSplitPlan {
         plan: SplitPlan { main, shared, chunks, dispatch_slots: dispatch_slots.iter().collect() },
-        stubs,
+        stubs: stubs.main,
+        shared_stubs: stubs.shared,
+        chunk_stubs: stubs.chunks,
         loader_slot,
         cold_layout,
         slot_map,
@@ -545,182 +568,4 @@ fn assign_profile_data_slots(
             data_slots[d as usize] = OwnerSlot::Main;
         }
     }
-}
-
-fn stub_symbol_name(module: &ParsedModule, func_idx: u32) -> String {
-    module
-        .func_names
-        .get(func_idx)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("func#{func_idx}"))
-}
-
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn assign_profile_table_slots(
-    module: &ParsedModule,
-    split_func_set: &DenseBitSet,
-    wbg: &WbindgenDescriptors,
-    existing_slots: &SlotMap,
-    func_slots: &[OwnerSlot],
-    data_slots: &[OwnerSlot],
-    chunk_names: &[String],
-    cold_start_idx: u32,
-) -> Result<(DenseMap, Arc<DenseMap>, TableType, Vec<PlaceholderStub>, Vec<SlotMapEntry>, Option<u32>), CliError> {
-    let total_funcs = module.total_funcs() as usize;
-    let imported = module.num_imported_funcs;
-    let mut all_table_slots = DenseMap::with_capacity(total_funcs);
-    let mut max_existing = existing_slots.max_end.max(1);
-    let mut stubs = Vec::new();
-    let mut slot_map = Vec::new();
-    let mut stub_slots = DenseBitSet::new();
-
-    for (slot, func_idx) in existing_slots.iter() {
-        check_dense_index(func_idx, total_funcs, "active element function")?;
-        let slot = checked_dense_value(slot as usize, "table slot")?;
-        if !all_table_slots.contains_key(func_idx) {
-            all_table_slots.insert(func_idx, slot);
-        }
-        max_existing = max_existing.max(slot + 1);
-        if !wbg.is_compile_time_descriptor(func_idx)
-            && let OwnerSlot::Chunk(c) = func_slot(imported, func_slots, func_idx)
-            && c >= cold_start_idx
-            && stub_slots.insert(slot)
-        {
-            stubs.push(PlaceholderStub {
-                slot,
-                chunk_idx: c,
-                input_type_idx: module.func_type_index(func_idx)?,
-            });
-            slot_map.push(SlotMapEntry {
-                slot,
-                chunk: chunk_names[c as usize].clone(),
-                symbol: stub_symbol_name(module, func_idx),
-            });
-        }
-    }
-
-    // Collect every chunk-owned function referenced directly (or via data reloc) from a different owner.
-    let mut needs_dispatch = split_func_set.clone();
-    let mut mark_cross = |caller_owner: OwnerSlot, callee: u32| {
-        if callee < imported || wbg.is_compile_time_descriptor(callee) {
-            return;
-        }
-        let target_owner = func_slot(imported, func_slots, callee);
-        if matches!(target_owner, OwnerSlot::Chunk(_)) && target_owner != caller_owner {
-            needs_dispatch.insert(callee);
-        }
-    };
-    for (off, &owner) in func_slots.iter().enumerate() {
-        if owner == OwnerSlot::Unassigned {
-            continue;
-        }
-        let body = &module.bodies[off];
-        for &callee in module.edges.direct_funcs(&body.direct_funcs) {
-            mark_cross(owner, callee);
-        }
-        for reloc in &body.relocs {
-            if (matches!(
-                reloc.entry.ty,
-                RelocationType::FunctionIndexLeb
-                    | RelocationType::FunctionIndexI32
-                    | RelocationType::FunctionOffsetI32
-                    | RelocationType::FunctionOffsetI64
-            ) || is_table_index_reloc(reloc.entry.ty))
-                && let Some(LinkingSymbol::Func { index, .. }) =
-                    module.linking.symbols.get(reloc.entry.index as usize)
-            {
-                mark_cross(owner, *index);
-            }
-        }
-    }
-    for (d, &owner) in data_slots.iter().enumerate() {
-        if owner == OwnerSlot::Unassigned {
-            continue;
-        }
-        for reloc in &module.data_segments[d].relocs {
-            if (matches!(
-                reloc.entry.ty,
-                RelocationType::FunctionIndexI32
-                    | RelocationType::FunctionOffsetI32
-                    | RelocationType::FunctionOffsetI64
-            ) || is_table_index_reloc(reloc.entry.ty))
-                && let Some(LinkingSymbol::Func { index, .. }) =
-                    module.linking.symbols.get(reloc.entry.index as usize)
-            {
-                mark_cross(owner, *index);
-            }
-        }
-    }
-
-    let existing_table = module.primary_table_type();
-    let table_initial = match existing_table {
-        Some((_, _, t)) => u32::try_from(t.initial).map_err(|_| {
-            error_fmt(format_args!("primary table initial size {} exceeds u32", t.initial))
-        })?,
-        None => 0,
-    };
-    let mut next_slot = table_initial.max(max_existing).max(1);
-    let mut alloc_slot = |what: &str| -> Result<u32, CliError> {
-        let s = next_slot;
-        next_slot = next_slot
-            .checked_add(1)
-            .filter(|&n| n != u32::MAX)
-            .ok_or_else(|| error_fmt(format_args!("table slot overflow assigning {what}")))?;
-        Ok(s)
-    };
-
-    let mut dispatch_order: Vec<u32> = needs_dispatch.iter().collect();
-    sort_funcs_canonical(module, &mut dispatch_order);
-    let mut dispatch_slots = DenseMap::with_capacity(total_funcs);
-    for func_idx in dispatch_order {
-        check_dense_index(func_idx, total_funcs, "dispatch function")?;
-        let slot = match all_table_slots.get(func_idx) {
-            Some(s) => s,
-            None => alloc_slot("dispatch slot")?,
-        };
-        dispatch_slots.insert(func_idx, slot);
-        all_table_slots.insert(func_idx, slot);
-        if let OwnerSlot::Chunk(c) = func_slot(imported, func_slots, func_idx)
-            && c >= cold_start_idx
-            && stub_slots.insert(slot)
-        {
-            stubs.push(PlaceholderStub {
-                slot,
-                chunk_idx: c,
-                input_type_idx: module.func_type_index(func_idx)?,
-            });
-            slot_map.push(SlotMapEntry {
-                slot,
-                chunk: chunk_names[c as usize].clone(),
-                symbol: stub_symbol_name(module, func_idx),
-            });
-        }
-    }
-
-    stubs.sort_unstable_by_key(|s| s.slot);
-    slot_map.sort_unstable_by_key(|e| e.slot);
-    let loader_slot = if stubs.is_empty() {
-        None
-    } else {
-        Some(alloc_slot("profile loader slot")?)
-    };
-
-    let table_type = match existing_table {
-        Some((_, _, mut tt)) => {
-            tt.initial = tt.initial.max(next_slot as u64);
-            if let Some(max) = tt.maximum {
-                tt.maximum = Some(max.max(tt.initial));
-            }
-            tt
-        }
-        None => TableType {
-            element_type: RefType::FUNCREF,
-            table64: false,
-            initial: next_slot as u64,
-            maximum: None,
-            shared: false,
-        },
-    };
-    Ok((dispatch_slots, Arc::new(all_table_slots), table_type, stubs, slot_map, loader_slot))
 }

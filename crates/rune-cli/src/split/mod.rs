@@ -62,8 +62,9 @@ use crate::split::manifest::{
 use crate::split::plan::ModulePlan;
 use crate::split::profile::{
     ProfileOptions, ProfileSpec, SlotMapEntry, build_profile_split_plan_with_options,
-    compute_profile_module_hash, format_cold_layout, format_slot_map, inject_placeholder_stubs,
-    instrument_wasm_file, remap_hot_after_icf, resolve_hot_funcs, warn_oversized_sync_chunks,
+    compute_profile_module_hash, format_cold_layout, format_slot_map,
+    inject_chunk_placeholder_stubs, inject_main_placeholder_stubs, instrument_wasm_file,
+    remap_hot_after_icf, resolve_hot_funcs, warn_oversized_sync_chunks,
 };
 use crate::split::reloc::parse_wasm_module_owned;
 
@@ -358,7 +359,7 @@ fn split_wasm_owned_inner(
         _ => None,
     };
     icf::fold_identical_funcs(&mut parsed)?;
-    let (plan, profile_stubs, profile_loader_slot, sidecars) =
+    let (plan, profile_stubs, shared_stubs, chunk_stubs, profile_loader_slot, sidecars) =
         match (profile, hot_from_profile.as_mut()) {
             (Some(spec), Some(hot)) => {
                 remap_hot_after_icf(&parsed, hot);
@@ -372,12 +373,16 @@ fn split_wasm_owned_inner(
                 (
                     p.plan,
                     p.stubs,
+                    p.shared_stubs,
+                    p.chunk_stubs,
                     p.loader_slot,
                     ProfileSidecars { cold_layout: p.cold_layout, slot_map: p.slot_map },
                 )
             }
             _ => (
                 build_split_plan_with_options(&parsed, stable_names)?,
+                Vec::new(),
+                Vec::new(),
                 Vec::new(),
                 None,
                 ProfileSidecars::default(),
@@ -386,8 +391,9 @@ fn split_wasm_owned_inner(
 
     // 1. Emit, validate, and hash modules in parallel (most defined functions first), keeping
     // `[main, shared?, ..chunks]` slots so output order and lowest-index errors stay identical.
+    let has_shared = plan.shared.is_some();
     let mut tasks: Vec<(&str, &ModulePlan)> =
-        Vec::with_capacity(1 + usize::from(plan.shared.is_some()) + plan.chunks.len());
+        Vec::with_capacity(1 + usize::from(has_shared) + plan.chunks.len());
     tasks.push((MAIN_MODULE_NAME, &plan.main));
     if let Some(shared_plan) = &plan.shared {
         tasks.push((SHARED_CHUNK_NAME, shared_plan));
@@ -399,14 +405,27 @@ fn split_wasm_owned_inner(
     let parsed_ref = &parsed;
     let tasks_ref = tasks.as_slice();
     let stubs_ref = profile_stubs.as_slice();
+    let shared_stubs_ref = shared_stubs.as_slice();
+    let chunk_stubs_ref = chunk_stubs.as_slice();
     let emitted = try_run_parallel_lpt(&weights, |idx| {
         let (name, module_plan) = tasks_ref[idx];
         let mut bytes = emit_module_with_names(parsed_ref, module_plan, pre_opt)?;
-        if idx == 0
-            && let Some(loader_slot) = profile_loader_slot
-            && !stubs_ref.is_empty()
-        {
-            bytes = inject_placeholder_stubs(&bytes, parsed_ref, stubs_ref, loader_slot)?;
+        if let Some(loader_slot) = profile_loader_slot {
+            if idx == 0 {
+                bytes = inject_main_placeholder_stubs(&bytes, parsed_ref, stubs_ref, loader_slot)?;
+            } else if has_shared && idx == 1 {
+                if !shared_stubs_ref.is_empty() {
+                    bytes = inject_chunk_placeholder_stubs(
+                        &bytes, name, parsed_ref, shared_stubs_ref, loader_slot,
+                    )?;
+                }
+            } else if let Some(c_stubs) = chunk_stubs_ref.get(idx - 1 - usize::from(has_shared))
+                && !c_stubs.is_empty()
+            {
+                bytes = inject_chunk_placeholder_stubs(
+                    &bytes, name, parsed_ref, c_stubs, loader_slot,
+                )?;
+            }
         }
         let hash = chunk_hash_hex(name, &bytes);
         Ok((bytes, hash))
