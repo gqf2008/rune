@@ -369,6 +369,15 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 pub const COMPOSITE_WGSL: &str = crate::fx_wgsl::DROP_SHADOW_COMPOSITE;
 
 /// Complete WGSL source (`clip.wgsl` + [`COMPOSITE_WGSL`]) compiled for drop-shadow composites.
+#[cold]
+#[inline(never)]
 pub fn composite_source() -> String {
-    crate::fx_wgsl::clip_with(COMPOSITE_WGSL)
+    crate::fx_wgsl::clip_with(core::hint::black_box(COMPOSITE_WGSL))
+}
+
+/// Outlined accessor for [`ALPHA_BLUR_WGSL`] so unused drop-shadow shaders can split out of `main`.
+#[cold]
+#[inline(never)]
+pub(super) fn alpha_blur_source() -> &'static str {
+    core::hint::black_box(ALPHA_BLUR_WGSL)
 }

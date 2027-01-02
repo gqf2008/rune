@@ -132,3 +132,25 @@ pub(super) fn execute_effects(
     }
     alive
 }
+
+/// Whether an X11 motion/button event represents live pointer motion with button 1 still held
+/// (excluding the `ButtonRelease` sample `drain_pending_events` forwards into `on_motion`).
+pub(super) fn motion_allows_resume(m: &x11::xproto::MotionNotifyEvent) -> bool {
+    (m.response_type & 0x7f) == x11::xproto::MOTION_NOTIFY_EVENT
+        && m.state.contains(x11::xproto::KeyButMask::BUTTON1)
+}
+
+/// Evaluates the optional in-app re-entry hysteresis gate for an XDND pointer sample.
+pub(super) fn should_resume_motion(
+    gate: &mut Option<rune_transfer::drag_out::ResumeGate>,
+    root_x: i16,
+    root_y: i16,
+    target: Option<super::super::machine::TargetInfo>,
+    is_own: bool,
+    allow_resume: bool,
+) -> bool {
+    let Some(gate) = gate.as_mut() else { return false };
+    let top_own = if is_own { target.map(|t| u64::from(t.window)) } else { None };
+    let hit = gate.check(i32::from(root_x), i32::from(root_y), top_own);
+    allow_resume && hit
+}

@@ -211,8 +211,10 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 pub const WGSL: &str = crate::fx_wgsl::LAYER_MASK;
 
 /// Complete WGSL source (`clip.wgsl` + [`WGSL`]) compiled for linear-mask layer composites.
+#[cold]
+#[inline(never)]
 pub fn source() -> String {
-    crate::fx_wgsl::clip_with(WGSL)
+    crate::fx_wgsl::clip_with(core::hint::black_box(WGSL))
 }
 
 /// Group 1 bind-group layout entries for linear-gradient alpha-masked layer compositing.

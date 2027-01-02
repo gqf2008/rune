@@ -229,7 +229,7 @@ impl PresentedOriginStack {
     /// descendants (backfilling materialized parents lazily from `AncestorPose`) and returns the
     /// resolved [`scene_access::ImplicitPresentedPose`] for `O(1)` rest and `exact_scroll_pose`.
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn get_for_build(
         &mut self,
         ctx: scene_access::SceneReadCtx<'_>,
@@ -544,7 +544,7 @@ pub(super) fn implicit_animating_rest_cold(
 }
 
 impl PaintBuildPoseCoreExt for RuntimeCore {
-    #[inline]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn apply_sticky_inh(
         &mut self,

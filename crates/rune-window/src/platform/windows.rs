@@ -225,6 +225,7 @@ pub trait WindowExtWindows {
     fn set_win32_paste_waker(&self, _max_pending: u32, _wake: Option<Box<dyn Fn()>>) {}
     fn take_win32_pending_pastes(&self) -> u32 { 0 }
     fn post_win32_deferred_action(&self, _action: Box<dyn FnOnce(bool)>) -> bool { false }
+    fn win32_recapture_left_button(&self) -> bool { false }
     fn set_win32_wts_session_hook(&self, _hook: Option<Win32WtsSessionHook>) -> bool { false }
     fn set_win32_taskbar_button_created_hook(&self, _hook: Option<Box<dyn Fn(HWND)>>) {}
     fn set_win32_menu_hook(&self, _hook: Option<Rc<dyn Win32MenuHook>>) -> bool { false }
@@ -281,6 +282,8 @@ impl WindowExtWindows for Window {
     fn post_win32_deferred_action(&self, action: Box<dyn FnOnce(bool)>) -> bool {
         self.win32_hwnd().is_some_and(|h| post_hwnd_deferred_action(h, action))
     }
+    #[cfg(all(target_os = "windows", feature = "windows"))]
+    fn win32_recapture_left_button(&self) -> bool { self.inner.recapture_left_button() }
     #[cfg(all(target_os = "windows", feature = "windows"))]
     fn set_win32_wts_session_hook(&self, hook: Option<Win32WtsSessionHook>) -> bool {
         self.win32_hwnd().is_some_and(|h| crate::win32::hooks::set_hwnd_wts_session_hook(h, hook))

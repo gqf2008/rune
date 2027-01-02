@@ -1,0 +1,1 @@
+- Android: keep a soft keyboard dismissed by the user (tracked via API 30+ `WindowInsets.isVisible(WindowInsets.Type.ime())` and explicit `hideSoftInputNow()` while a field remains focused) closed when `InputConnection` restarts without a field tap, canceling any queued `showSoftInput` retry while still reopening on fresh focus or an explicit `field_tap` (#14120).

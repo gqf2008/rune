@@ -29,6 +29,10 @@ struct AppDragHostHooks {
     note_app_drag_in_app: fn(&mut Host),
     finish_covered_app_drag_release: fn(&mut Host, bool, Option<(i32, i32)>) -> bool,
     wake_if_app_drag_pending: fn(&mut Host),
+    app_drag_resume_rect: fn(&Host) -> Option<rune_transfer::drag_out::ResumeWindowRect>,
+    resume_suspended_app_drag: fn(&mut Host) -> Option<crate::window::app_drag::ResumePointer>,
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    x11_app_drag_pointer: fn(&Host) -> Option<(i32, i32, bool, winit::dpi::PhysicalPosition<f64>)>,
 }
 
 static APP_DRAG_HOST_HOOK: OnceLock<AppDragHostHooks> = OnceLock::new();
@@ -58,6 +62,10 @@ fn register_app_drag_host_hooks_cold() {
             note_app_drag_in_app: Host::host_note_app_drag_in_app,
             finish_covered_app_drag_release: Host::host_finish_covered_app_drag_release,
             wake_if_app_drag_pending: Host::host_wake_if_app_drag_pending,
+            app_drag_resume_rect: Host::host_app_drag_resume_rect,
+            resume_suspended_app_drag: |h| h.in_turn(Host::host_resume_suspended_app_drag),
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+            x11_app_drag_pointer: Host::host_x11_app_drag_pointer,
         })
         .ok();
 }
@@ -290,7 +298,7 @@ impl AnyHost for Host {
     fn keep_visible_during_quit_cleanup(&self) -> bool { self.app.keep_visible_during_quit_cleanup() }
     fn quit_cleanup_hook(&mut self, event_loop: &ActiveEventLoop, cleanup: crate::QuitCleanup) { self.in_turn(|h| h.quit_cleanup_hook_in_turn(event_loop, cleanup)) }
     fn vanish(&mut self) {
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         if let Some(w) = self.shown_win() {
             self.native_handle.capture_vanish_snapshot(|| {
                 crate::window::handle::frame::VanishSnapshot {
@@ -426,6 +434,16 @@ impl AnyHost for Host {
     }
     fn wake_if_app_drag_pending(&mut self) {
         if let Some(h) = app_drag_host_hooks() { (h.wake_if_app_drag_pending)(self); }
+    }
+    fn app_drag_resume_rect(&self) -> Option<rune_transfer::drag_out::ResumeWindowRect> {
+        app_drag_host_hooks().and_then(|h| (h.app_drag_resume_rect)(self))
+    }
+    fn resume_suspended_app_drag(&mut self) -> Option<crate::window::app_drag::ResumePointer> {
+        app_drag_host_hooks().and_then(|h| (h.resume_suspended_app_drag)(self))
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    fn x11_app_drag_pointer(&self) -> Option<(i32, i32, bool, winit::dpi::PhysicalPosition<f64>)> {
+        app_drag_host_hooks().and_then(|h| (h.x11_app_drag_pointer)(self))
     }
     #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     fn parked_gpu_info(&self) -> Option<crate::window::ParkedGpuInfo> {

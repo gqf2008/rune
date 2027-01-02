@@ -23,7 +23,7 @@ use rune_core::PointerButton;
 use rune_core::time::Instant;
 
 pub use super::scope::{
-    FrameStageScope, HostObservability, ObservationSlot, StageGuard, StageScopeGuard, active,
+    FrameStageScope, HostObservability, ObservationSlot, StageGuard, StageScopeGuard, StageTapGuard, active, enter_stage_tap,
     current_observer_id, current_observer_session, current_stage_breadcrumb, emit,
     emit_layer_target_allocated, emit_pipeline_built, enable_stage_breadcrumb, mask_outer_scope,
     obs_active,

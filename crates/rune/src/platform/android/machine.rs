@@ -67,7 +67,8 @@ pub(crate) struct State {
     pub(crate) long_press_secs: Option<f64>,
     /// System theme accent and text selection highlight colours pushed from `RuneView`.
     pub(crate) accent: Option<crate::SystemAccent>,
-    /// System reduced-transparency preference (`!WindowManager.isCrossWindowBlurEnabled`).
+    /// System reduced-transparency preference (`RUNE_REDUCE_TRANSPARENCY=1`; Android's
+    /// `WindowManager.isCrossWindowBlurEnabled` is excluded).
     pub(crate) reduced_transparency: bool,
     /// System reduced-motion preference (`ANIMATOR_DURATION_SCALE == 0` or API 33+ `!areAnimatorsEnabled`).
     pub(crate) reduced_motion: bool,

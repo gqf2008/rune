@@ -27,6 +27,8 @@ use crate::frame::present_time::slot::PresentedTimeSlot;
 use crate::time::Instant;
 
 pub(crate) mod hit;
+#[cfg(test)]
+mod hit_tests;
 #[cfg(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop")))]
 mod macos;
 pub(crate) mod quads;
@@ -175,6 +177,18 @@ pub(crate) fn advance_due(first_due: Instant, period: Duration, now: Instant) ->
     floored.checked_add(period).unwrap_or(now)
 }
 
+/// Whether an attached compositor blocks arming or keeping an off-thread `stall_present` lease.
+///
+/// An installed compositor that reports `draws_own() == false`, is not animating (or requesting a
+/// follow-up compositor redraw), and has no `El::effect` slots or non-zero `El::mark`s on the
+/// current frame delegates straight to `Frame::draw_ui`, matching `render::is_compositor_active`
+/// and `quiet_blit`. Offscreen compositor wakes still revoke unconditionally in
+/// `Host::run_offscreen_turn`.
+#[inline]
+pub(crate) fn compositor_blocks_stall_present(app: &dyn super::WindowApp) -> bool {
+    super::render::is_compositor_active(app) || app.compositor_animating()
+}
+
 /// Eligibility inputs required before arming an off-thread spatial-node redraw lease.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
@@ -196,7 +210,7 @@ pub(crate) struct StallGate {
     pub surface_ok: bool,
     pub cpu_draws: bool,
     pub gpu_lost: bool,
-    pub has_compositor: bool,
+    pub compositor_active: bool,
     pub has_offscreen_pass: bool,
     pub has_corners: bool,
     pub has_native_overlays: bool,
@@ -230,7 +244,7 @@ impl StallGate {
             && self.surface_ok
             && !self.cpu_draws
             && !self.gpu_lost
-            && !self.has_compositor
+            && !self.compositor_active
             && !self.has_offscreen_pass
             && !self.has_corners
             && !self.has_native_overlays
@@ -530,6 +544,13 @@ impl<T> StallLeaseCore<T> {
 #[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
 #[derive(Default)]
 pub(crate) struct StallPresent;
+
+#[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
+impl StallPresent {
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn attach_main_present_slot(&mut self, _frame: &rune_gpu::SurfaceTexture) {}
+}
 
 #[cfg(not(all(target_os = "macos", feature = "metal-backend", not(feature = "test-gpu-noop"))))]
 impl super::Host {

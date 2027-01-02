@@ -5,10 +5,25 @@ use crate::el::Tx;
 /// Default maximum combined UTF-8 byte length for a runtime static HTML/CSS snapshot (512 KiB).
 pub const DEFAULT_STATIC_HTML_MAX_BYTES: usize = 512 * 1024;
 
+/// Small, wasm-free, self-contained JavaScript snippet that captures clicks, key presses, and
+/// typed text/selection changes on [`El::static_interactive`](crate::El::static_interactive)
+/// controls inside `[data-rune-static]` before the wasm runtime boots.
+///
+/// CLI `--html` and [`StaticHtmlSnapshot::into_template`] inject it
+/// automatically when the exported body contains interactive controls, unless the template
+/// already carries a `data-rune-static-queue` script element. Under a strict Content Security
+/// Policy, or when injecting [`StaticHtmlSnapshot::to_fragment`] via `innerHTML` from
+/// `localStorage`, serve this string as an external `<script src="…" data-rune-static-queue>`
+/// before the snapshot renders; Rune's web bridge drains and removes the listeners at hand-over.
+pub const STATIC_INPUT_QUEUE_JS: &str = include_str!("static_queue.js");
+
 #[doc(hidden)] pub const STYLE_OPEN: &str = "<style data-rune-static>";
 #[doc(hidden)] pub const STYLE_CLOSE: &str = "</style>";
+#[doc(hidden)] pub const SCRIPT_OPEN: &str = "<script data-rune-static data-rune-static-queue>";
+#[doc(hidden)] pub const SCRIPT_CLOSE: &str = "</script>";
 #[doc(hidden)] pub const CSS_MARK: &str = "<!-- rune:css -->";
 #[doc(hidden)] pub const BODY_MARK: &str = "<!-- rune:body -->";
+#[doc(hidden)] pub const QUEUE_MARK: &str = "<!-- rune:static-queue -->";
 
 /// Deferred callback for [`Tx::snapshot_static_html`](crate::Tx::snapshot_static_html) and
 /// [`Tx::snapshot_static_html_erased`](crate::Tx::snapshot_static_html_erased).
@@ -107,9 +122,9 @@ pub enum StaticHtmlError {
     },
     /// The static HTML snapshot exporter is not compiled in.
     ///
-    /// Returned when `rune` is built with `default-features = false` without enabling
-    /// `static-html-snapshot` or `headless` (including `devtools` / `tooling`), or when the
-    /// snapshot hook has not been registered.
+    /// Returned when `rune` is built without `static-html-snapshot` on browser
+    /// `wasm32-unknown-unknown` (or without `static-html-snapshot` / `headless` on other
+    /// targets), or when the snapshot hook has not been registered.
     FeatureDisabled,
 }
 
@@ -212,16 +227,34 @@ impl StaticHtmlSnapshot {
 
 /// Puts the escaped stylesheet and body into `template` at `<!-- rune:css -->` and
 /// `<!-- rune:body -->`; without those markers, before `</head>` and after `<body…>`.
+///
+/// When `body` contains an exported `data-rune-key` control and `template` does not already
+/// declare `data-rune-static-queue`, also inserts [`STATIC_INPUT_QUEUE_JS`] at
+/// `<!-- rune:static-queue -->` (or directly after the injected stylesheet).
 #[doc(hidden)] pub fn fill_template(template: &str, css: &str, body: &str) -> String {
     let safe_css = escape_style_text(css);
-    let style = [STYLE_OPEN, safe_css.as_ref(), STYLE_CLOSE].concat();
-    let with_css = if let Some(at) = template.find(CSS_MARK) {
-        [&template[..at], style.as_str(), &template[at + CSS_MARK.len()..]].concat()
-    } else if let Some(at) = template.find("</head>") {
-        [&template[..at], style.as_str(), &template[at..]].concat()
+    let needs_queue = body.contains(" data-rune-key=\"") && !template.contains("data-rune-static-queue");
+    let has_queue_mark = template.contains(QUEUE_MARK);
+    let queue_tag = if needs_queue {
+        [SCRIPT_OPEN, STATIC_INPUT_QUEUE_JS, SCRIPT_CLOSE].concat()
     } else {
-        [style.as_str(), template].concat()
+        String::new()
     };
+    let head_extra = if needs_queue && !has_queue_mark {
+        [STYLE_OPEN, safe_css.as_ref(), STYLE_CLOSE, queue_tag.as_str()].concat()
+    } else {
+        [STYLE_OPEN, safe_css.as_ref(), STYLE_CLOSE].concat()
+    };
+    let mut with_css = if let Some(at) = template.find(CSS_MARK) {
+        [&template[..at], head_extra.as_str(), &template[at + CSS_MARK.len()..]].concat()
+    } else if let Some(at) = template.find("</head>") {
+        [&template[..at], head_extra.as_str(), &template[at..]].concat()
+    } else {
+        [head_extra.as_str(), template].concat()
+    };
+    if let Some(at) = with_css.find(QUEUE_MARK) {
+        with_css = [&with_css[..at], queue_tag.as_str(), &with_css[at + QUEUE_MARK.len()..]].concat();
+    }
     if let Some(at) = with_css.find(BODY_MARK) {
         return [&with_css[..at], body, &with_css[at + BODY_MARK.len()..]].concat();
     }

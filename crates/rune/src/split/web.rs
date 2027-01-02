@@ -6,9 +6,9 @@
 //! `{ exports, buildId }` (or rejects with a `Stale` error carrying
 //! `{ code: "stale", expected, found }`).
 //!
-//! When `window.__runeSplitLoad` is absent (for example on a non-split build), [`ensure_loaded`]
-//! and [`load_chunk`] fail closed with [`SplitError::Compile`]. Any missing, malformed (not 16
-//! lowercase ASCII hex characters), or mismatched build ID fails closed with [`SplitError::Stale`].
+//! When `window.__runeSplitLoad` is absent, instrumented unsplit modules (`rune split --instrument`)
+//! resolve in-module; other builds fail closed with [`SplitError::Compile`]. Any missing, malformed
+//! (not 16 lowercase ASCII hex chars), or mismatched build ID fails closed with [`SplitError::Stale`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -22,12 +22,14 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use super::error::SplitError;
 use super::hook::SplitHookFuture;
+use super::js_error::{classify_js_error, extract_build_id, read_opt_str_prop};
 use super::loader::{
     CallerId, ChunkState, SplitEffect, SplitEvent, SplitLoader, is_valid_build_id,
-    note_stale_build, stale_build, validate_chunk_build_id,
+    note_stale_build, stale_build,
 };
 use super::prefetch::{
-    IdlePrefetchPolicy, IdlePrefetchQueue, idle_prefetch_policy, should_skip_idle_prefetch,
+    IdlePrefetchPolicy, IdlePrefetchQueue, idle_prefetch_paused, idle_prefetch_policy,
+    should_skip_idle_prefetch,
 };
 
 type IdleTimer = rune_core::time::web_timers::OneShotTimer;
@@ -53,6 +55,7 @@ struct WebSplitRuntime {
     waiters: HashMap<CallerId, WaiterSlot>,
     idle_queue: IdlePrefetchQueue,
     idle_timer: Option<IdleTimer>,
+    direct_loads: usize,
 }
 
 impl WebSplitRuntime {
@@ -66,7 +69,20 @@ impl WebSplitRuntime {
             waiters: HashMap::new(),
             idle_queue: IdlePrefetchQueue::new(),
             idle_timer: None,
+            direct_loads: 0,
         }
+    }
+
+    fn can_drain_idle(&self) -> bool {
+        self.direct_loads == 0
+            && !stale_build()
+            && self
+                .idle_queue
+                .can_drain(&self.loader, idle_prefetch_paused())
+    }
+
+    fn can_schedule_idle(&self) -> bool {
+        self.idle_timer.is_none() && self.can_drain_idle()
     }
 
     fn refresh_main_build_id(&mut self) {
@@ -112,36 +128,33 @@ pub fn set_deadline(deadline: Duration) {
     with_runtime(|rt| rt.loader.set_deadline(deadline));
 }
 
-fn apply_sync_loads(records: &[super::sync_load::SyncLoad]) -> bool {
-    if records.is_empty() {
-        return false;
-    }
-    let (changed, effects) = with_runtime(|rt| {
-        let mut changed = false;
-        let mut effects = rune_core::machine::Effects::none();
-        for rec in records {
-            if !rt.loader.is_loaded(&rec.chunk) {
-                changed = true;
-                for eff in rt.loader.mark_loaded_sync(rec.chunk.clone()) {
-                    effects.push(eff);
-                }
-            }
-        }
-        (changed, effects)
-    });
-    dispatch_effects(effects);
+fn apply_early_loads<'a>(chunks: impl IntoIterator<Item = &'a str>, sync: bool) -> bool {
+    let (changed, effects) = with_runtime(|rt| super::sync_load::apply_to_loader(&mut rt.loader, chunks, sync));
+    if changed { dispatch_effects(effects); }
     changed
 }
 
 fn reconcile_sync_loads() -> bool {
-    apply_sync_loads(&super::sync_load::read_js_sync_loads())
+    let sync_recs = super::sync_load::read_js_sync_loads();
+    let susp_recs = super::sync_load::read_js_suspended_loads();
+    let a = !sync_recs.is_empty() && apply_early_loads(sync_recs.iter().map(|r| r.chunk.as_ref()), true);
+    let b = !susp_recs.is_empty() && apply_early_loads(susp_recs.iter().map(|r| r.chunk.as_ref()), false);
+    a || b
 }
 
 /// Returns every synchronous early-call chunk load recorded by `window.__runeSplitSyncLoads()`,
 /// and reconciles those chunks into the Rust [`SplitLoader`] as [`ChunkState::Loaded`].
 pub fn sync_loads() -> Vec<super::sync_load::SyncLoad> {
     let records = super::sync_load::read_js_sync_loads();
-    apply_sync_loads(&records);
+    if !records.is_empty() { apply_early_loads(records.iter().map(|r| r.chunk.as_ref()), true); }
+    records
+}
+
+/// Returns every JSPI-suspended early-call chunk load recorded by
+/// `window.__runeSplitSuspendedLoads()`, reconciling them as [`ChunkState::Loaded`] (non-sync).
+pub fn suspended_loads() -> Vec<super::sync_load::SuspendedLoad> {
+    let records = super::sync_load::read_js_suspended_loads();
+    if !records.is_empty() { apply_early_loads(records.iter().map(|r| r.chunk.as_ref()), false); }
     records
 }
 
@@ -258,10 +271,25 @@ where
     let should_schedule = with_runtime(|rt| {
         rt.idle_queue
             .enqueue_all_with_policy(collected, policy, &rt.loader);
-        rt.idle_timer.is_none() && !rt.idle_queue.is_empty()
+        rt.can_schedule_idle()
     });
     if should_schedule {
         schedule_next_idle_slice();
+    }
+}
+
+pub(super) fn on_idle_prefetch_paused_changed(paused: bool) {
+    if paused {
+        let timer = RUNTIME.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .and_then(|rt| rt.idle_timer.take())
+        });
+        if let Some(timer) = timer {
+            cancel_idle_timer(timer);
+        }
+    } else {
+        maybe_schedule_idle_slice();
     }
 }
 
@@ -330,10 +358,16 @@ fn drain_one_idle_chunk() {
         return;
     }
     reconcile_sync_loads();
+    if !with_runtime(|rt| rt.can_drain_idle()) {
+        return;
+    }
     let hints = read_connection_hints();
-    let (effects, more) = with_runtime(|rt| {
+    let effects = with_runtime(|rt| {
+        if !rt.can_drain_idle() {
+            return rune_core::machine::Effects::none();
+        }
         rt.refresh_main_build_id();
-        let effects = if let Some(chunk) = rt.idle_queue.pop_next_eligible(
+        if let Some(chunk) = rt.idle_queue.pop_next_eligible(
             &rt.loader,
             hints.save_data,
             hints.effective_type.as_deref(),
@@ -342,18 +376,25 @@ fn drain_one_idle_chunk() {
             rt.loader.prefetch(chunk, now)
         } else {
             rune_core::machine::Effects::none()
-        };
-        let more = !rt.idle_queue.is_empty();
-        (effects, more)
+        }
     });
+    // The next idle slice is armed by `dispatch_effects_with_stale` once this load settles.
     dispatch_effects(effects);
-    if more && !stale_build() {
-        schedule_next_idle_slice();
-    }
 }
 
 fn cancel_idle_timer(timer: IdleTimer) {
     drop(timer);
+}
+
+fn maybe_schedule_idle_slice() {
+    let should = RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(WebSplitRuntime::can_schedule_idle)
+    });
+    if should {
+        schedule_next_idle_slice();
+    }
 }
 
 fn schedule_next_idle_slice() {
@@ -367,7 +408,7 @@ fn schedule_next_idle_slice() {
         return;
     };
     let stale = with_runtime(|rt| {
-        if rt.idle_queue.is_empty() || rt.idle_timer.is_some() {
+        if !rt.can_schedule_idle() {
             Some(timer)
         } else {
             rt.idle_timer = Some(timer);
@@ -377,6 +418,32 @@ fn schedule_next_idle_slice() {
     drop(stale);
 }
 
+struct DirectLoadGuard;
+
+impl DirectLoadGuard {
+    fn enter() -> Self {
+        let timer = with_runtime(|rt| {
+            rt.direct_loads = rt.direct_loads.saturating_add(1);
+            rt.idle_timer.take()
+        });
+        if let Some(timer) = timer {
+            cancel_idle_timer(timer);
+        }
+        Self
+    }
+}
+
+impl Drop for DirectLoadGuard {
+    fn drop(&mut self) {
+        RUNTIME.with(|slot| {
+            if let Some(rt) = slot.borrow_mut().as_mut() {
+                rt.direct_loads = rt.direct_loads.saturating_sub(1);
+            }
+        });
+        maybe_schedule_idle_slice();
+    }
+}
+
 /// Directly invokes `window.__runeSplitLoad(logical_name)` (emitted by
 /// `scripts/web-build.sh --split`, `#6720` / `web-chunk-loader.mjs`, `#7574`) and validates the
 /// returned 16-char lowercase hex chunk `buildId`.
@@ -384,6 +451,7 @@ fn schedule_next_idle_slice() {
 /// Fails closed if `window.__runeSplitLoad` is missing ([`SplitError::Compile`]), or if the
 /// resolved payload omits or returns a malformed/mismatched `buildId` ([`SplitError::Stale`]).
 pub async fn load_chunk(logical_name: &str) -> Result<Box<str>, SplitError> {
+    let _guard = DirectLoadGuard::enter();
     let expected_build = read_main_build_id();
     let result = invoke_js_load(logical_name, expected_build.as_deref()).await;
     if matches!(result, Err(SplitError::Stale { .. })) {
@@ -554,6 +622,8 @@ fn dispatch_effects_with_stale(
         if saw_stale || stale_build() {
             rt.idle_queue.clear();
             cancel_timer = rt.idle_timer.take();
+        } else if !rt.can_drain_idle() {
+            cancel_timer = rt.idle_timer.take();
         }
     });
 
@@ -617,6 +687,8 @@ fn dispatch_effects_with_stale(
             dispatch_effects(fail_effects);
         }
     }
+
+    maybe_schedule_idle_slice();
 }
 
 /// Arms a browser `setTimeout` for `deadline_at`, rearming if the callback fires early while
@@ -652,7 +724,7 @@ fn arm_deadline_timer(chunk: Box<str>, attempt: Attempt, deadline_at: f64) -> bo
         .is_ok()
 }
 
-fn read_main_build_id() -> Option<Box<str>> {
+pub(super) fn read_main_build_id() -> Option<Box<str>> {
     let window = web_sys::window()?;
     for key in ["__runeBuildId", "rune_build_id"] {
         if let Ok(prop) = js_sys::Reflect::get(&window, &JsValue::from_str(key)) {
@@ -668,132 +740,25 @@ async fn invoke_js_load(
     logical_name: &str,
     expected_build_id: Option<&str>,
 ) -> Result<Box<str>, SplitError> {
-    let promise = start_js_load(logical_name)?;
+    let Some(promise) = start_js_load(logical_name)? else {
+        return Ok(super::instrument::build_id(expected_build_id));
+    };
     match rune_core::web_promise::JsFuture::from(promise).await {
         Ok(val) => extract_build_id(&val, expected_build_id),
         Err(err) => Err(classify_js_error(&err)),
     }
 }
 
-/// Invokes `window.__runeSplitLoad(logical_name)`, emitted by `scripts/web-build.sh --split`
-/// (`#6720`), failing closed with [`SplitError::Compile`] if the browser shell hook is absent.
-fn start_js_load(logical_name: &str) -> Result<js_sys::Promise, SplitError> {
+/// Invokes `window.__runeSplitLoad(logical_name)`, returning `Ok(None)` when absent inside an
+/// unsplit `rune split --instrument` module and failing closed with [`SplitError::Compile`] otherwise.
+fn start_js_load(logical_name: &str) -> Result<Option<js_sys::Promise>, SplitError> {
     let Some((window, func)) = lookup_js_split_load() else {
         JS_SPLIT_LOAD_PRESENT.with(|cached| cached.set(false));
-        return Err(SplitError::Compile);
+        return if super::instrument::is_instrumented() { Ok(None) } else { Err(SplitError::Compile) };
     };
     JS_SPLIT_LOAD_PRESENT.with(|cached| cached.set(true));
     let ret = func
         .call1(&window, &JsValue::from_str(logical_name))
         .map_err(|err| classify_js_error(&err))?;
-    ret.dyn_into::<js_sys::Promise>()
-        .map_err(|_| SplitError::Compile)
-}
-
-/// Extracts and validates the 16-char lowercase ASCII hex `buildId` returned by
-/// `window.__runeSplitLoad` (`{ exports, buildId }` from `#7574`'s `web-chunk-loader.mjs`, or a
-/// bare 16-char lowercase hex string).
-///
-/// Any missing, malformed, or mismatched `buildId` fails closed with [`SplitError::Stale`].
-fn extract_build_id(
-    val: &JsValue,
-    expected_build_id: Option<&str>,
-) -> Result<Box<str>, SplitError> {
-    if val.is_undefined() || val.is_null() {
-        return validate_chunk_build_id(expected_build_id, None);
-    }
-    if let Some(s) = val.as_string() {
-        return validate_chunk_build_id(expected_build_id, Some(&s));
-    }
-    if val.is_object() {
-        let mut prop = js_sys::Reflect::get(val, &JsValue::from_str("buildId"))
-            .map_err(|_| SplitError::Compile)?;
-        if prop.is_undefined() || prop.is_null() {
-            prop = js_sys::Reflect::get(val, &JsValue::from_str("build_id"))
-                .map_err(|_| SplitError::Compile)?;
-        }
-        if prop.is_undefined() || prop.is_null() {
-            return validate_chunk_build_id(expected_build_id, None);
-        }
-        let found = prop.as_string();
-        return validate_chunk_build_id(expected_build_id, found.as_deref());
-    }
-    Err(SplitError::Compile)
-}
-
-fn classify_fetch_status(status: u16) -> SplitError {
-    if matches!(status, 404 | 410) {
-        SplitError::Stale {
-            expected: read_main_build_id().unwrap_or_default(),
-            found: format!("http-{status}").into_boxed_str(),
-        }
-    } else {
-        SplitError::Fetch(status)
-    }
-}
-
-fn classify_js_error(err: &JsValue) -> SplitError {
-    if err.is_object() {
-        // Align with `#7574`'s `web-chunk-loader.mjs` (`{ code: "stale", expected, found }`)
-        // as well as `{ kind: "fetch" | "compile" | "timeout" | "stale", ... }`.
-        let tag = read_opt_str_prop(err, "code").or_else(|| read_opt_str_prop(err, "kind"));
-        if let Some(tag) = tag {
-            match tag.to_ascii_lowercase().as_str() {
-                "fetch" => return classify_fetch_status(read_u16_prop(err, "status")),
-                "compile" => return SplitError::Compile,
-                "timeout" => return SplitError::Timeout,
-                "stale" => {
-                    return SplitError::Stale {
-                        expected: read_str_prop(err, "expected"),
-                        found: read_str_prop(err, "found"),
-                    };
-                }
-                _ => {}
-            }
-        }
-        if let Some(status) = try_read_u16_prop(err, "status") {
-            return classify_fetch_status(status);
-        }
-        if let Some(name) = read_opt_str_prop(err, "name") {
-            match name.as_str() {
-                "CompileError" | "LinkError" | "RuntimeError" => return SplitError::Compile,
-                "TimeoutError" | "AbortError" => return SplitError::Timeout,
-                "StaleError" | "SplitStaleError" => {
-                    return SplitError::Stale {
-                        expected: read_str_prop(err, "expected"),
-                        found: read_str_prop(err, "found"),
-                    };
-                }
-                _ => {}
-            }
-        }
-    }
-    SplitError::Fetch(0)
-}
-
-fn try_read_u16_prop(obj: &JsValue, key: &str) -> Option<u16> {
-    let num = js_sys::Reflect::get(obj, &JsValue::from_str(key))
-        .ok()
-        .and_then(|v| v.as_f64())?;
-    if num.is_finite() && (0.0..=f64::from(u16::MAX)).contains(&num) {
-        Some(num as u16)
-    } else {
-        None
-    }
-}
-
-fn read_u16_prop(obj: &JsValue, key: &str) -> u16 {
-    try_read_u16_prop(obj, key).unwrap_or(0)
-}
-
-fn read_opt_str_prop(obj: &JsValue, key: &str) -> Option<String> {
-    js_sys::Reflect::get(obj, &JsValue::from_str(key))
-        .ok()
-        .and_then(|v| v.as_string())
-}
-
-fn read_str_prop(obj: &JsValue, key: &str) -> Box<str> {
-    read_opt_str_prop(obj, key)
-        .unwrap_or_default()
-        .into_boxed_str()
+    ret.dyn_into::<js_sys::Promise>().map(Some).map_err(|_| SplitError::Compile)
 }

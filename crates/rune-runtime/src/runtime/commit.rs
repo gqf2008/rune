@@ -33,6 +33,7 @@ macro_rules! measurement {
             },
             wall_now_ns: $core.host.wall_now_ns.clone(),
             display_features: $core.host.display_features.clone(),
+            resources: $core.host.resources.clone(),
             maximized: $core.host.maximized,
             full_screen: $core.host.full_screen,
             has_native_menubar: $core.host.has_native_menubar,

@@ -516,6 +516,12 @@ impl IslandManager {
         }
     }
 
+    pub(super) fn flush_post_first_frame(&mut self) {
+        for slot in &self.slots {
+            if let Some(r) = &mut *slot.running.borrow_mut() { r.flush_post_first_frame(); }
+        }
+    }
+
     pub(super) fn wake_live(&mut self) {
         let now = Instant::now();
         for slot in &self.slots {

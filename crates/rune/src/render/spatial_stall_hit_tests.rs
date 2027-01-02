@@ -139,3 +139,100 @@ fn temp_spatial_pose_routes_press_to_presented_row_and_restores_committed_pose()
         assert!(rt.core_mut().apply_temp_spatial_pose(stamp, &presented_nodes).is_none());
     });
 }
+
+#[test]
+fn temp_spatial_pose_by_key_routes_queued_press_after_view_rebuild_and_advance() {
+    with_spatial_nodes_enabled(true, || {
+        let scale = 2.0f32;
+        let mut rt = Runtime::new(
+            RowList {
+                off: Live::new([0.0, 0.0]),
+                pressed: Vec::new(),
+            },
+            view,
+            (240.0, 200.0),
+            Env::new(true, scale),
+        );
+        rt.set_font_smoothing(FontSmoothing::On);
+        rt.frame(0.0);
+        rt.state.off.set([0.0, -144.0]);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        // Capture F0's spatial keys and simulate a stall frame presented at +48 pt upward shift.
+        let sid0 = find_list_sid(&rt);
+        let stamp0 = rt.core().spatial_pose_stamp().expect("F0 stamp");
+        let keys0 = rt.core().spatial_pose_row_keys();
+        let mut moved_mask = [0u64; 4];
+        moved_mask[usize::from(sid0) / 64] |= 1u64 << (usize::from(sid0) % 64);
+        let mut stall_nodes = rt.core().paint.spatial.nodes().to_vec();
+        stall_nodes[usize::from(sid0)].offset[1] = -48.0 * scale;
+
+        // Simulate a slow handler/view: invalidate to force a rebuild and advance 150 ms.
+        rt.invalidate();
+        rt.frame(0.15);
+
+        let sid1 = find_list_sid(&rt);
+        let stamp1 = rt.core().spatial_pose_stamp().expect("F1 stamp");
+        assert_ne!(stamp0, stamp1, "F1 must have a new stamp");
+        let f1_nodes = rt.core().paint.spatial.nodes().to_vec();
+        let f1_off_pt = rt.core().paint.spatial.exact_offset_pt(sid1);
+        let f1_y_pt = f1_nodes[usize::from(sid1)].offset[1] / scale;
+
+        let click_y = 36.0f32;
+        let expected_row = ((click_y - (-48.0)) / ROW_H).floor() as usize;
+        let f1_row = ((click_y - f1_y_pt) / ROW_H).floor() as usize;
+        assert_ne!(expected_row, f1_row, "F1 should have moved past the stall row");
+
+        // Exact-stamp apply rejects F0's stamp; mismatched scale and shifted baseline also reject.
+        assert!(rt.core_mut().apply_temp_spatial_pose(stamp0, &stall_nodes).is_none());
+        assert!(
+            rt.core_mut()
+                .apply_temp_spatial_pose_by_key(1.0f32.to_bits(), &keys0, moved_mask, &stall_nodes)
+                .is_none()
+        );
+        let mut shifted_keys = keys0.clone();
+        shifted_keys[usize::from(sid0)].base_pos_pt[1] += 20.0;
+        assert!(
+            rt.core_mut()
+                .apply_temp_spatial_pose_by_key(
+                    stamp0.scale_bits,
+                    &shifted_keys,
+                    moved_mask,
+                    &stall_nodes,
+                )
+                .is_none()
+        );
+
+        // Key-matched apply routes move/down/up to the row shown during the stall and restores F1.
+        for step in 0..3 {
+            let saved = rt
+                .core_mut()
+                .apply_temp_spatial_pose_by_key(
+                    stamp0.scale_bits,
+                    &keys0,
+                    moved_mask,
+                    &stall_nodes,
+                )
+                .expect("key-matched stall pose applies to F1");
+            match step {
+                0 => rt.pointer_move(100.0, click_y),
+                1 => rt.pointer_down(100.0, click_y),
+                _ => rt.pointer_up(100.0, click_y),
+            }
+            rt.core_mut().restore_temp_spatial_pose(saved);
+            assert_eq!(rt.core().paint.spatial.nodes(), f1_nodes.as_slice());
+            assert_eq!(
+                rt.core().paint.spatial.exact_offset_pt(sid1).map(f32::to_bits),
+                f1_off_pt.map(f32::to_bits),
+            );
+        }
+
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.pressed.len(), 1, "queued click should fire once");
+        assert_eq!(
+            rt.state.pressed[0].0, expected_row,
+            "queued click must hit stall row {expected_row}, not F1 row {f1_row}",
+        );
+    });
+}

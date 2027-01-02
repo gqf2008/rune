@@ -239,6 +239,7 @@ enum Wake {
     IslandResizeRedraw(WindowId),
     /// Single shared rAF-stall watchdog wake that promotes overdue armed canvases and re-syncs timers.
     SyncTimer,
+    PostFirstFrame,
     /// Dev-only in-page Wasm module swap teardown request (`window.__runeDevTeardown`).
     #[cfg(debug_assertions)]
     DevTeardown,
@@ -465,6 +466,7 @@ struct Running {
     on_ready: Option<crate::app::OnWindow>,
     /// One-shot readiness latch mirroring native `FirstFrame`'s `OnReady` machine.
     first_ready: web_math::ready::WebFirstReady,
+    first_frame: web_math::first_frame::WebFirstFrame,
     /// Shared liveness flag cleared on close/quit/unmount so a queued `on_ready` task never runs.
     ready_alive: Rc<std::cell::Cell<bool>>,
     /// Whether an initial covered `AppSpec::poll` already ran before Frame 0 presented.

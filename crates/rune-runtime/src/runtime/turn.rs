@@ -284,7 +284,7 @@ fn node_gpu_presence_scale(
 /// composite when a multi-node isolating GPU subtree is animating `Transition::scale` without
 /// other transforms/filters. Inner instances then stay invariant at resting `1.0` (keeping crisp
 /// atlas text without `Emit::Outline`) so `LayerRenderSig` reuses the encoded offscreen texture.
-#[inline]
+#[cold] #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn gpu_presence_scale_tree(
     tree: &types::TreeState, i: usize, p: &rune_motion::Presented, pinh: &Inh, pcold: &InhCold,

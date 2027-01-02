@@ -25,6 +25,7 @@ impl Running {
     }
 
     pub(in crate::platform::web) fn window_input(&mut self, event: &WindowEvent, window: &Arc<Window>) -> bool {
+        self.flush_deferred_a11y_before_input();
         // Safari/WebKit trackpad GestureEvent forwarding wakes `window_input` via a zero-delta
         // synthetic `wheel` event without polluting `wheelMetaQueue`.
         if matches!(

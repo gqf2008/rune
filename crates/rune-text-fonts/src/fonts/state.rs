@@ -104,9 +104,15 @@ pub struct FontState {
     /// Whether this text system has the bundled cut-Inter fallback faces registered (cleared once
     /// full or app-supplied `"Inter"` faces replace them via `full_faces`).
     pub has_embedded_inter: bool,
+    /// Whether bundled cut-Inter fallback faces are enabled for this text system but deferred
+    /// until the first fallback (or arrival of the `rune-inter-fallback` split chunk).
+    pub embedded_inter_pending: bool,
     /// Optional per-instance embedded-Inter demand latch for parallel native unit tests.
     #[cfg(any(test, feature = "test-hooks"))]
     pub local_embedded_inter: Option<Arc<super::full_faces::EmbeddedInterDemand>>,
+    /// Optional per-instance cut-Inter split-chunk demand latch for parallel native unit tests.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub local_cut_inter: Option<Arc<super::full_faces::EmbeddedInterDemand>>,
     /// Browser `document.fonts` generation last observed on `wasm32` (`platform_face`).
     #[cfg(all(
         all(target_arch = "wasm32", target_os = "unknown"),
@@ -231,8 +237,11 @@ impl FontState {
             language_epoch: 0,
             faces_taken: 0,
             has_embedded_inter: false,
+            embedded_inter_pending: false,
             #[cfg(any(test, feature = "test-hooks"))]
             local_embedded_inter: None,
+            #[cfg(any(test, feature = "test-hooks"))]
+            local_cut_inter: None,
             #[cfg(all(
                 all(target_arch = "wasm32", target_os = "unknown"),
                 feature = "web-browser"

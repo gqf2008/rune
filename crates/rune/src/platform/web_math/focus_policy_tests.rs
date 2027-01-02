@@ -275,7 +275,7 @@ fn start_web_runtime_and_shared_island_wire_preserve_host_focus_and_on_focus_exi
         fonts: spec_fonts,
         families: ("Inter", "ui-monospace"),
         srgb_blend: true,
-        test_id_attribute: None,
+        test_id_attribute: None, resources: Default::default(),
         web_automation: false,
         keep_awake: false, inhibit_shortcuts: false,
         cpu_first: crate::CpuFirst::Auto,

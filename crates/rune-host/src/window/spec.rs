@@ -217,6 +217,8 @@ impl<S: 'static> WindowSpec<S> {
         /// let _ = spec;
         /// ```
         keep_awake(keep_awake: bool);
+        /// Keep drawing while this window is covered by other windows, like [`App::draw_while_covered`].
+        draw_while_covered(draw: bool);
         /// Deliver system keyboard shortcuts to this window while focused, like [`App::inhibit_shortcuts`].
         inhibit_shortcuts(inhibit: bool);
         /// Initial mobile system chrome preferences, like [`App::system_chrome`].

@@ -9,7 +9,7 @@
 //! are safe no-ops.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::loader::{ChunkState, SplitLoader};
 
@@ -17,6 +17,7 @@ const POLICY_RESPECT_SAVE_DATA: u8 = 0;
 const POLICY_ALWAYS: u8 = 1;
 
 static IDLE_PREFETCH_POLICY: AtomicU8 = AtomicU8::new(POLICY_RESPECT_SAVE_DATA);
+static IDLE_PREFETCH_PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// Policy controlling whether background idle prefetching respects browser Network Information
 /// hints (`navigator.connection.saveData` and `effectiveType`).
@@ -48,6 +49,27 @@ pub fn idle_prefetch_policy() -> IdlePrefetchPolicy {
         POLICY_ALWAYS => IdlePrefetchPolicy::Always,
         _ => IdlePrefetchPolicy::RespectSaveData,
     }
+}
+
+/// Pauses (`true`) or resumes (`false`) draining of queued background idle prefetches without
+/// clearing the queue.
+///
+/// Call `set_idle_prefetch_paused(true)` before [`prefetch_idle`] to defer background downloads
+/// until the app is interactive (for example after the first user input), or while a
+/// user-initiated request is in flight. Explicit [`prefetch`] calls and foreground chunk loads are
+/// unaffected. On browser `wasm32-unknown-unknown`, pausing cancels any armed idle timer and
+/// resuming arms the next idle slice once no chunk load is in flight.
+pub fn set_idle_prefetch_paused(paused: bool) {
+    IDLE_PREFETCH_PAUSED.store(paused, Ordering::Release);
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    super::web::on_idle_prefetch_paused_changed(paused);
+}
+
+/// Returns `true` when background idle prefetch draining is currently paused via
+/// [`set_idle_prefetch_paused`].
+#[inline]
+pub fn idle_prefetch_paused() -> bool {
+    IDLE_PREFETCH_PAUSED.load(Ordering::Acquire)
 }
 
 /// Pure network-hint check deciding whether background idle prefetching should be skipped.
@@ -103,6 +125,14 @@ impl IdlePrefetchQueue {
     /// Returns `true` if `chunk` is currently queued.
     pub fn contains(&self, chunk: &str) -> bool {
         self.queued.contains(chunk)
+    }
+
+    /// Returns `true` when the next queued idle prefetch may be dispatched: draining is not
+    /// `paused`, at least one chunk is queued, and `loader` has no chunk load in flight (neither
+    /// an earlier prefetch nor a foreground request).
+    #[inline]
+    pub fn can_drain(&self, loader: &SplitLoader, paused: bool) -> bool {
+        !paused && !self.pending.is_empty() && loader.in_flight_count() == 0
     }
 
     /// Clears all pending entries from the queue.
@@ -252,8 +282,11 @@ pub fn prefetch(chunk: &str) {
 }
 
 /// Queues every split chunk listed in the page's split manifest (`window.__runeSplitChunks()`)
-/// for background prefetching under the current [`idle_prefetch_policy`], draining one chunk per
-/// browser idle slice (`requestIdleCallback`, falling back to `setTimeout(..., 50)`).
+/// for background prefetching under the current [`idle_prefetch_policy`], draining one chunk at a
+/// time across browser idle slices (`requestIdleCallback`, falling back to `setTimeout(..., 50)`).
+///
+/// The next idle slice is armed only after the previous chunk load settles and no foreground load
+/// is in flight, and stays paused while [`idle_prefetch_paused`] is `true`.
 ///
 /// On non-browser targets, this is a safe no-op.
 pub fn prefetch_idle() {
@@ -371,6 +404,23 @@ pub fn sync_loads() -> Vec<super::sync_load::SyncLoad> {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         super::web::sync_loads()
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Returns every JSPI-suspended early-call chunk load recorded by
+/// `window.__runeSplitSuspendedLoads()`, or an empty `Vec` on non-browser targets or non-split
+/// builds.
+///
+/// On browser `wasm32-unknown-unknown`, also reconciles recorded chunks into [`chunk_state`] as
+/// [`ChunkState::Loaded`] while keeping [`is_chunk_loaded_sync`] `false`.
+pub fn suspended_loads() -> Vec<super::sync_load::SuspendedLoad> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        super::web::suspended_loads()
     }
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     {

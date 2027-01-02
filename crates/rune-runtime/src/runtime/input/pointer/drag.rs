@@ -219,6 +219,7 @@ impl RuntimeCore {
     /// active `on_long_press_drag`'s path left `nodes` only because a sibling shifted an unkeyed
     /// ancestor's index, returns its unique new path so the gesture follows the element across
     /// the commit.
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn rebound_press_path(&self, old: &types::OldTreeView<'_>) -> Option<String> {
         let (old_path, long_press_drag, is_drag, button) = if let Some(held) = self.pointer.press.held() {
             (held.path.as_str(), false, held.drag_handler.is_some(), held.button)

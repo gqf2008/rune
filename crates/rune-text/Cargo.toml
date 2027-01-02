@@ -87,6 +87,9 @@ embedded-fonts = ["text-full", "embedded-sans", "embedded-mono"]
 embedded-sans = ["text-full", "rune-text-fonts/embedded-sans"]
 # Alias for `embedded-sans`.
 embedded-inter = ["embedded-sans"]
+# Opt-in Web (`wasm32-unknown-unknown`) split-chunk loading for bundled cut-Inter fallback faces
+# under `--cfg rune_wasm_split`. Inert outside `--split` browser builds or without `embedded-sans`.
+web-inter-split = ["rune-text-fonts?/web-inter-split"]
 # Bundle IBM Plex Mono Regular (~152 KiB) as the default monospace font on browser `wasm32`.
 # No effect on native or WASI targets (which discover installed monospace fonts on demand).
 embedded-mono = ["text-full", "rune-text-fonts/embedded-mono"]

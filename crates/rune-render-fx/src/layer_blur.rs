@@ -433,12 +433,12 @@ impl Pipeline {
             )
         });
         #[cfg(target_os = "windows")]
-        let precompiled = super::dxbc::layer_blur(device, WGSL, |m| make(&m[0], &[&m[1], &m[2], &m[3], &m[4], &m[5]], false));
+        let precompiled = super::dxbc::layer_blur(device, super::fx_wgsl::layer_blur(), |m| make(&m[0], &[&m[1], &m[2], &m[3], &m[4], &m[5]], false));
         #[cfg(not(target_os = "windows"))]
         let precompiled = None;
         #[allow(clippy::unnecessary_literal_unwrap, reason = "off Windows there is no precompiled bytecode, so the option is a literal None")]
         let pipelines = precompiled.unwrap_or_else(|| {
-            let shader = device.create_shader_module(rune_gpu::ShaderModuleDescriptor { label: Some("layer gaussian"), source: rune_gpu::ShaderSource::Wgsl(WGSL.into()) });
+            let shader = device.create_shader_module(rune_gpu::ShaderModuleDescriptor { label: Some("layer gaussian"), source: rune_gpu::ShaderSource::Wgsl(super::fx_wgsl::layer_blur().into()) });
             make(&shader, &[&shader; 5], true)
         });
         let sampler = device.create_sampler(&rune_gpu::SamplerDescriptor {

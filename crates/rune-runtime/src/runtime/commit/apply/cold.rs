@@ -618,7 +618,7 @@ impl RuntimeCore {
 
     /// Slot-indexed wrapper matching `RuntimeCore::apply_node_offset` without borrowing `self.tree`
     /// alongside `&mut self`.
-    pub(super) fn apply_node_offset_at(
+    #[inline(never)] pub(super) fn apply_node_offset_at(
         &mut self,
         p: apply_scratch::OffsetApply,
         holds: &[(usize, f32)],
@@ -760,7 +760,7 @@ impl RuntimeCore {
         }
     }
 
-    #[inline]
+    #[cold] #[inline(never)]
     pub(super) fn prepare_launch_text_layouts_tree(&mut self, taffy: &mut LayoutEngine) -> bool {
         if !self.motion.launches().pending() {
             return false;

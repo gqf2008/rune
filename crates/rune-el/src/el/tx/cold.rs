@@ -349,6 +349,8 @@ tx_cold_fields! {
             window_aspect_ratio: Option<Option<(f32, f32)>>,
             /// `Tx::set_keep_awake`: requests keeping the display awake while this window is shown.
             keep_awake: Option<bool>,
+            /// `Tx::set_draw_while_covered`: requests keeping this window drawing while covered.
+            draw_while_covered: Option<bool>,
             /// `Tx::set_inhibit_shortcuts`: requests routing system shortcuts to this focused window.
             inhibit_shortcuts: Option<bool>,
             /// `Tx::set_system_chrome`: updates mobile system chrome (orientations, status bar, home indicator).
@@ -474,6 +476,8 @@ tx_cold_fields! {
             virtual_selection: Option<Rc<crate::runtime::selectable::LazyVirtualSelection>>,
             /// Active focus chain's keymap snapshot during handler execution.
             keymap_snapshot: Option<Rc<super::KeymapSnapshot>>,
+            /// App-scoped typed resources shared from the owning runtime (`Tx::resource`).
+            resources: crate::runtime::cx::resources::Resources,
             /// `Tx::retained_only`: this handler only mutated state read by queued retained regions.
             retained_only: bool,
             /// `Tx::defer_to_menu`: release an unclaimed key straight to the menu bar, skipping
@@ -486,6 +490,8 @@ tx_cold_fields! {
             /// Tag attached to subsequent `Tx::point_in`, `Tx::press_in`, and `Tx::drag_in`
             /// calls on this `Tx` (`Tx::set_input_tag`).
             outgoing_input_tag: Option<Rc<str>>,
+            /// Whether this handler is running for replayed static first-frame input (`Tx::from_static_replay`).
+            static_replay: bool,
         }
     }
 

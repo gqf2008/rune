@@ -141,6 +141,35 @@ impl NSProcessInfo {
         // SAFETY: Retains the toll-free bridged `NSString *`.
         unsafe { NSString::retain_ptr(raw) }.expect("NSProcessInfo.hostName returned NULL")
     }
+
+    /// Begins a system activity (`beginActivityWithOptions:reason:`) and returns the retained
+    /// opaque token to pass to [`Self::end_activity`], or `None` if Foundation returned `nil`.
+    #[inline]
+    pub fn begin_activity(&self, options: u64, reason: &str) -> Option<Retained<AnyObject>> {
+        let ns_reason = NSString::from_str(reason);
+        // SAFETY: `self` is a valid `NSProcessInfo`, `options` is an `NSActivityOptions`
+        // (`uint64_t`) bitmask, and `ns_reason` is a live `NSString *`. Public Foundation API
+        // since macOS 10.9; returns an autoreleased `+0` `id<NSObject>` token.
+        let raw: *mut AnyObject = unsafe {
+            msg_send![
+                self.as_objc_ptr(),
+                beginActivityWithOptions: options,
+                reason: ns_reason.as_objc_ptr()
+            ]
+        };
+        // SAFETY: Retains the returned `+0` token when non-null.
+        unsafe { Retained::retain_raw(raw) }
+    }
+
+    /// Ends an activity previously started with [`Self::begin_activity`] (`endActivity:`).
+    #[inline]
+    pub fn end_activity(&self, activity: &AnyObject) {
+        // SAFETY: `self` is a valid `NSProcessInfo` and `activity` is a live token returned by
+        // `beginActivityWithOptions:reason:`. Public Foundation API since macOS 10.9.
+        unsafe {
+            let (): () = msg_send![self.as_objc_ptr(), endActivity: core::ptr::from_ref(activity)];
+        }
+    }
 }
 
 impl NSUserDefaults {

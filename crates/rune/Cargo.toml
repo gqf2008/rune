@@ -146,18 +146,20 @@ webgl = []
 # Runtime static HTML/CSS first-frame exporter (`Runtime::snapshot_static_html`,
 # `Tx::snapshot_static_html`, `AppHandle::snapshot_static_html`, and `runtime::web::export`)
 # without implying `headless`, the frame-snapshot recorder, `devtools`, `tooling`, `a11y-tree`,
-# or `uber-shaders`. Implied by `headless` (and therefore by `default`, `devtools`, `tooling`,
-# and `hot`). Opt in under `default-features = false` when a lean build needs runtime static
-# HTML snapshots; when omitted, snapshot calls return `Err(StaticHtmlError::FeatureDisabled)`.
+# or `uber-shaders`. Off by default (not implied by `default`, `headless`, `devtools`, `tooling`,
+# `hot`, or `web-browser`) so default browser `wasm32-unknown-unknown` builds omit the exporter.
+# On native and WASI targets, `headless` still enables the exporter automatically; opt in here for
+# browser `wasm32-unknown-unknown` builds or lean `default-features = false` builds. Otherwise,
+# snapshot calls return `Err(StaticHtmlError::FeatureDisabled)`.
 static-html-snapshot = ["full-runtime", "rune-el/static-html-snapshot", "rune-runtime/static-html-snapshot", "rune-runtime-a11y/static-html-snapshot"]
 # Pre-rasterization semantic frame snapshots (`Runtime::frame_snapshot`, `Runtime::step_headless`,
-# `runtime::paint::build::snapshot`) and (via `static-html-snapshot`) static HTML/CSS export
-# (`runtime::web::export`, `Runtime::snapshot_static_html`). Enabled by `default` and implied by
-# `devtools` and `tooling`. Disable with `default-features = false` (without enabling `devtools`,
+# `runtime::paint::build::snapshot`) and, outside browser `wasm32-unknown-unknown`, static HTML/CSS
+# export (`runtime::web::export`, `Runtime::snapshot_static_html`). Enabled by `default` and implied
+# by `devtools` and `tooling`. Disable with `default-features = false` (without enabling `devtools`,
 # `tooling`, or `hot`) so lean native and `wasm32` builds skip compiling the snapshot recorder,
 # headless stepper/shutter backends, and (unless `static-html-snapshot` is enabled separately)
 # static HTML exporter while keeping public data types and no-op/stub fallbacks.
-headless = ["full-runtime", "static-html-snapshot", "uber-shaders", "rune-el/headless", "rune-runtime/headless", "rune-runtime-a11y/headless", "rune-runtime-paint/headless", "rune-host/headless", "rune-devtools?/headless"]
+headless = ["full-runtime", "uber-shaders", "rune-el/headless", "rune-runtime/headless", "rune-runtime-a11y/headless", "rune-runtime-paint/headless", "rune-host/headless", "rune-devtools?/headless"]
 devtools = ["dep:rune-devtools", "headless", "json", "rune-el/devtools", "rune-runtime/devtools", "rune-runtime-a11y/devtools", "rune-runtime-paint/devtools", "rune-host/devtools", "rune-shell/devtools", "rune-devtools/devtools"]
 tooling = ["devtools", "headless", "uber-shaders", "rune-el/tooling", "rune-runtime/tooling", "rune-runtime-a11y/tooling", "rune-runtime-paint/tooling", "rune-host/tooling", "rune-shell/tooling", "rune-devtools/tooling"]
 # `--keys` and `--pointer` (keycaps and click ripples over headless frames and videos).
@@ -430,6 +432,12 @@ split = ["dep:rune-split-macro"]
 # hidden text proxies, and focus in `main`. Inert outside `--split` browser builds; omit for
 # `App::web_document()` apps that need synchronous first-frame mirroring.
 web-a11y-split = ["full-runtime", "rune-runtime-a11y/web-a11y-split"]
+# Opt-in Web (`wasm32-unknown-unknown`) split-chunk loading for the bundled cut-Inter fallback
+# faces (~147 KB Brotli) when built with `scripts/web-build.sh --split` (`--cfg rune_wasm_split`).
+# Emits a lazy `rune-inter-fallback` chunk loaded on first fallback so apps registering their own
+# UI font keep `embedded-fonts` with zero Inter bytes in `main`. Inert outside `--split` browser
+# builds or when `embedded-sans` is off; omit for Inter-primary apps needing first-frame Inter.
+web-inter-split = ["full-runtime", "rune-text/web-inter-split"]
 # Linux and web (`wasm32`): spell check text fields (`El::spellcheck`) against Hunspell
 # dictionaries via `rune-hunspell` (MIT) on Linux and lazy `spell.wasm` on web, with
 # `rune-unicode` for word boundaries (installed system dictionaries on Linux, fetched

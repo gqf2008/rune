@@ -191,6 +191,7 @@ pub(super) struct WindowHostConfig {
     pub(super) linux_window: crate::LinuxWindowOptions,
     pub(super) exclude_from_capture: Option<bool>,
     pub(super) keep_awake: bool,
+    pub(super) draw_while_covered: bool,
     pub(super) inhibit_shortcuts: bool,
     pub(super) system_chrome: crate::SystemChrome,
     pub(super) color_scheme: crate::ColorScheme,
@@ -347,6 +348,7 @@ pub(super) fn overlay_defaults_from_shared(
         prewarm_effects: defaults.prewarm_effects,
         prewarm_shaders: defaults.prewarm_shaders.clone(),
         gpu_loss_latch: gpu_loss_latch.cloned(),
+        resources: defaults.resources.clone(),
     }
 }
 
@@ -440,6 +442,7 @@ pub(super) fn finish_window_host(
             linux_window: cfg.linux_window,
             exclude_from_capture: cfg.exclude_from_capture,
             keep_awake: cfg.keep_awake,
+            draw_while_covered: cfg.draw_while_covered,
             inhibit_shortcuts: cfg.inhibit_shortcuts,
             system_chrome: cfg.system_chrome,
             color_scheme: cfg.color_scheme,

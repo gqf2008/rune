@@ -546,6 +546,7 @@ impl RuntimeCore {
         if let Some(limits) = tx.take_cold(|cold| &mut cold.window_size_limits) { self.host.window_size_limits = Some(limits); }
         if let Some(ratio) = tx.take_cold(|cold| &mut cold.window_aspect_ratio) { self.host.window_aspect_ratio = Some(ratio); }
         if let Some(keep_awake) = tx.take_cold(|cold| &mut cold.keep_awake) { self.host.keep_awake = keep_awake; self.host.window_keep_awake = Some(keep_awake); }
+        if let Some(draw) = tx.take_cold(|cold| &mut cold.draw_while_covered) { self.host.draw_while_covered = draw; self.host.window_draw_while_covered = Some(draw); }
         if let Some(inhibit) = tx.take_cold(|cold| &mut cold.inhibit_shortcuts) { self.host.inhibit_shortcuts = inhibit; self.host.window_inhibit_shortcuts = Some(inhibit); }
 
         if let Some(path) = tx.take_cold(|cold| &mut cold.represented_file) { self.host.represented_file.set(rune_el::runtime_pods::window::normalize_represented_file(path)); }
@@ -658,6 +659,8 @@ impl RuntimeCore {
         if let Some((x, y)) = crate::app_drag::is_globally_active().then(|| hooks::paint::app_drag_window_pointer(self)).flatten() {
             tx.cold_mut().app_drag_pointer = Some([x, y]);
         }
+        if crate::runtime::input::action::queue::in_static_replay() { tx.cold_mut().static_replay = true; }
+        if !self.host.resources.is_empty() { tx.cold_mut().resources = self.host.resources.clone(); }
         if self.tracing() { tx.cold_mut().trace = Some(crate::el::TraceCalls::default()); }
         tx
     }

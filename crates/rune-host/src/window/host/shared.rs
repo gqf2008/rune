@@ -103,6 +103,7 @@ struct SharedHostFinish {
     chrome: crate::app::Chrome,
     titlebar: Option<crate::Titlebar>,
     color_scheme: crate::ColorScheme,
+    draw_while_covered: bool,
     inhibit_shortcuts: bool,
     window_backdrop: crate::WindowBackdrop,
     resize_anchor: crate::ResizeAnchor,
@@ -268,6 +269,7 @@ fn finish_shared_host(typed: Box<dyn WindowApp>, p: SharedHostFinish) -> Host {
         prewarm_effects: defaults.prewarm_effects,
         prewarm_shaders: defaults.prewarm_shaders.clone(),
         gpu_loss_latch: defaults.gpu_loss_latch.clone(),
+        resources: defaults.resources.clone(),
     };
     let prewarm_shaders = p.prewarm_shaders.unwrap_or(defaults.prewarm_shaders);
     let geometry = SpecGeometry {
@@ -295,6 +297,7 @@ fn finish_shared_host(typed: Box<dyn WindowApp>, p: SharedHostFinish) -> Host {
             linux_window: p.linux_window,
             exclude_from_capture: None,
             keep_awake: false,
+            draw_while_covered: p.draw_while_covered,
             inhibit_shortcuts: p.inhibit_shortcuts,
             system_chrome: crate::SystemChrome::default(),
             color_scheme: p.color_scheme,
@@ -534,6 +537,7 @@ impl Host {
                 chrome: spec.chrome,
                 titlebar: spec.titlebar,
                 color_scheme,
+                draw_while_covered: spec.draw_while_covered,
                 inhibit_shortcuts: spec.inhibit_shortcuts,
                 window_backdrop: spec.window_backdrop,
                 resize_anchor: spec.resize_anchor,

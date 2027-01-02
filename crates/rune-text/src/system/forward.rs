@@ -349,7 +349,7 @@ impl TextSystem {
 
     #[inline]
     pub(crate) fn check_embedded_inter_demand(
-        &self,
+        &mut self,
         layout: &impl ShapedLayoutRuns,
         text: &str,
         style: TextStyle,

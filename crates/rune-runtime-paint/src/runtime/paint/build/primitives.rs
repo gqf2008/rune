@@ -92,6 +92,7 @@ trait PaintNodeBoxInner {
 }
 
 impl PaintNodeBoxInner for RuntimeCore {
+    #[inline(never)]
     fn paint_node_box_inner(&mut self, node: NodePaint<'_>, sel_ranges: crate::runtime::paint::content::SelRanges<'_>) -> (Option<usize>, Option<usize>, [f32; 4]) {
         let NodePaint {
             i, s, now, pinh, pinh_clip, pcold_buf, r, r_exact, raw_edges, shape: (snaps, origin_pt, shape_size),

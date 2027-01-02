@@ -172,8 +172,10 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 pub const FILTER_COMPOSITE_WGSL: &str = crate::fx_wgsl::BACKDROP_FILTER_COMPOSITE;
 
 /// Full filtered composite shader: `clip.wgsl` followed by [`FILTER_COMPOSITE_WGSL`].
+#[cold]
+#[inline(never)]
 pub fn filter_composite_wgsl() -> String {
-    crate::fx_wgsl::clip_with(FILTER_COMPOSITE_WGSL)
+    crate::fx_wgsl::clip_with(core::hint::black_box(FILTER_COMPOSITE_WGSL))
 }
 
 /// Format-specialized `SourceOver` and `Add` pipelines for filtered backdrop compositing.

@@ -764,7 +764,7 @@ fn web_app_with_on_frame_drawn_uses_shared_islands_and_preserves_main_window_key
         fonts: spec_fonts,
         families: ("", ""),
         srgb_blend: false,
-        test_id_attribute: None,
+        test_id_attribute: None, resources: Default::default(),
         web_automation: false,
         keep_awake: false, inhibit_shortcuts: false,
         cpu_first: crate::CpuFirst::Auto,

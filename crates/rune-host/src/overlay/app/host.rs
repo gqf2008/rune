@@ -51,6 +51,7 @@ impl Default for AppOverlayDefaults {
     pub prewarm_effects: crate::PrewarmEffects,
     pub prewarm_shaders: Vec<crate::ShaderSpec>,
     pub gpu_loss_latch: Option<Arc<crate::render::loss_latch::GpuLossLatch>>,
+    pub resources: rune_el::runtime::cx::resources::Resources,
 }
 
 impl OverlayDefaults {
@@ -72,11 +73,17 @@ impl OverlayDefaults {
             prewarm_effects,
             prewarm_shaders: Vec::new(),
             gpu_loss_latch,
+            resources: Default::default(),
         }
     }
 
     #[doc(hidden)] pub fn with_prewarm_shaders(mut self, specs: Vec<crate::ShaderSpec>) -> Self {
         self.prewarm_shaders = specs;
+        self
+    }
+
+    #[doc(hidden)] pub fn with_resources(mut self, resources: rune_el::runtime::cx::resources::Resources) -> Self {
+        self.resources = resources;
         self
     }
 
@@ -236,6 +243,7 @@ fn prepare_overlay_runtime(
     runtime.in_window_popup_menus = overrides
         .in_window_popup_menus
         .unwrap_or(defaults.app.in_window_popup_menus);
+    runtime.resources = defaults.resources.clone();
     let text = TextSystem::for_window(defaults.fonts, defaults.families);
     crate::app::runtime_init::seed_default_svg_fonts(defaults.fonts, defaults.families);
     (inherited, text)
@@ -515,6 +523,10 @@ impl OverlayHost {
         inherit_trackpad_scroll_multiplier(trackpad_scroll_multiplier: f32) => set_trackpad_scroll_multiplier;
         inherit_trackpad_momentum(trackpad_momentum: bool) => set_trackpad_momentum;
         inherit_in_window_popup_menus(in_window_popup_menus: bool) => set_in_window_popup_menus;
+    }
+
+    #[doc(hidden)] pub fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources) {
+        self.app.rt_mut().set_resources(resources);
     }
 
     #[doc(hidden)] pub fn set_prewarm_effects(&mut self, effects: crate::PrewarmEffects) {

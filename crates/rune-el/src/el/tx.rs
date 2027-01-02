@@ -29,6 +29,7 @@ mod press;
 mod quit;
 #[doc(hidden)] pub mod rects;
 mod remote_notification;
+mod resources;
 mod scoped_pointer;
 mod scroll;
 #[cfg(any(test, feature = "test-support"))]

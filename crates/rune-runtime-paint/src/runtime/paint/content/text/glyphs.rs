@@ -18,6 +18,7 @@ const WHOLE_PIECE_MAX_BYTES: usize = 4096;
 const HORIZONTAL_CULL_MIN_GLYPHS: usize = 4096;
 
 impl PaintContentTextGlyphsCoreExt for RuntimeCore {
+    #[inline(never)]
     fn paint_text_glyphs(&mut self, leaf: &TextLeaf, link_fx: &links::LinkFx, mut opening: Option<&mut Opening>, glyph_count: &mut usize) {
         let &TextLeaf {
             i, s, srgb, o, color, tk, raster, scale_motion, place_masks, direct, rest_origin, glide, clip, fade, shown, shown_x, selected_ink, ..

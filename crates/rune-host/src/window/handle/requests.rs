@@ -356,6 +356,30 @@ impl WindowHandle {
     #[doc(hidden)] pub fn set_keep_awake_state(&self, keep_awake: bool) {
         self.native.keep_awake.store(if keep_awake { 2 } else { 1 }, Ordering::Release);
     }
+    /// Requests (`true`) or stops (`false`) keeping this window live and drawing while completely
+    /// covered by other windows, overriding [`App::draw_while_covered`](crate::App::draw_while_covered).
+    ///
+    /// Safe to call from any thread; read the latest requested toggle immediately with
+    /// [`Self::draws_while_covered`]. Active on macOS; minimized, hidden, and app-hidden windows
+    /// still rest.
+    pub fn set_draw_while_covered(&self, draw: bool) {
+        if self.is_closed() { return; }
+        self.set_draw_while_covered_state(draw);
+        self.send(move |slot| WakeEvent::DrawWhileCovered(slot, draw));
+    }
+    /// Whether drawing while covered is currently requested for this window
+    /// ([`App::draw_while_covered`](crate::App::draw_while_covered),
+    /// [`Self::set_draw_while_covered`], or [`crate::Tx::set_draw_while_covered`]).
+    pub fn draws_while_covered(&self) -> bool {
+        self.native.draw_while_covered.load(Ordering::Acquire) == 2
+    }
+    #[doc(hidden)] pub fn seed_draw_while_covered(&self, draw: bool) {
+        let encoded = if draw { 2 } else { 1 };
+        self.native.draw_while_covered.compare_exchange(0, encoded, Ordering::AcqRel, Ordering::Acquire).ok();
+    }
+    #[doc(hidden)] pub fn set_draw_while_covered_state(&self, draw: bool) {
+        self.native.draw_while_covered.store(if draw { 2 } else { 1 }, Ordering::Release);
+    }
     /// Requests (`true`) or releases (`false`) system keyboard shortcut inhibition while this
     /// window is focused and visible, overriding [`App::inhibit_shortcuts`](crate::App::inhibit_shortcuts).
     ///

@@ -97,6 +97,7 @@ impl HostWaker {
     #[doc(hidden)] pub linux_window: crate::LinuxWindowOptions,
     #[doc(hidden)] pub exclude_from_capture: Option<bool>,
     #[doc(hidden)] pub keep_awake: bool,
+    #[doc(hidden)] pub draw_while_covered: bool,
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     #[doc(hidden)] pub system_chrome: crate::SystemChrome,
     #[doc(hidden)] pub color_scheme: crate::ColorScheme,
@@ -243,6 +244,7 @@ impl Host {
             linux_window: std::mem::take(&mut app.linux_window),
             exclude_from_capture: app.exclude_from_capture,
             keep_awake: app.keep_awake,
+            draw_while_covered: app.draw_while_covered,
             inhibit_shortcuts: app.inhibit_shortcuts,
             system_chrome: app.system_chrome,
             color_scheme: app.color_scheme,
@@ -408,6 +410,7 @@ impl Host {
             linux_window,
             exclude_from_capture,
             keep_awake,
+            draw_while_covered,
             inhibit_shortcuts,
             system_chrome,
             color_scheme,
@@ -491,6 +494,8 @@ impl Host {
         app.rt_mut().host.set_resize_anchor(resize_anchor);
         app.rt_mut().host.keep_awake = keep_awake;
         native_handle.seed_keep_awake(keep_awake);
+        app.rt_mut().host.draw_while_covered = draw_while_covered;
+        native_handle.seed_draw_while_covered(draw_while_covered);
         app.rt_mut().host.inhibit_shortcuts = inhibit_shortcuts;
         native_handle.seed_inhibit_shortcuts(inhibit_shortcuts);
         app.rt_mut().seed_system_chrome(system_chrome);
@@ -543,6 +548,7 @@ impl Host {
                 rt.enable_async_system_fallbacks();
             }
             rt.set_os_drag(rune_transfer::drag_out::supported(wayland));
+            rt.set_os_drag_resume(rune_transfer::drag_out::supports_resume_in_app(wayland));
             rt.transparent = options.transparent;
             rt.track_marks = has_comp;
             rt.wall_start = Some(crate::time::now());
@@ -752,6 +758,7 @@ impl Host {
             inspect: super::inspect_state::HostInspectState::new(inspect_background_lock),
             meter,
             idle_inhibit,
+            draw_while_covered: super::lifecycle::covered::DrawWhileCovered::new(draw_while_covered),
             shortcuts_inhibit: crate::platform::shortcuts_inhibit::ShortcutsInhibit::new(inhibit_shortcuts, Arc::new(move || { shortcuts_proxy.send_event(WakeEvent::App(slot)).ok(); })),
             keyboard_layout_gen: None,
             stall_present: Default::default(),

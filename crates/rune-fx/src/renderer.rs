@@ -440,7 +440,7 @@ impl FxRenderer {
             bind_group_layouts: &[Some(&mip_bgl)],
             immediate_size: 0,
         });
-        let mip = Passes::new(device, mip_layout, "fx mip", crate::wgsl::MIP, ["fs"], MaskPyramid::FORMAT, pipeline_cache.clone());
+        let mip = Passes::new(device, mip_layout, "fx mip", crate::wgsl::mip, ["fs"], MaskPyramid::FORMAT, pipeline_cache.clone());
 
         // Backdrop blur pyramid (frosted glass).
         let blur_bgl = device.create_bind_group_layout(&rune_gpu::BindGroupLayoutDescriptor {
@@ -457,7 +457,7 @@ impl FxRenderer {
             bind_group_layouts: &[Some(&blur_bgl)],
             immediate_size: 0,
         });
-        let blur_passes = Passes::new(device, blur_layout, "fx blur", crate::wgsl::BLUR, ["fs_down", "fs_up"], rune_gpu::TextureFormat::Rgba16Float, pipeline_cache.clone());
+        let blur_passes = Passes::new(device, blur_layout, "fx blur", crate::wgsl::blur, ["fs_down", "fs_up"], rune_gpu::TextureFormat::Rgba16Float, pipeline_cache.clone());
         let blur_uniforms = BlurUniforms::Unallocated;
 
         let storage_usage = rune_gpu::BufferUsages::STORAGE | rune_gpu::BufferUsages::COPY_DST;

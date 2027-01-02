@@ -1,0 +1,1 @@
+- Web / `rune split --instrument`: coalesce adjacent active data segments (updating `DataCount` and remapping `memory.init`/`data.drop` indices) while preserving the original input module hash, and resolve `#[rune::split]` calls in-module when `__rune_profile_len` is exported and `window.__runeSplitLoad` is absent (removing the stand-in hook from `scripts/web-build.sh`).

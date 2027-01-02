@@ -328,6 +328,13 @@ pub fn can_wait() -> bool {
     web::can_wait()
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod split_jspi;
+
+#[doc(hidden)]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use split_jspi::{SplitSuspendGuard, inhibit_split_suspend, run_in_promising_turn};
+
 /// Runs a future to completion on the current thread by parking it until woken.
 #[inline]
 pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {

@@ -179,7 +179,7 @@ impl BlurAtlasPipelines {
         } else {
             #[cfg(target_os = "windows")]
             let precompiled = if format != rune_gpu::TextureFormat::Rgba8Snorm {
-                super::super::super::dxbc::blur_atlas(device, wgsl::BLUR_WGSL, &make)
+                super::super::super::dxbc::blur_atlas(device, crate::fx_wgsl::blur_atlas(), &make)
             } else {
                 None
             };
@@ -189,7 +189,7 @@ impl BlurAtlasPipelines {
                 self.blur_shader = Some(s);
                 p
             } else {
-                let s = crate::dxbc::Shaders::from_effect_wgsl(device, Some("blur atlas pass"), wgsl::BLUR_WGSL);
+                let s = crate::dxbc::Shaders::from_effect_wgsl(device, Some("blur atlas pass"), crate::fx_wgsl::blur_atlas());
                 let p = make(&s);
                 self.blur_shader = Some(s);
                 p

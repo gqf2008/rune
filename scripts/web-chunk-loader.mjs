@@ -6,13 +6,20 @@
 export const SPLIT_LOAD_GLOBAL = '__runeSplitLoad';
 export const SPLIT_LOAD_SYNC_GLOBAL = '__runeSplitLoadSync';
 export const SPLIT_SYNC_LOADS_GLOBAL = '__runeSplitSyncLoads';
+export const SPLIT_SUSPENDED_LOADS_GLOBAL = '__runeSplitSuspendedLoads';
+export const SPLIT_PROMISING_RUN_GLOBAL = '__runeSplitRunPromising';
+export const SPLIT_SET_PROMISING_GLOBAL = '__runeSplitSetPromising';
+export const SPLIT_INHIBIT_SUSPEND_GLOBAL = '__runeSplitInhibitSuspend';
 export const SPLIT_PREFETCH_GLOBAL = '__runeSplitPrefetch';
 export const SPLIT_CHUNKS_GLOBAL = '__runeSplitChunks';
+export const SPLIT_BIND_MAIN_GLOBAL = '__runeSplitBindMain';
 export const LOADER_SLOT_EXPORT = '__rune_split_loader_slot';
+export const PROMISING_ENTRY_EXPORT = '__rune_split_promising_entry';
 export const BUILD_ID_GLOBAL = '__runeBuildId';
 export const MAIN_IMPORT_MODULE = 'm';
 export const SHARED_IMPORT_MODULE = 'h';
 export const BUILD_ID_SECTION = 'rune_build_id';
+export const INTERACTIVE_TIER = 'interactive';
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 // Minimal 48-byte MVP Wasm module importing `e.l(i32, i32) -> ()` and exporting
@@ -27,6 +34,58 @@ const LOADER_BRIDGE_WASM = new Uint8Array([
     0x07, 0x05, 0x01, 0x01, 0x6C, 0x00, 0x01,
     0x0A, 0x0A, 0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x0B,
 ]);
+
+let loaderBridgeModule = null;
+function getLoaderBridgeModule() {
+    if (!loaderBridgeModule) {
+        loaderBridgeModule = new WebAssembly.Module(LOADER_BRIDGE_WASM);
+    }
+    return loaderBridgeModule;
+}
+
+// Minimal 87-byte MVP Wasm module for JSPI-capable hosts:
+//   e.c() -> i32        returns 1 iff currently inside an uninhibited WebAssembly.promising stack
+//   e.s(i32, i32) -> () synchronous loadSync fallback (never wrapped in WebAssembly.Suspending)
+//   e.a(i32, i32) -> () WebAssembly.Suspending async chunk load
+//   e.r() -> ()         marks the promising stack active again immediately on resume
+// Exports `l(chunk_idx, table_slot) -> ()` so `e.a` is never entered outside a promising stack.
+const LOADER_BRIDGE_JSPI_WASM = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0D, 0x03,
+    0x60, 0x00, 0x01, 0x7F,
+    0x60, 0x02, 0x7F, 0x7F, 0x00,
+    0x60, 0x00, 0x00,
+    0x02, 0x19, 0x04,
+    0x01, 0x65, 0x01, 0x63, 0x00, 0x00,
+    0x01, 0x65, 0x01, 0x73, 0x00, 0x01,
+    0x01, 0x65, 0x01, 0x61, 0x00, 0x01,
+    0x01, 0x65, 0x01, 0x72, 0x00, 0x02,
+    0x03, 0x02, 0x01, 0x01,
+    0x07, 0x05, 0x01, 0x01, 0x6C, 0x00, 0x04,
+    0x0A, 0x18, 0x01, 0x16, 0x00,
+    0x10, 0x00,
+    0x04, 0x40,
+    0x20, 0x00, 0x20, 0x01, 0x10, 0x02, 0x10, 0x03,
+    0x05,
+    0x20, 0x00, 0x20, 0x01, 0x10, 0x01,
+    0x0B, 0x0B,
+]);
+
+let loaderBridgeJspiModule = null;
+function getLoaderBridgeJspiModule() {
+    if (!loaderBridgeJspiModule) {
+        loaderBridgeJspiModule = new WebAssembly.Module(LOADER_BRIDGE_JSPI_WASM);
+    }
+    return loaderBridgeJspiModule;
+}
+
+/**
+ * Returns `true` when the runtime exposes both `WebAssembly.Suspending` and
+ * `WebAssembly.promising` (WebAssembly JSPI).
+ */
+export function supportsJspi(wasm = globalThis.WebAssembly) {
+    return typeof wasm?.Suspending === 'function' && typeof wasm?.promising === 'function';
+}
 
 const PROFILE_MAGIC = new Uint8Array([0x52, 0x50, 0x52, 0x4F, 0x46, 0x01, 0x00, 0x00]); // "RPROF\x01\x00\x00"
 
@@ -174,6 +233,40 @@ function validateRelativeFile(file) {
         throw new SplitLoadError('COMPILE', `Unsafe chunk filename in split manifest: ${String(file)}`);
     }
     return file;
+}
+
+function resolveSlotMapUrl(rawUrl, { baseUrl, cacheBust } = {}) {
+    if (rawUrl instanceof URL) {
+        return rawUrl.href;
+    }
+    if (typeof rawUrl !== 'string') {
+        return null;
+    }
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return null;
+    }
+    if (trimmed.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+        return trimmed;
+    }
+    let url;
+    if (baseUrl !== undefined && baseUrl !== null && baseUrl !== '') {
+        const baseStr = String(baseUrl);
+        const normalizedBase = baseStr.endsWith('/') ? baseStr : `${baseStr}/`;
+        if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalizedBase)) {
+            url = new URL(trimmed, normalizedBase).href;
+        } else {
+            const rel = trimmed.replace(/^\.\//, '');
+            url = `${normalizedBase}${rel}`;
+        }
+    } else {
+        url = new URL(trimmed, import.meta.url).href;
+    }
+    if (cacheBust !== undefined && cacheBust !== null && cacheBust !== '' && !/[?&]v=/.test(url)) {
+        const sep = url.includes('?') ? '&' : '?';
+        url = `${url}${sep}v=${encodeURIComponent(String(cacheBust))}`;
+    }
+    return url;
 }
 
 function resolveAssetUrl(file, { baseUrl, cacheBust } = {}) {
@@ -611,17 +704,162 @@ export function planChunkHotSwap(prevManifest, nextManifest) {
 }
 
 /**
+ * Parses a placeholder-stub slot map into `Map<number, { chunk: string | null, symbol: string }>`.
+ *
+ * Accepts:
+ * - TSV text written by `rune split --slots-out` (`<slot>\t<chunk>\t<symbol>`, `#` comments ignored)
+ * - JSON object text (`{ "42": "sym" }` or `{ "42": { "chunk": "cold-0", "symbol": "sym" } }`)
+ * - A `Map` or plain object mapping slot numbers to a symbol string or `{ chunk?, symbol | function }`
+ */
+export function parseSlotMap(input) {
+    const out = new Map();
+    if (input === null || input === undefined) {
+        return out;
+    }
+    const addEntry = (rawSlot, rawVal, context) => {
+        const slot = typeof rawSlot === 'number'
+            ? rawSlot
+            : (typeof rawSlot === 'string' && /^\d+$/.test(rawSlot) ? Number(rawSlot) : NaN);
+        if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xFFFFFFFF) {
+            throw new Error(`Invalid table slot ${JSON.stringify(rawSlot)}${context}`);
+        }
+        let chunk = null;
+        let symbol = null;
+        if (typeof rawVal === 'string') {
+            symbol = rawVal;
+        } else if (rawVal && typeof rawVal === 'object') {
+            if (typeof rawVal.chunk === 'string' && rawVal.chunk) {
+                chunk = rawVal.chunk;
+            }
+            if (typeof rawVal.symbol === 'string') {
+                symbol = rawVal.symbol;
+            } else if (typeof rawVal.function === 'string') {
+                symbol = rawVal.function;
+            }
+        }
+        if (!symbol) {
+            throw new Error(`Missing symbol name for slot ${slot}${context}`);
+        }
+        out.set(slot, { chunk, symbol });
+    };
+
+    if (input instanceof Map) {
+        for (const [k, v] of input.entries()) {
+            addEntry(k, v, '');
+        }
+        return out;
+    }
+    if (typeof input === 'string') {
+        const trimmedStart = input.trimStart();
+        if (!trimmedStart) {
+            return out;
+        }
+        if (trimmedStart.startsWith('{')) {
+            const parsed = JSON.parse(trimmedStart);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Invalid JSON slot map: expected an object');
+            }
+            for (const [k, v] of Object.entries(parsed)) {
+                addEntry(k, v, '');
+            }
+            return out;
+        }
+        const lines = input.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].replace(/\r$/, '');
+            if (!line || line.startsWith('#')) {
+                continue;
+            }
+            const firstTab = line.indexOf('\t');
+            const secondTab = firstTab >= 0 ? line.indexOf('\t', firstTab + 1) : -1;
+            if (firstTab < 0 || secondTab < 0) {
+                throw new Error(
+                    `Invalid split slot map line ${i + 1}: expected "<slot>\\t<chunk>\\t<symbol>"`,
+                );
+            }
+            const rawSlot = line.slice(0, firstTab);
+            const chunk = line.slice(firstTab + 1, secondTab);
+            const symbol = line.slice(secondTab + 1);
+            if (!chunk || chunk.includes('/') || chunk.includes('\\') || chunk === '.' || chunk === '..' || chunk.includes('..') || /\s/.test(chunk)) {
+                throw new Error(`Invalid chunk name ${JSON.stringify(chunk)} on split slot map line ${i + 1}`);
+            }
+            addEntry(rawSlot, { chunk, symbol }, ` on split slot map line ${i + 1}`);
+        }
+        return out;
+    }
+    if (typeof input === 'object' && !Array.isArray(input)) {
+        for (const [k, v] of Object.entries(input)) {
+            addEntry(k, v, '');
+        }
+        return out;
+    }
+    throw new TypeError('Slot map must be a TSV/JSON string, Map, or plain object');
+}
+
+function isSlotMapUrl(value) {
+    if (value instanceof URL) {
+        return true;
+    }
+    if (typeof value !== 'string') {
+        return false;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return false;
+    }
+    return !(
+        trimmed.includes('\n')
+        || trimmed.includes('\r')
+        || trimmed.includes('\t')
+        || trimmed.startsWith('#')
+        || trimmed.startsWith('{')
+    );
+}
+
+function lookupSlotFunction(slotMap, slot, chunk) {
+    if (!slotMap || typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0) {
+        return null;
+    }
+    const entry = slotMap.get(slot);
+    if (!entry || !entry.symbol) {
+        return null;
+    }
+    if (entry.chunk && chunk && entry.chunk !== chunk) {
+        return null;
+    }
+    return entry.symbol;
+}
+
+function extractSlotMapOption(options) {
+    if (options === null || options === undefined) {
+        return null;
+    }
+    if (typeof options === 'string' || options instanceof Map) {
+        return parseSlotMap(options);
+    }
+    if (typeof options === 'object' && !Array.isArray(options) && options.slotMap !== undefined && options.slotMap !== null) {
+        return parseSlotMap(options.slotMap);
+    }
+    return null;
+}
+
+/**
  * Formats synchronous early-call load records from `window.__runeSplitSyncLoads()` into a
  * human-readable summary suitable for CI failures and logs.
+ *
+ * Optionally accepts `{ slotMap }` (or a `slotMap` TSV/JSON string or `Map` directly)
+ * to resolve `function: null` entries on stripped builds.
  */
-export function formatSyncLoadReport(records) {
+export function formatSyncLoadReport(records, options = {}) {
     if (!Array.isArray(records) || records.length === 0) {
         return '0 synchronous split-chunk loads';
     }
+    const slotMap = extractSlotMapOption(options);
     const lines = records.map((rec) => {
         const chunk = rec?.chunk ?? '<unknown>';
-        const who = rec?.function
-            ? rec.function
+        const fnName = rec?.function || lookupSlotFunction(slotMap, rec?.slot, rec?.chunk);
+        const who = fnName
+            ? fnName
             : (typeof rec?.slot === 'number' ? `<table slot ${rec.slot}>` : '<direct>');
         const bytes = typeof rec?.bytes === 'number' ? rec.bytes : 0;
         const fetchMs = typeof rec?.fetchMs === 'number' ? rec.fetchMs.toFixed(1) : '0.0';
@@ -642,8 +880,9 @@ export function assertNoSyncLoads(records, options = {}) {
     const label = options.label ?? 'startup';
     const list = Array.isArray(records) ? records : [];
     if (list.length > maxSyncLoads) {
+        const reportOpts = options.slotMap !== undefined ? { slotMap: options.slotMap } : undefined;
         throw new Error(
-            `${label} triggered ${formatSyncLoadReport(list)} (allowed: ${maxSyncLoads}). `
+            `${label} triggered ${formatSyncLoadReport(list, reportOpts)} (allowed: ${maxSyncLoads}). `
             + 'Re-record the startup profile or add a --keep rule for the listed function(s).',
         );
     }
@@ -776,12 +1015,18 @@ function createDeadline(timeoutMs, label) {
     };
 }
 
-async function fetchWithDeadline(fetchImpl, url, deadline) {
+async function fetchWithDeadline(fetchImpl, url, deadline, signalOverride, fetchOptions) {
     if (deadline.isTimedOut()) {
         throw deadline.error();
     }
     try {
-        const init = deadline.signal ? { signal: deadline.signal } : undefined;
+        const signal = signalOverride ?? deadline.signal;
+        let init;
+        if (signal || fetchOptions?.priority) {
+            init = {};
+            if (signal) init.signal = signal;
+            if (fetchOptions?.priority) init.priority = fetchOptions.priority;
+        }
         return await deadline.race(Promise.resolve().then(() => fetchImpl(url, init)));
     } catch (error) {
         if (deadline.isTimedOut()) {
@@ -975,6 +1220,19 @@ export function createSplitLoader(options = {}) {
     const manifestFile = options.manifestFile ?? 'split-manifest.json';
     const manifestUrlOpt = options.manifestUrl;
     const mainWasmUrlOpt = options.mainWasmUrl;
+    let slotMapValue = null;
+    let slotMapUrl = resolveSlotMapUrl(options.slotMapUrl, assetOptions);
+    if (options.slotMap !== undefined && options.slotMap !== null) {
+        if (isSlotMapUrl(options.slotMap)) {
+            if (!slotMapUrl) {
+                slotMapUrl = resolveSlotMapUrl(options.slotMap, assetOptions);
+            }
+        } else {
+            slotMapValue = parseSlotMap(options.slotMap);
+        }
+    }
+    let slotMapPromise = null;
+    let slotMapSyncAttempted = false;
     const defaultExtraMainImports = options.extraMainImports;
     const defaultExtraImports = options.extraImports;
     const initialMainBuildId = options.mainBuildId !== undefined ? (options.mainBuildId || null) : undefined;
@@ -987,14 +1245,22 @@ export function createSplitLoader(options = {}) {
         ? (hasBufferKey(options) ? cloneOptionsWithoutMainBuffers(options) : options)
         : null;
     const initialPrefetchChunks = Array.isArray(options.prefetchChunks) ? options.prefetchChunks : null;
+    const prefetchInteractive = options.prefetchInteractive !== false;
     const target = resolveGlobal(options);
     const loaded = new Map();
     const inflight = new Map();
     const compiled = new Map();
     const compiling = new Map();
+    const pendingBytes = new Map();
+    const inflightFetches = new Map();
     const chunkDataRanges = new Map();
     const activeDeadlines = new Set();
+    const jspiEnabled = options.jspi !== false && supportsJspi();
     const syncLoadRecords = [];
+    const suspendedLoadRecords = [];
+    let promisingActive = false;
+    let suspendInhibitDepth = 0;
+    let promisingEntryFn = null;
 
     let epoch = 0;
     let manifestValue = options.manifest ?? SPLIT_MANIFEST;
@@ -1008,6 +1274,11 @@ export function createSplitLoader(options = {}) {
     let mainBuildIdVerified = false;
     let mainWasmFetchPromise = null;
     let publishedBuildId = null;
+    let boundBridgeTable = null;
+    let boundBridgeSlot = -1;
+    let boundBridgeFunc = null;
+    let interactiveStartedFor = null;
+    let interactiveReadyPromise = null;
     let destroyed = false;
     let resolveMainReady;
     const mainReady = new Promise((resolve) => {
@@ -1094,16 +1365,192 @@ export function createSplitLoader(options = {}) {
             && typeof WebAssembly?.Table === 'function'
             && mainExports.__indirect_function_table instanceof WebAssembly.Table
         ) {
+            const table = mainExports.__indirect_function_table;
             const slot = mainExports[LOADER_SLOT_EXPORT]() >>> 0;
-            const bridge = new WebAssembly.Instance(
-                new WebAssembly.Module(LOADER_BRIDGE_WASM),
-                { e: { l: (chunkIndex, tableSlot) => { loadSync(chunkIndex >>> 0, { slot: tableSlot >>> 0 }); } } },
-            );
-            mainExports.__indirect_function_table.set(slot, bridge.exports.l);
+            let alreadyWired = false;
+            if (table === boundBridgeTable && slot === boundBridgeSlot && boundBridgeFunc !== null) {
+                try {
+                    alreadyWired = table.get(slot) === boundBridgeFunc;
+                } catch {
+                    alreadyWired = false;
+                }
+            }
+            if (!alreadyWired) {
+                const assertSlotFilled = (idx, targetSlot, before) => {
+                    const after = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                    if (after === before || after == null) {
+                        const chunkName = Array.isArray(manifestValue?.chunks) && manifestValue.chunks[idx]?.name
+                            ? manifestValue.chunks[idx].name
+                            : String(idx);
+                        throw new SplitLoadError(
+                            'COMPILE',
+                            `Split chunk ${chunkName} (index ${idx}) did not populate Table(0)[${targetSlot}]`,
+                        );
+                    }
+                };
+                const runSyncStub = (chunkIndex, tableSlot) => {
+                    const idx = chunkIndex >>> 0;
+                    const targetSlot = tableSlot >>> 0;
+                    const before = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                    loadSync(idx, { slot: targetSlot });
+                    assertSlotFilled(idx, targetSlot, before);
+                };
+                let bridge;
+                if (jspiEnabled) {
+                    const runSuspendingStub = (chunkIndex, tableSlot) => {
+                        const idx = chunkIndex >>> 0;
+                        const targetSlot = tableSlot >>> 0;
+                        const before = targetSlot < table.length ? table.get(targetSlot) : undefined;
+                        const knownEntry = Array.isArray(manifestValue?.chunks)
+                            ? manifestValue.chunks[idx] ?? null
+                            : null;
+                        const knownName = knownEntry ? (knownEntry.name || String(idx)) : null;
+                        if (knownName && loaded.has(knownName)) {
+                            assertSlotFilled(idx, targetSlot, before);
+                            return undefined;
+                        }
+                        // Clear while the Wasm stack is parked so unrelated synchronous callbacks
+                        // entering Wasm take `loadSync` instead of trapping with SuspendError.
+                        promisingActive = false;
+                        return loadSuspending(idx, targetSlot, before, assertSlotFilled);
+                    };
+                    bridge = new WebAssembly.Instance(
+                        getLoaderBridgeJspiModule(),
+                        {
+                            e: {
+                                c: () => (promisingActive && suspendInhibitDepth === 0 ? 1 : 0),
+                                s: runSyncStub,
+                                a: new WebAssembly.Suspending(runSuspendingStub),
+                                r: () => {
+                                    promisingActive = true;
+                                },
+                            },
+                        },
+                    );
+                } else {
+                    bridge = new WebAssembly.Instance(
+                        getLoaderBridgeModule(),
+                        { e: { l: runSyncStub } },
+                    );
+                }
+                table.set(slot, bridge.exports.l);
+                boundBridgeTable = table;
+                boundBridgeSlot = slot;
+                boundBridgeFunc = bridge.exports.l;
+            }
         }
+        promisingEntryFn = (
+            jspiEnabled
+            && mainExports
+            && typeof mainExports[PROMISING_ENTRY_EXPORT] === 'function'
+        )
+            ? wrapPromising(mainExports[PROMISING_ENTRY_EXPORT])
+            : null;
         maybePublishVerifiedBuildId();
+        if (manifestValue) {
+            startInteractivePrefetch(manifestValue);
+            instantiateCompiledInteractive(manifestValue);
+        }
         resolveMainReady(mainImportObj);
         return mainImportObj;
+    }
+
+    function interactiveChunkNames(manifest) {
+        const list = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
+        const names = [];
+        const seen = new Set();
+        for (const entry of list) {
+            if (
+                entry?.tier === INTERACTIVE_TIER
+                && typeof entry.name === 'string'
+                && entry.name
+                && !seen.has(entry.name)
+            ) {
+                seen.add(entry.name);
+                names.push(entry.name);
+            }
+        }
+        return names;
+    }
+
+    function startInteractivePrefetch(manifest) {
+        if (!prefetchInteractive || destroyed || !manifest || interactiveStartedFor === manifest) {
+            return;
+        }
+        interactiveStartedFor = manifest;
+        const names = interactiveChunkNames(manifest);
+        if (names.length === 0) {
+            interactiveReadyPromise = null;
+            return;
+        }
+        const tasks = names.map((name) => prefetch(name, { priority: 'low' }));
+        interactiveReadyPromise = Promise.all(tasks).then(() => undefined);
+    }
+
+    function instantiateCompiledInteractive(manifest) {
+        if (
+            !prefetchInteractive
+            || destroyed
+            || !mainImportObj
+            || !mainBuildIdVerified
+            || mainBuildIdKnown !== manifest?.build_id
+        ) {
+            return;
+        }
+        const names = interactiveChunkNames(manifest);
+        for (const name of names) {
+            if (loaded.has(name)) continue;
+            const wasmModule = compiled.get(name);
+            if (!wasmModule) continue;
+            const entry = lookupChunkEntry(manifest, name);
+            if (!entry) continue;
+            const declaredShared = Array.isArray(entry.imports) && entry.imports.includes('shared');
+            const needsShared = declaredShared || (
+                typeof WebAssembly.Module?.imports === 'function'
+                && WebAssembly.Module.imports(wasmModule).some((imp) => imp.module === SHARED_IMPORT_MODULE)
+            );
+            let sharedLoaded = null;
+            if (needsShared) {
+                sharedLoaded = loaded.get('shared') ?? null;
+                if (!sharedLoaded) {
+                    const sharedMod = compiled.get('shared');
+                    if (!sharedMod || !manifest.shared) continue;
+                    const sharedImports = Object.create(null);
+                    if (defaultExtraImports && typeof defaultExtraImports === 'object') {
+                        for (const key of Object.keys(defaultExtraImports)) {
+                            sharedImports[key] = defaultExtraImports[key];
+                        }
+                    }
+                    sharedImports[MAIN_IMPORT_MODULE] = mainImportObj;
+                    try {
+                        const sharedInst = new WebAssembly.Instance(sharedMod, sharedImports);
+                        sharedLoaded = { exports: sharedInst.exports, buildId: manifest.build_id };
+                        loaded.set('shared', sharedLoaded);
+                        compiled.delete('shared');
+                    } catch {
+                        // Let the in-flight async load() handle and report instantiation errors.
+                        continue;
+                    }
+                }
+            }
+            const importObject = Object.create(null);
+            if (defaultExtraImports && typeof defaultExtraImports === 'object') {
+                for (const key of Object.keys(defaultExtraImports)) {
+                    importObject[key] = defaultExtraImports[key];
+                }
+            }
+            importObject[MAIN_IMPORT_MODULE] = mainImportObj;
+            if (needsShared) {
+                importObject[SHARED_IMPORT_MODULE] = sharedLoaded.exports;
+            }
+            try {
+                const instance = new WebAssembly.Instance(wasmModule, importObject);
+                loaded.set(name, { exports: instance.exports, buildId: manifest.build_id });
+                compiled.delete(name);
+            } catch {
+                // Let the in-flight async load() handle and report instantiation errors.
+            }
+        }
     }
 
     /**
@@ -1136,9 +1583,52 @@ export function createSplitLoader(options = {}) {
         }
     }
 
+    function prefetchSlotMap() {
+        if (destroyed || !slotMapUrl || slotMapValue !== null || slotMapPromise || typeof fetchImpl !== 'function') {
+            return;
+        }
+        slotMapPromise = Promise.resolve()
+            .then(() => fetchImpl(slotMapUrl))
+            .then((res) => {
+                if (!res || !res.ok) return null;
+                if (typeof res.text === 'function') return res.text();
+                if (typeof res.arrayBuffer === 'function') {
+                    return res.arrayBuffer().then((buf) => utf8Decoder.decode(new Uint8Array(buf)));
+                }
+                return null;
+            })
+            .then((text) => {
+                if (!destroyed && text && slotMapValue === null) {
+                    slotMapValue = parseSlotMap(text);
+                }
+            })
+            .catch(() => {});
+    }
+
+    function lookupRuntimeSlotFunction(slot, chunk) {
+        if (slot === null) {
+            return null;
+        }
+        if (slotMapValue === null && slotMapUrl && !slotMapSyncAttempted) {
+            slotMapSyncAttempted = true;
+            try {
+                const res = syncFetchImpl(slotMapUrl);
+                if (res && res.ok && res.bytes) {
+                    const bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
+                    slotMapValue = parseSlotMap(utf8Decoder.decode(bytes));
+                }
+            } catch {
+                // Optional slot map lookup is best-effort and must never fail chunk loading.
+            }
+        }
+        return lookupSlotFunction(slotMapValue, slot, chunk);
+    }
+
     async function getManifest(deadlineOrOptions) {
+        prefetchSlotMap();
         if (manifestValue) {
             maybePublishVerifiedBuildId();
+            startInteractivePrefetch(manifestValue);
             return manifestValue;
         }
         const isExternal = !deadlineOrOptions || typeof deadlineOrOptions.race !== 'function';
@@ -1164,6 +1654,7 @@ export function createSplitLoader(options = {}) {
                     manifestValue = parsed;
                     invalidateManifestIndex();
                     maybePublishVerifiedBuildId();
+                    startInteractivePrefetch(parsed);
                     return parsed;
                 })().catch((err) => {
                     manifestPromise = null;
@@ -1288,7 +1779,7 @@ export function createSplitLoader(options = {}) {
         }
     }
 
-    function compileChunk(manifest, entry, canonicalName, deadline, loadEpoch) {
+    function compileChunk(manifest, entry, canonicalName, deadline, loadEpoch, priority) {
         if (destroyed) {
             return Promise.reject(new SplitLoadError('FETCH', `Split loader was destroyed while loading chunk ${canonicalName}`));
         }
@@ -1304,62 +1795,124 @@ export function createSplitLoader(options = {}) {
         if (typeof fetchImpl !== 'function') {
             return Promise.reject(new SplitLoadError('FETCH', `No fetch implementation available to load chunk ${canonicalName}`));
         }
-        const compileTask = (async () => {
-            const url = resolveAssetUrl(entry.file, assetOptions);
-            const response = await fetchWithDeadline(fetchImpl, url, deadline);
-            if (response && (response.status === 404 || response.status === 410)) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `HTTP ${response.status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
-                    {
-                        status: response.status,
-                        expected: manifest.build_id ?? '',
-                        found: `http-${response.status}`,
-                    },
-                );
+        const fetchController = typeof AbortController === 'function' ? new AbortController() : null;
+        let rejectSuperseded = null;
+        const supersededPromise = new Promise((_, reject) => {
+            rejectSuperseded = reject;
+        });
+        supersededPromise.catch(() => {});
+        const onDeadlineAbort = () => {
+            try {
+                fetchController?.abort(deadline.error());
+            } catch {
+                // Ignore abort errors on custom fetch mocks.
             }
-            const needsChunkBytes = (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0)
-                || (typeof entry.sha256 === 'string' && entry.sha256.length > 0)
-                || typeof verifyChunkOpt === 'function';
-            let wasmModule;
-            if (!needsChunkBytes && canStreamCompile(response)) {
-                ensureActive(loadEpoch, canonicalName);
-                ({ mod: wasmModule } = await compileWasmResponse(response, url, deadline, {
-                    allowStreaming: true,
-                    wrapCompileError: true,
-                    onBeforeCompile: () => ensureActive(loadEpoch, canonicalName),
-                }));
-            } else {
-                const bytes = await readResponseBytes(response, url, deadline);
-                await verifyChunkBytes(entry, bytes, deadline);
-                ensureActive(loadEpoch, canonicalName);
+        };
+        if (fetchController && deadline.signal) {
+            if (deadline.signal.aborted) {
+                onDeadlineAbort();
+            } else if (typeof deadline.signal.addEventListener === 'function') {
+                deadline.signal.addEventListener('abort', onDeadlineAbort, { once: true });
+            }
+        }
+        const fetchHandle = {
+            abort() {
+                const err = new SplitLoadError(
+                    'FETCH',
+                    `Split chunk ${canonicalName} fetch superseded by synchronous load`,
+                );
                 try {
-                    wasmModule = await deadline.race(WebAssembly.compile(bytes));
-                } catch (error) {
-                    if (deadline.isTimedOut()) throw deadline.error();
-                    if (error instanceof SplitLoadError) throw error;
-                    throw new SplitLoadError('COMPILE', `Failed compiling split chunk ${url}: ${error?.message ?? error}`, {
-                        cause: error,
-                    });
+                    fetchController?.abort(err);
+                } catch {
+                    // Ignore abort errors on custom fetch mocks.
                 }
-                chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(bytes));
-            }
+                rejectSuperseded(err);
+            },
+        };
+        const raceFetch = (work) => Promise.race([work, supersededPromise]);
+        inflightFetches.set(canonicalName, fetchHandle);
+        const compileTask = (async () => {
+            let capturedBytes = null;
+            try {
+                const url = resolveAssetUrl(entry.file, assetOptions);
+                const response = await raceFetch(fetchWithDeadline(fetchImpl, url, deadline, fetchController?.signal, priority ? { priority } : undefined));
+                if (response && (response.status === 404 || response.status === 410)) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `HTTP ${response.status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
+                        {
+                            status: response.status,
+                            expected: manifest.build_id ?? '',
+                            found: `http-${response.status}`,
+                        },
+                    );
+                }
+                const needsChunkBytes = (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0)
+                    || (typeof entry.sha256 === 'string' && entry.sha256.length > 0)
+                    || typeof verifyChunkOpt === 'function';
+                let wasmModule;
+                if (!needsChunkBytes && canStreamCompile(response)) {
+                    ensureActive(loadEpoch, canonicalName);
+                    ({ mod: wasmModule } = await raceFetch(compileWasmResponse(response, url, deadline, {
+                        allowStreaming: true,
+                        wrapCompileError: true,
+                        onBeforeCompile: () => ensureActive(loadEpoch, canonicalName),
+                    })));
+                    if (inflightFetches.get(canonicalName) === fetchHandle) {
+                        inflightFetches.delete(canonicalName);
+                    }
+                } else {
+                    const bytes = await raceFetch(readResponseBytes(response, url, deadline));
+                    if (inflightFetches.get(canonicalName) === fetchHandle) {
+                        inflightFetches.delete(canonicalName);
+                    }
+                    ensureActive(loadEpoch, canonicalName);
+                    // Expose downloaded bytes while verification/compilation runs so a concurrent
+                    // synchronous early call (loadSync) can reuse them without fetching twice.
+                    capturedBytes = bytes;
+                    pendingBytes.set(canonicalName, bytes);
+                    await verifyChunkBytes(entry, bytes, deadline);
+                    ensureActive(loadEpoch, canonicalName);
+                    try {
+                        wasmModule = await deadline.race(WebAssembly.compile(bytes));
+                    } catch (error) {
+                        if (deadline.isTimedOut()) throw deadline.error();
+                        if (error instanceof SplitLoadError) throw error;
+                        throw new SplitLoadError('COMPILE', `Failed compiling split chunk ${url}: ${error?.message ?? error}`, {
+                            cause: error,
+                        });
+                    }
+                    chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(bytes));
+                }
 
-            // Untouched chunks stay byte-identical across unrelated edits (no global build_id
-            // stamped inside them), so absence is valid; if a chunk explicitly embeds a
-            // conflicting rune_build_id section, fail closed with STALE.
-            const chunkBuildId = readBuildIdFromModule(wasmModule);
-            if (chunkBuildId && manifest.build_id && chunkBuildId !== manifest.build_id) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `Split chunk ${canonicalName} build_id mismatch: expected ${manifest.build_id}, found ${chunkBuildId}`,
-                    { expected: manifest.build_id, found: chunkBuildId },
-                );
-            }
+                // Untouched chunks stay byte-identical across unrelated edits (no global build_id
+                // stamped inside them), so absence is valid; if a chunk explicitly embeds a
+                // conflicting rune_build_id section, fail closed with STALE.
+                const chunkBuildId = readBuildIdFromModule(wasmModule);
+                if (chunkBuildId && manifest.build_id && chunkBuildId !== manifest.build_id) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `Split chunk ${canonicalName} build_id mismatch: expected ${manifest.build_id}, found ${chunkBuildId}`,
+                        { expected: manifest.build_id, found: chunkBuildId },
+                    );
+                }
 
-            ensureActive(loadEpoch, canonicalName);
-            compiled.set(canonicalName, wasmModule);
-            return wasmModule;
+                ensureActive(loadEpoch, canonicalName);
+                if (!loaded.has(canonicalName)) {
+                    compiled.set(canonicalName, wasmModule);
+                }
+                return wasmModule;
+            } finally {
+                if (fetchController && deadline.signal && typeof deadline.signal.removeEventListener === 'function') {
+                    deadline.signal.removeEventListener('abort', onDeadlineAbort);
+                }
+                if (inflightFetches.get(canonicalName) === fetchHandle) {
+                    inflightFetches.delete(canonicalName);
+                }
+                if (capturedBytes !== null && pendingBytes.get(canonicalName) === capturedBytes) {
+                    pendingBytes.delete(canonicalName);
+                }
+            }
         })();
         compileTask.catch(() => {});
         compiling.set(canonicalName, compileTask);
@@ -1408,6 +1961,11 @@ export function createSplitLoader(options = {}) {
                     verifiedMain = true;
                 }
 
+                if (loaded.has(canonicalName)) {
+                    compiled.delete(canonicalName);
+                    return loaded.get(canonicalName);
+                }
+
                 const declaredShared = canonicalName !== 'shared'
                     && Array.isArray(entry.imports)
                     && entry.imports.includes('shared');
@@ -1416,11 +1974,32 @@ export function createSplitLoader(options = {}) {
                     if (!manifest.shared) {
                         throw new SplitLoadError('COMPILE', `Split chunk ${canonicalName} requires shared chunk, but manifest.shared is null`);
                     }
-                    sharedTask = load('shared', { timeoutMs });
+                    sharedTask = load(
+                        'shared',
+                        loadOptions.priority ? { timeoutMs, priority: loadOptions.priority } : { timeoutMs },
+                    );
                     sharedTask.catch(() => {});
                 }
 
-                const wasmModule = await compileChunk(manifest, entry, canonicalName, deadline, loadEpoch);
+                let wasmModule;
+                try {
+                    wasmModule = await compileChunk(
+                        manifest,
+                        entry,
+                        canonicalName,
+                        deadline,
+                        loadEpoch,
+                        loadOptions.priority,
+                    );
+                } catch (error) {
+                    // If loadSync aborted our in-flight fetch and instantiated the chunk
+                    // synchronously, resolve waiting async callers to that loaded instance.
+                    if (!destroyed && epoch === loadEpoch && loaded.has(canonicalName)) {
+                        compiled.delete(canonicalName);
+                        return loaded.get(canonicalName);
+                    }
+                    throw error;
+                }
 
                 const needsShared = declaredShared || (
                     canonicalName !== 'shared'
@@ -1586,23 +2165,34 @@ export function createSplitLoader(options = {}) {
         let wasmModule = compiled.get(canonicalName) ?? null;
         if (!wasmModule) {
             const url = resolveAssetUrl(entry.file, assetOptions);
-            const fetchStart = nowMs();
-            const res = syncFetchImpl(url);
-            fetchMs = Math.max(0, nowMs() - fetchStart);
-            const status = typeof res?.status === 'number' ? res.status : 0;
-            if (status === 404 || status === 410) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `HTTP ${status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
-                    { status, expected, found: `http-${status}` },
-                );
+            let bytes = pendingBytes.get(canonicalName) ?? null;
+            if (bytes) {
+                pendingBytes.delete(canonicalName);
+                rawChunkBytes = bytes;
+            } else {
+                const activeFetch = inflightFetches.get(canonicalName);
+                if (activeFetch) {
+                    inflightFetches.delete(canonicalName);
+                    activeFetch.abort();
+                }
+                const fetchStart = nowMs();
+                const res = syncFetchImpl(url);
+                fetchMs = Math.max(0, nowMs() - fetchStart);
+                const status = typeof res?.status === 'number' ? res.status : 0;
+                if (status === 404 || status === 410) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `HTTP ${status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
+                        { status, expected, found: `http-${status}` },
+                    );
+                }
+                if (!res || !res.ok || !res.bytes) {
+                    throw new SplitLoadError('FETCH', `HTTP ${status} fetching split chunk ${url}`, { status });
+                }
+                bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
+                rawChunkBytes = bytes;
+                fetchedBytes = bytes.byteLength;
             }
-            if (!res || !res.ok || !res.bytes) {
-                throw new SplitLoadError('FETCH', `HTTP ${status} fetching split chunk ${url}`, { status });
-            }
-            const bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
-            rawChunkBytes = bytes;
-            fetchedBytes = bytes.byteLength;
             if (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0 && bytes.byteLength !== entry.raw_bytes) {
                 throw new SplitLoadError(
                     'STALE',
@@ -1662,6 +2252,14 @@ export function createSplitLoader(options = {}) {
             importObject[SHARED_IMPORT_MODULE] = sharedLoaded.exports;
         }
 
+        const liveTable = mainImportObj.__indirect_function_table;
+        const checkSlot = triggerSlot !== null
+            && typeof WebAssembly?.Table === 'function'
+            && liveTable instanceof WebAssembly.Table;
+        const slotBefore = checkSlot && triggerSlot < liveTable.length
+            ? liveTable.get(triggerSlot)
+            : undefined;
+
         let instance;
         try {
             instance = new WebAssembly.Instance(wasmModule, importObject);
@@ -1678,10 +2276,26 @@ export function createSplitLoader(options = {}) {
             chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(rawChunkBytes));
         }
         compiled.delete(canonicalName);
+        pendingBytes.delete(canonicalName);
+        if (checkSlot) {
+            const slotAfter = triggerSlot < liveTable.length ? liveTable.get(triggerSlot) : undefined;
+            if (slotAfter === slotBefore || slotAfter == null) {
+                const chunkDesc = typeof chunkNameOrIndex === 'number'
+                    ? `${canonicalName} (index ${chunkNameOrIndex})`
+                    : canonicalName;
+                throw new SplitLoadError(
+                    'COMPILE',
+                    `Split chunk ${chunkDesc} did not populate Table(0)[${triggerSlot}]`,
+                );
+            }
+        }
         const loadEnd = nowMs();
-        const triggerFunction = (rawChunkBytes && triggerSlot !== null)
+        let triggerFunction = (rawChunkBytes && triggerSlot !== null)
             ? readSlotFunctionNameFromBytes(rawChunkBytes, triggerSlot)
             : null;
+        if (!triggerFunction && triggerSlot !== null) {
+            triggerFunction = lookupRuntimeSlotFunction(triggerSlot, canonicalName);
+        }
         const record = Object.freeze({
             chunk: canonicalName,
             bytes: fetchedBytes,
@@ -1708,8 +2322,114 @@ export function createSplitLoader(options = {}) {
         return result;
     }
 
+    async function loadSuspending(chunkIndex, targetSlot, slotBefore, assertSlotFilled) {
+        const waitStart = nowMs();
+        const manifest = manifestValue || await getManifest();
+        const entry = Array.isArray(manifest?.chunks) ? manifest.chunks[chunkIndex] ?? null : null;
+        if (!entry) {
+            throw new SplitLoadError('UNKNOWN_CHUNK', `Unknown split chunk: ${String(chunkIndex)}`);
+        }
+        const canonicalName = entry.name || String(chunkIndex);
+        const reusedInflight = inflight.has(canonicalName) || compiling.has(canonicalName);
+        await load(canonicalName);
+        assertSlotFilled(chunkIndex, targetSlot, slotBefore);
+        const waitEnd = nowMs();
+        const waitMs = Math.max(0, waitEnd - waitStart);
+        const bytes = typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0 ? entry.raw_bytes : 0;
+        const triggerFunction = lookupSlotFunction(slotMapValue, targetSlot, canonicalName);
+        const record = Object.freeze({
+            chunk: canonicalName,
+            bytes,
+            waitMs,
+            slot: targetSlot,
+            function: triggerFunction,
+            reusedInflight,
+        });
+        suspendedLoadRecords.push(record);
+        if (perfObj && typeof perfObj.measure === 'function') {
+            const label = triggerFunction
+                ? `rune:split:suspended-load:${canonicalName}:${triggerFunction}`
+                : `rune:split:suspended-load:${canonicalName}`;
+            try {
+                perfObj.measure(label, {
+                    start: waitStart,
+                    end: waitEnd,
+                    detail: { ...record },
+                });
+            } catch {
+                // Ignore environments without PerformanceMeasureOptions support.
+            }
+        }
+    }
+
+    /**
+     * Wraps a raw exported WebAssembly function in `WebAssembly.promising` and tracks whether
+     * the currently executing Wasm stack may suspend on a cold split-chunk stub. Returns
+     * `wasmExport` unchanged when JSPI is unavailable or disabled via `options.jspi = false`.
+     */
+    function wrapPromising(wasmExport) {
+        if (!jspiEnabled || typeof wasmExport !== 'function') {
+            return wasmExport;
+        }
+        const wrapped = WebAssembly.promising(wasmExport);
+        return function runePromisingCall(...args) {
+            const prev = promisingActive;
+            promisingActive = true;
+            let result;
+            try {
+                result = wrapped.apply(this, args);
+            } finally {
+                promisingActive = prev;
+            }
+            if (result && typeof result.then === 'function') {
+                return result.then(
+                    (value) => {
+                        promisingActive = false;
+                        return value;
+                    },
+                    (error) => {
+                        promisingActive = false;
+                        throw error;
+                    },
+                );
+            }
+            return result;
+        };
+    }
+
+    function runPromising() {
+        if (destroyed || !promisingEntryFn) {
+            return false;
+        }
+        const result = promisingEntryFn();
+        if (result && typeof result.catch === 'function') {
+            result.catch((error) => {
+                globalThis.console?.error?.('rune: suspended split chunk load failed:', error);
+            });
+        }
+        return true;
+    }
+
+    function setPromising(active) {
+        promisingActive = Boolean(active);
+    }
+
+    function inhibitSuspend(delta) {
+        const step = Number(delta);
+        if (step > 0) {
+            suspendInhibitDepth += 1;
+        } else if (step < 0 && suspendInhibitDepth > 0) {
+            suspendInhibitDepth -= 1;
+        }
+        return suspendInhibitDepth;
+    }
+
     function syncLoads() {
         return syncLoadRecords.map((record) => ({ ...record }));
+    }
+
+    function suspendedLoads() {
+        return suspendedLoadRecords.map((record) => ({ ...record }));
     }
 
     function chunks() {
@@ -1915,17 +2635,41 @@ export function createSplitLoader(options = {}) {
         inflight.clear();
         compiled.clear();
         compiling.clear();
+        pendingBytes.clear();
+        inflightFetches.clear();
         chunkDataRanges.clear();
         syncLoadRecords.length = 0;
+        suspendedLoadRecords.length = 0;
+        promisingActive = false;
+        suspendInhibitDepth = 0;
         invalidateManifestIndex();
+        interactiveStartedFor = null;
+        interactiveReadyPromise = null;
         mainBuildIdVerified = false;
     }
 
     const fn = (chunkName, loadOptions) => load(chunkName, loadOptions);
     const loadSyncFn = (chunkNameOrIndex, loadOptions) => loadSync(chunkNameOrIndex, loadOptions);
     const syncLoadsFn = () => syncLoads();
+    const suspendedLoadsFn = () => suspendedLoads();
+    const runPromisingFn = () => runPromising();
+    const setPromisingFn = (active) => setPromising(active);
+    const inhibitSuspendFn = (delta) => inhibitSuspend(delta);
     const prefetchFn = (chunkName, loadOptions) => prefetch(chunkName, loadOptions);
     const chunksFn = () => chunks();
+    const bindMainFn = (mainExports, mainModule) => {
+        if (destroyed) return null;
+        const bindOptions = (
+            mainModule
+            && (
+                typeof WebAssembly.Module?.customSections === 'function'
+                || mainModuleRef !== null
+            )
+        )
+            ? { mainModule }
+            : {};
+        return bindMain(mainExports, bindOptions);
+    };
     if (target) {
         try {
             const prev = target[SPLIT_LOAD_GLOBAL];
@@ -1939,8 +2683,13 @@ export function createSplitLoader(options = {}) {
             }
             target[SPLIT_LOAD_SYNC_GLOBAL] = loadSyncFn;
             target[SPLIT_SYNC_LOADS_GLOBAL] = syncLoadsFn;
+            target[SPLIT_SUSPENDED_LOADS_GLOBAL] = suspendedLoadsFn;
+            target[SPLIT_PROMISING_RUN_GLOBAL] = runPromisingFn;
+            target[SPLIT_SET_PROMISING_GLOBAL] = setPromisingFn;
+            target[SPLIT_INHIBIT_SUSPEND_GLOBAL] = inhibitSuspendFn;
             target[SPLIT_PREFETCH_GLOBAL] = prefetchFn;
             target[SPLIT_CHUNKS_GLOBAL] = chunksFn;
+            target[SPLIT_BIND_MAIN_GLOBAL] = bindMainFn;
         } catch {
             // Ignore non-writable global objects.
         }
@@ -1969,11 +2718,26 @@ export function createSplitLoader(options = {}) {
                 if (target[SPLIT_SYNC_LOADS_GLOBAL] === syncLoadsFn) {
                     delete target[SPLIT_SYNC_LOADS_GLOBAL];
                 }
+                if (target[SPLIT_SUSPENDED_LOADS_GLOBAL] === suspendedLoadsFn) {
+                    delete target[SPLIT_SUSPENDED_LOADS_GLOBAL];
+                }
+                if (target[SPLIT_PROMISING_RUN_GLOBAL] === runPromisingFn) {
+                    delete target[SPLIT_PROMISING_RUN_GLOBAL];
+                }
+                if (target[SPLIT_SET_PROMISING_GLOBAL] === setPromisingFn) {
+                    delete target[SPLIT_SET_PROMISING_GLOBAL];
+                }
+                if (target[SPLIT_INHIBIT_SUSPEND_GLOBAL] === inhibitSuspendFn) {
+                    delete target[SPLIT_INHIBIT_SUSPEND_GLOBAL];
+                }
                 if (target[SPLIT_PREFETCH_GLOBAL] === prefetchFn) {
                     delete target[SPLIT_PREFETCH_GLOBAL];
                 }
                 if (target[SPLIT_CHUNKS_GLOBAL] === chunksFn) {
                     delete target[SPLIT_CHUNKS_GLOBAL];
+                }
+                if (target[SPLIT_BIND_MAIN_GLOBAL] === bindMainFn) {
+                    delete target[SPLIT_BIND_MAIN_GLOBAL];
                 }
                 if (isActive && publishedBuildId !== null && target[BUILD_ID_GLOBAL] === publishedBuildId) {
                     delete target[BUILD_ID_GLOBAL];
@@ -1985,6 +2749,10 @@ export function createSplitLoader(options = {}) {
         mainBytesRef = null;
         mainModuleRef = null;
         mainWasmFetchPromise = null;
+        boundBridgeTable = null;
+        boundBridgeSlot = -1;
+        boundBridgeFunc = null;
+        promisingEntryFn = null;
         publishedBuildIds.delete(fn);
         publishedBuildId = null;
     }
@@ -1994,12 +2762,25 @@ export function createSplitLoader(options = {}) {
             prefetch(name);
         }
     }
+    if (manifestValue) {
+        startInteractivePrefetch(manifestValue);
+    }
+
+    function interactiveReady() {
+        return interactiveReadyPromise ?? Promise.resolve();
+    }
 
     return {
         load,
         loadSync,
         syncLoads,
+        suspendedLoads,
+        wrapPromising,
+        runPromising,
+        setPromising,
+        inhibitSuspend,
         prefetch,
+        interactiveReady,
         chunks,
         resolveChunkName,
         bindMain,

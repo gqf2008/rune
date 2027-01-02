@@ -426,6 +426,7 @@ impl RuntimeCore {
     /// Row `i` of `self.tree`, kept by a change that replaced what the reader saw
     /// ([`crate::el::virtual_list::VirtualList::replaced_view`]) but drawn nowhere before, enters
     /// like the rows new to the view instead of appearing whole.
+    #[cold] #[inline(never)]
     #[doc(hidden)] pub fn reenter_unseen_row(&mut self, i: usize, unseen: &HashSet<NodeId>) {
         let id = self.tree.node(i).id;
         if !unseen.contains(&id) { return; }

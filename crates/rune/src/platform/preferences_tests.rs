@@ -437,10 +437,16 @@ fn linux_preference_readers_return_defaults_without_io_when_left_to_app() {
 }
 
 #[test]
-fn android_cross_window_blur_maps_to_reduced_transparency() {
-    assert!(android_cross_window_blur_is_reduced(Some(false)));
+fn android_cross_window_blur_does_not_enable_reduced_transparency() {
+    assert!(!android_cross_window_blur_is_reduced(Some(false)));
     assert!(!android_cross_window_blur_is_reduced(Some(true)));
     assert!(!android_cross_window_blur_is_reduced(None));
+
+    let view_src = include_str!("../../android/src/main/java/dev/rune/RuneView.kt");
+    assert!(!view_src.contains("isCrossWindowBlurEnabled"));
+    assert!(!view_src.contains("addCrossWindowBlurEnabledListener"));
+    assert!(!view_src.contains("removeCrossWindowBlurEnabledListener"));
+    assert!(view_src.contains("nativeSystemAppearance("));
 }
 
 #[test]

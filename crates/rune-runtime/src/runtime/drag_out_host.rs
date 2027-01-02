@@ -57,6 +57,10 @@ impl RuntimeCore {
     /// none.
     #[doc(hidden)] pub fn set_os_drag(&mut self, supported: bool) { self.pointer.os_drag = supported; }
 
+    /// Whether this host can cancel a handed-off OS drag mid-press and resume a suspended in-app
+    /// payload drag ([`crate::DragItem::resume_in_app`]).
+    #[doc(hidden)] pub fn set_os_drag_resume(&mut self, supported: bool) { self.pointer.app_drag.os_drag_resume = supported; }
+
     /// Whether built-in text drag-and-drop for `text_input` fields is enabled in this runtime
     /// (default `true`; configured by `App::text_drag_and_drop` or `WindowOptions::text_drag_and_drop`).
     #[inline]

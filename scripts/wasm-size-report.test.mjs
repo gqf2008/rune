@@ -968,3 +968,73 @@ test('emits uncapped all_crates, shallow panic_fmt buckets, and packed .rs sourc
     assert.match(text, /Panic\/fmt: 184 bytes/);
     assert.match(text, /Paths:\s+\d+ bytes in 5 \.rs paths .*3 Rune/);
 });
+
+test('--max-fn-bytes checks shipped function body sizes, reports violations, and validates args', () => {
+    const buildWasm = (bodySizes, names = null) => {
+        const codePayload = [...encodeU32(bodySizes.length)];
+        for (const sz of bodySizes) {
+            codePayload.push(...encodeU32(sz), ...new Array(sz).fill(0x01));
+        }
+        return new Uint8Array([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            ...encodeSection(10, codePayload),
+            ...(names ? encodeNameSection(names.map((n, idx) => [idx, n])) : []),
+        ]);
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'rune-wasm-max-fn-'));
+    try {
+        const mainPath = join(dir, 'main.wasm');
+        const shippedBigPath = join(dir, 'shipped-big.wasm');
+        const namedSmallPath = join(dir, 'named-small.wasm');
+        const mismatchPath = join(dir, 'mismatch.wasm');
+        const names = ['rune::runtime::paint::build', 'rune::runtime::small'];
+        writeFileSync(mainPath, buildWasm([120, 20], names));
+        writeFileSync(shippedBigPath, buildWasm([220, 20], null));
+        writeFileSync(namedSmallPath, buildWasm([40, 20], names));
+        writeFileSync(mismatchPath, buildWasm([40], ['rune::runtime::only']));
+
+        const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+
+        const pass = run(['--wasm', mainPath, '--max-fn-bytes', '150', '--json', '--no-twiggy']);
+        assert.equal(pass.status, 0, pass.stderr);
+        const passRep = JSON.parse(pass.stdout);
+        assert.equal(passRep.max_fn_bytes_limit, 150);
+        assert.equal(passRep.max_function_bytes, 121);
+        assert.deepEqual(passRep.oversized_functions, []);
+
+        const fail = run(['--wasm', mainPath, '--max-fn-bytes', '100', '--json', '--no-twiggy']);
+        assert.equal(fail.status, 1);
+        const failRep = JSON.parse(fail.stdout);
+        assert.equal(failRep.oversized_functions.length, 1);
+        assert.equal(failRep.oversized_functions[0].name, 'rune::runtime::paint::build');
+        assert.match(fail.stderr, /exceed --max-fn-bytes=100/);
+        assert.match(formatTextReport(failRep), /Oversized functions \(> 100 bytes\):/);
+
+        // Enforces shipped WASM body sizes even when --named has smaller bodies.
+        const shippedFail = run([
+            '--wasm', shippedBigPath, '--named', namedSmallPath,
+            '--max-fn-bytes', '150', '--json', '--no-twiggy',
+        ]);
+        assert.equal(shippedFail.status, 1);
+        const shippedRep = JSON.parse(shippedFail.stdout);
+        assert.equal(shippedRep.oversized_functions.length, 1);
+        assert.equal(shippedRep.oversized_functions[0].name, 'rune::runtime::paint::build');
+        assert.ok(shippedRep.oversized_functions[0].bytes > 200);
+
+        // --named function-count mismatch fails cleanly under --max-fn-bytes.
+        const mismatch = run([
+            '--wasm', shippedBigPath, '--named', mismatchPath,
+            '--max-fn-bytes', '500', '--json', '--no-twiggy',
+        ]);
+        assert.equal(mismatch.status, 1);
+        assert.match(mismatch.stderr, /function table mismatch/);
+
+        // Invalid --max-fn-bytes values exit 2.
+        for (const bad of ['0', '-5', 'abc', '12.5']) {
+            assert.equal(run(['--wasm', mainPath, '--max-fn-bytes', bad]).status, 2, `bad=${bad}`);
+        }
+        assert.equal(run(['--wasm', mainPath, '--max-fn-bytes']).status, 2);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

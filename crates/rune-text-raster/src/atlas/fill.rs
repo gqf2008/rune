@@ -425,17 +425,32 @@ impl Atlas {
     #[doc(hidden)]
     pub fn take_fills(&mut self) -> Vec<(usize, Vec<QueuedFill>)> {
         self.flush_cpu_only_fills();
-        self.take_fills_as(ResidencyEvent::FillRan)
+        self.take_fills_as(ResidencyEvent::FillRan, None)
     }
 
     /// Each page's queued fills for the CPU to fill in the pages' CPU copy: they become masks the
     /// CPU drew, so the GPU's first frame samples exactly the texels the CPU's did.
     #[doc(hidden)]
     pub fn take_cpu_fills(&mut self) -> Vec<(usize, Vec<QueuedFill>)> {
-        self.take_fills_as(ResidencyEvent::FilledOnCpu)
+        self.take_fills_as(ResidencyEvent::FilledOnCpu, None)
     }
 
-    fn take_fills_as(&mut self, ran: ResidencyEvent) -> Vec<(usize, Vec<QueuedFill>)> {
+    /// Like [`Self::take_cpu_fills`], but drains only pending fills for which `keep(page, rect)`
+    /// returns `true`. Unmatched entries remain queued as `Residency::Pending` for a later CPU
+    /// fill or GPU `FillPass`.
+    #[doc(hidden)]
+    pub fn take_cpu_fills_matching(
+        &mut self,
+        mut keep: impl FnMut(usize, [u32; 4]) -> bool,
+    ) -> Vec<(usize, Vec<QueuedFill>)> {
+        self.take_fills_as(ResidencyEvent::FilledOnCpu, Some(&mut keep))
+    }
+
+    fn take_fills_as(
+        &mut self,
+        ran: ResidencyEvent,
+        mut filter: Option<&mut dyn FnMut(usize, [u32; 4]) -> bool>,
+    ) -> Vec<(usize, Vec<QueuedFill>)> {
         let (mut non_empty, mut page_count) = (0usize, 0usize);
         for (page, q) in self.fills.iter().enumerate() {
             if !q.is_empty() {
@@ -472,6 +487,15 @@ impl Atlas {
                 if let Residency::Pending(g, fill) = *entry
                     && usize::from(g.page) == page
                 {
+                    if let Some(keep) = filter.as_deref_mut()
+                        && !keep(
+                            page,
+                            [u32::from(g.x), u32::from(g.y), u32::from(g.w), u32::from(g.h)],
+                        )
+                    {
+                        deferred.push((page, key));
+                        continue;
+                    }
                     if cpu_only && !outlines.has_cpu_record(fill.record, fill.hint) {
                         // Never fabricate an all-zero CPU mask when the outline record was already
                         // dropped from CPU texels: keep GPU-fillable entries pending for

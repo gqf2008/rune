@@ -680,7 +680,7 @@ impl PaintKeepCoreExt for RuntimeCore {
     fn is_lifted_root(&self, i: usize) -> bool { self.tree.node(i).vis_flags.raise() || self.paint.is_lifted_anchor(i) }
 
     /// Opens node `i`'s record, before it paints anything.
-    fn keep_open(&mut self, i: usize, glyphs: usize) {
+    #[inline(never)] fn keep_open(&mut self, i: usize, glyphs: usize) {
         self.paint.slide_node_opens(i, self.instances.len(), self.env.scale);
         let k = self.paint.keep.or_insert();
         k.node_unquantized_tri = false;

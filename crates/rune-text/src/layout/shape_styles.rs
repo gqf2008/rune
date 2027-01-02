@@ -191,7 +191,7 @@ impl ShapeScratch {
         }
     }
 
-    pub(super) fn populate_inline_extras(
+    #[cold] #[inline(never)] pub(super) fn populate_inline_extras(
         &mut self,
         text: &str,
         pills: &[PillChip],
@@ -842,7 +842,7 @@ impl TextSystem {
     /// Returns the resolved base family stack for `family` and, when `has_mono_span` is true,
     /// the resolved `Family::Mono` stack, reusing cached `Rc<[FontFamilyName<'static>]>` slices
     /// across cold shape misses while font inputs remain unchanged.
-    pub(super) fn resolve_base_family_stacks(
+    #[inline(never)] pub(super) fn resolve_base_family_stacks(
         &mut self,
         family: Family,
         has_mono_span: bool,

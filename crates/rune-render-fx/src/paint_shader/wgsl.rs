@@ -511,3 +511,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return eval_gradient_stops(t, u.shader_meta.z, u.shader_meta.w, u.meta2.x);
 }
 "#;
+
+#[cold]
+#[inline(never)]
+pub(crate) fn common_wgsl() -> &'static str {
+    core::hint::black_box(COMMON_WGSL)
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn source() -> String {
+    [common_wgsl(), "\n", core::hint::black_box(BODY_WGSL)].concat()
+}

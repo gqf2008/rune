@@ -430,11 +430,13 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
     let mut stable_names = false;
     let mut instrument = false;
     let mut profiles: Vec<PathBuf> = Vec::new();
+    let mut interactive_profiles: Vec<PathBuf> = Vec::new();
     let mut keep: Vec<String> = Vec::new();
     let mut no_default_keep = false;
     let mut max_chunk_bytes: Option<u64> = None;
     let mut previous_layout: Option<PathBuf> = None;
     let mut layout_out: Option<PathBuf> = None;
+    let mut slots_out: Option<PathBuf> = None;
     let mut manifest: Option<PathBuf> = None;
     let mut chunk_tag: Option<String> = None;
     let mut finalize_dir: Option<PathBuf> = None;
@@ -460,7 +462,14 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
                 instrument = true;
             }
             "--profile" => {
-                profiles.push(PathBuf::from(value_or_next(args, &mut i, "--profile", inline)?));
+                let raw = value_or_next(args, &mut i, "--profile", inline)?;
+                let (tier, path) = crate::split::profile::parse_profile_arg(raw)?;
+                match tier {
+                    crate::split::profile::ProfileTier::FirstFrame => profiles.push(path),
+                    crate::split::profile::ProfileTier::Interactive => {
+                        interactive_profiles.push(path);
+                    }
+                }
             }
             "--keep" => {
                 keep.push(value_or_next(args, &mut i, "--keep", inline)?.to_owned());
@@ -486,6 +495,11 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
             "--layout-out" => {
                 layout_out = Some(PathBuf::from(value_or_next(
                     args, &mut i, "--layout-out", inline,
+                )?));
+            }
+            "--slots-out" => {
+                slots_out = Some(PathBuf::from(value_or_next(
+                    args, &mut i, "--slots-out", inline,
                 )?));
             }
             "--stable-names" => {
@@ -531,12 +545,14 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
         i += 1;
     }
 
-    let has_profile_opts = !profiles.is_empty()
+    let has_profiles = !profiles.is_empty() || !interactive_profiles.is_empty();
+    let has_profile_opts = has_profiles
         || !keep.is_empty()
         || no_default_keep
         || max_chunk_bytes.is_some()
         || previous_layout.is_some()
-        || layout_out.is_some();
+        || layout_out.is_some()
+        || slots_out.is_some();
 
     if let Some(dir) = finalize_dir {
         if input.is_some()
@@ -581,9 +597,9 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
     if out_file.is_some() {
         return Err(CliError::usage("--out is only valid with --instrument; use --out-dir <dir>"));
     }
-    if profiles.is_empty() && has_profile_opts {
+    if !has_profiles && has_profile_opts {
         return Err(CliError::usage(
-            "--keep, --no-default-keep, --max-chunk-bytes, --previous-layout, and --layout-out require --profile <path>",
+            "--keep, --no-default-keep, --max-chunk-bytes, --previous-layout, --layout-out, and --slots-out require --profile <path>",
         ));
     }
 
@@ -593,7 +609,7 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
     let out_dir = out_dir.or(out_short).ok_or_else(|| {
         CliError::usage("`rune split` requires --out-dir <dir>")
     })?;
-    let mode = if !profiles.is_empty() {
+    let mode = if has_profiles {
         SplitMode::SplitProfile {
             input,
             out_dir,
@@ -601,12 +617,14 @@ pub(super) fn parse_split(args: &[String]) -> Result<Command, CliError> {
             chunk_tag,
             profile: crate::split::profile::ProfileOptions {
                 profiles,
+                interactive_profiles,
                 keep,
                 default_keep: !no_default_keep,
                 max_chunk_bytes: max_chunk_bytes
                     .unwrap_or(crate::split::profile::DEFAULT_MAX_CHUNK_BYTES),
                 previous_layout,
                 layout_out,
+                slots_out,
             },
         }
     } else {

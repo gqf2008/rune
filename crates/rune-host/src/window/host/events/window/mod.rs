@@ -258,6 +258,8 @@ impl Host {
             }
         }
         #[cfg(target_os = "macos")]
+        if matches!(event, WindowEvent::Occluded(true)) && self.on_macos_covered_while_drawing() { return; }
+        #[cfg(target_os = "macos")]
         let event = if matches!(event, WindowEvent::Occluded(true))
             && !self.macos_window.launcher
             && let Some(w) = self.win.as_ref()

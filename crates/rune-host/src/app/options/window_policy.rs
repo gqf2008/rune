@@ -50,6 +50,20 @@ impl<S: 'static> App<S> {
         ///     .run();
         /// ```
         keep_awake(keep_awake: bool) => keep_awake;
+        /// Keeps this window live and drawing while completely covered by other windows (default
+        /// `false`), so background window recorders such as macOS ScreenCaptureKit keep receiving
+        /// fresh frames instead of freezing until the window is uncovered. Toggle at runtime with
+        /// [`Tx::set_draw_while_covered`](crate::Tx::set_draw_while_covered) or
+        /// [`WindowHandle::set_draw_while_covered`](crate::WindowHandle::set_draw_while_covered)
+        /// so the extra GPU work only runs while recording.
+        ///
+        /// On macOS, a shown, ordered-in, unminimized window whose app is not hidden skips
+        /// occlusion rest, acquires Metal drawables while covered, paces active animations on a
+        /// ~60 Hz timer instead of an occluded display link, and holds an `NSProcessInfo` activity
+        /// (`NSActivityUserInitiatedAllowingIdleSystemSleep`) to avoid App Nap without blocking
+        /// idle display or system sleep. Idle windows still draw nothing, and minimized, hidden, or
+        /// app-hidden windows still rest. Stored as a no-op on other platforms.
+        draw_while_covered(draw: bool) => draw_while_covered;
         /// Requests that this focused window receive system keyboard shortcuts instead of the
         /// desktop shell or compositor (default `false`). Toggle at runtime with
         /// [`Tx::set_inhibit_shortcuts`](crate::Tx::set_inhibit_shortcuts) or

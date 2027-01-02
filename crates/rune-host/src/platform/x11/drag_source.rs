@@ -22,4 +22,4 @@
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
 #[doc(hidden)] pub use windows::WindowGuard;
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
-#[doc(hidden)] pub use wire::{begin_drag, begin_drag_with_action, pump, set_drag_image, shutdown};
+#[doc(hidden)] pub use wire::{begin_drag, begin_drag_with_action, begin_drag_with_hooks, pump, set_drag_image, shutdown};

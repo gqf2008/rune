@@ -569,3 +569,71 @@ fn fnv1a_64_matches_standard_vectors_and_normalizes_crlf() {
         crate::uber_wgsl::fnv1a_64(b"a\nb\nc")
     );
 }
+
+#[test]
+fn per_pipeline_wgsl_accessors_match_embedded_and_stay_outlined() {
+    use crate::uber_wgsl;
+    assert_eq!(uber_wgsl::clip(), uber_wgsl::CLIP);
+    assert_eq!(uber_wgsl::surface_alpha(), uber_wgsl::SURFACE_ALPHA);
+    assert_eq!(uber_wgsl::rect_fast(), uber_wgsl::RECT_FAST);
+    assert_eq!(uber_wgsl::rect_opaque(), uber_wgsl::RECT_OPAQUE);
+    assert_eq!(uber_wgsl::image_fast(), uber_wgsl::IMAGE_FAST);
+    assert_eq!(uber_wgsl::glyph_compact_unfaded(), uber_wgsl::GLYPH_COMPACT_UNFADED);
+    assert_eq!(uber_wgsl::classic(), format!("{}\n{}", uber_wgsl::CLIP, uber_wgsl::SHADER));
+    assert_eq!(
+        uber_wgsl::windfoil(),
+        format!(
+            "{}\n{}\n{}",
+            uber_wgsl::CLIP,
+            uber_wgsl::SHADER.replacen(uber_wgsl::GLYPH_BRANCH, uber_wgsl::OUTLINE_BRANCH, 1),
+            uber_wgsl::OUTLINE,
+        )
+    );
+    assert_eq!(
+        uber_wgsl::glyph_compact(),
+        format!("{}\n{}", uber_wgsl::CLIP, uber_wgsl::GLYPH_COMPACT)
+    );
+    assert_eq!(
+        uber_wgsl::glyph_compact_lcd(),
+        format!("enable dual_source_blending;\n{}\n{}", uber_wgsl::CLIP, uber_wgsl::GLYPH_COMPACT_LCD)
+    );
+    assert_eq!(
+        uber_wgsl::glyph_compact_lcd_unfaded(),
+        format!("enable dual_source_blending;\n{}", uber_wgsl::GLYPH_COMPACT_LCD_UNFADED)
+    );
+    assert_eq!(
+        uber_wgsl::glyph_lcd_atlas(),
+        format!("enable dual_source_blending;\n{}\n{}", uber_wgsl::CLIP, uber_wgsl::GLYPH_LCD_ATLAS)
+    );
+
+    let src = include_str!("uber_wgsl.rs").replace("\r\n", "\n");
+    for sig in [
+        "pub fn clip() -> &'static str",
+        "fn spatial_preamble() -> &'static str",
+        "fn shader() -> &'static str",
+        "fn outline() -> &'static str",
+        "fn glyph_compact_body() -> &'static str",
+        "fn glyph_compact_lcd_body() -> &'static str",
+        "fn glyph_compact_lcd_unfaded_body() -> &'static str",
+        "fn glyph_lcd_atlas_body() -> &'static str",
+        "pub(crate) fn surface_alpha() -> &'static str",
+        "pub(crate) fn rect_fast() -> &'static str",
+        "pub(crate) fn rect_opaque() -> &'static str",
+        "pub(crate) fn image_fast() -> &'static str",
+        "pub fn classic() -> &'static str",
+        "pub fn windfoil() -> &'static str",
+        "pub fn glyph_compact() -> &'static str",
+        "pub fn glyph_compact_unfaded() -> &'static str",
+        "pub fn glyph_compact_lcd() -> &'static str",
+        "pub fn glyph_compact_lcd_unfaded() -> &'static str",
+        "pub fn glyph_lcd_atlas() -> &'static str",
+    ] {
+        assert!(
+            src.contains(&format!("#[cold]\n#[inline(never)]\n{sig}")),
+            "uber_wgsl `{sig}` must stay #[cold] #[inline(never)] for wasm code splitting"
+        );
+    }
+    assert!(src.contains("core::hint::black_box(RECT_FAST)"));
+    assert!(src.contains("core::hint::black_box(OUTLINE)"));
+    assert!(src.contains("core::hint::black_box(GLYPH_COMPACT_UNFADED)"));
+}

@@ -118,7 +118,7 @@ fn cx_gpu_adapter_info_is_none_on_headless_cpu_runtime_and_invalidates_on_transi
 }
 
 #[test]
-fn attaching_proprietary_kepler_vulkan_disables_spatial_nodes_and_repaints_flat() {
+fn disabling_spatial_nodes_repaints_flat_and_kepler_vulkan_keeps_spatial_nodes() {
     use crate::{Color, Cx, El, Env, Runtime, ScrollSpec, col, el};
     use rune_host::overlay::surface::apply_attached_gpu_renderer;
 
@@ -143,19 +143,9 @@ fn attaching_proprietary_kepler_vulkan_disables_spatial_nodes_and_repaints_flat(
     assert!(!rt.spatial_nodes().is_empty(), "expected active spatial scroll scope before handover");
     assert!(rt.instances().iter().any(|inst| inst.spatial_id() != 0));
 
-    // Newer NVIDIA Vulkan GPUs keep spatial nodes enabled.
-    let rtx = rune_gpu::AdapterInfo {
-        name: "NVIDIA GeForce RTX 4090".into(),
-        vendor: rune_gpu::present_policy::NVIDIA_VENDOR_ID,
-        device: 0x2684,
-        driver: "Vulkan".into(),
-        ..rune_gpu::AdapterInfo::new(rune_gpu::DeviceType::DiscreteGpu, rune_gpu::Backend::Vulkan)
-    };
-    apply_attached_gpu_renderer(rt.core_mut(), &rtx);
-    assert!(rt.spatial_nodes_enabled());
-
-    // Proprietary NVIDIA Kepler Vulkan (e.g. GTX 780 on 470.xx) disables spatial nodes and forces
-    // a flat repaint even when the view tree itself is unchanged.
+    // Proprietary NVIDIA Kepler Vulkan (e.g. GTX 780 on 470.xx) keeps spatial nodes enabled now
+    // that `image_fast.wgsl` forwards spatial fields as floats and legacy NVIDIA splits
+    // multi-entry-point SPIR-V modules (#13930).
     let gtx780 = rune_gpu::AdapterInfo {
         name: "NVIDIA GeForce GTX 780".into(),
         vendor: rune_gpu::present_policy::NVIDIA_VENDOR_ID,
@@ -164,6 +154,11 @@ fn attaching_proprietary_kepler_vulkan_disables_spatial_nodes_and_repaints_flat(
         ..rune_gpu::AdapterInfo::new(rune_gpu::DeviceType::DiscreteGpu, rune_gpu::Backend::Vulkan)
     };
     apply_attached_gpu_renderer(rt.core_mut(), &gtx780);
+    assert!(rt.spatial_nodes_enabled());
+
+    // Explicitly disabling spatial nodes mid-session forces a flat repaint even when the view tree
+    // itself is unchanged.
+    rt.set_spatial_nodes_enabled(false);
     assert!(!rt.spatial_nodes_enabled());
     rt.frame(0.0);
     assert!(rt.spatial_nodes().is_empty(), "spatial node table must clear after disabling");

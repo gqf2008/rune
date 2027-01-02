@@ -47,6 +47,7 @@ struct ActiveSink {
 rune_core::tls::thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static OBS_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static TAP: Cell<Option<fn(FrameStage, StageBoundary)>> = const { Cell::new(None) };
     static SINK: RefCell<Option<ActiveSink>> = const { RefCell::new(None) };
 }
 
@@ -240,7 +241,10 @@ impl HostObservability {
                 let prev = prev.map(notify_interrupted);
                 let (stage_hook, stage_slot) = take_slot(want_stage, stage_slot_ref);
                 let (obs_hook, obs_slot) = take_slot(want_obs, obs_slot_ref);
-                if !self.install_if_any(stage_hook, obs_hook, obs_epoch, seq) && prev.is_none() {
+                if !self.install_if_any(stage_hook, obs_hook, obs_epoch, seq)
+                    && prev.is_none()
+                    && TAP.get().is_none()
+                {
                     return StageScopeGuard(None);
                 }
                 StageScopeGuard::lend(stage_slot, obs_slot, prev)
@@ -333,6 +337,7 @@ fn mask_outer_scope_slow() -> StageScopeGuard {
     OBS_ACTIVE.set(false);
     match outer {
         Some(outer) => StageScopeGuard::lend(None, None, Some(notify_interrupted(outer))),
+        None if TAP.get().is_some() => StageScopeGuard::lend(None, None, None),
         None => StageScopeGuard(None),
     }
 }
@@ -438,7 +443,7 @@ impl Drop for RestoreScopeOnExit {
         let has_prev = prev.is_some();
         let has_obs = prev.as_ref().is_some_and(|s| s.obs_hook.is_some());
         SINK.with_borrow_mut(|cur| *cur = prev);
-        ACTIVE.set(has_prev);
+        ACTIVE.set(has_prev || TAP.get().is_some());
         OBS_ACTIVE.set(has_obs);
     }
 }
@@ -591,9 +596,53 @@ pub fn emit(stage: FrameStage, boundary: StageBoundary) {
     }
 }
 
+/// RAII guard installing a lightweight thread-local [`FrameStage`] boundary tap alongside any
+/// registered `HostObservability` hooks, without altering `HostObservability` size or installing
+/// per-glyph text hooks.
+#[doc(hidden)]
+#[must_use]
+pub struct StageTapGuard {
+    prev: Option<fn(FrameStage, StageBoundary)>,
+    active: bool,
+}
+
+impl Drop for StageTapGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        TAP.set(self.prev);
+        let has_sink = SINK.try_with(|s| s.borrow().is_some()).unwrap_or(false);
+        ACTIVE.set(has_sink || self.prev.is_some());
+    }
+}
+
+/// Installs `tap` for the lifetime of the returned [`StageTapGuard`], forwarding every
+/// [`FrameStage`] boundary emitted on this thread (including `frame_profile_scope` phases).
+#[doc(hidden)]
+pub fn enter_stage_tap(tap: fn(FrameStage, StageBoundary)) -> StageTapGuard {
+    let prev = TAP.replace(Some(tap));
+    ACTIVE.set(true);
+    StageTapGuard { prev, active: true }
+}
+
 #[cold]
 #[inline(never)]
 fn emit_slow(stage: FrameStage, boundary: StageBoundary) {
+    if let Some(tap) = TAP.get() {
+        struct RestoreTap(fn(FrameStage, StageBoundary));
+        impl Drop for RestoreTap {
+            fn drop(&mut self) {
+                TAP.set(Some(self.0));
+                ACTIVE.set(true);
+            }
+        }
+        TAP.set(None);
+        ACTIVE.set(false);
+        let _restore = RestoreTap(tap);
+        tap(stage, boundary);
+    }
     let Some(sink) = SINK.with_borrow_mut(Option::take) else {
         return;
     };

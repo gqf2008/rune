@@ -1,12 +1,15 @@
 //! Unit tests for `rune split --instrument` and `rune split --profile`.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use wasmparser::Validator;
+use wasmparser::{Operator, Parser, Payload, Validator};
 
 use crate::args::{Command, parse};
 use crate::split::abi::SPLIT_POINTS_SECTION;
+use crate::split::manifest::finalize_manifest_dir;
 use crate::split::patch::{
     encode_sleb128_i32_padded5, write_custom_section, write_section, write_sleb128_i64, write_str,
     write_uleb128_u32,
@@ -395,6 +398,23 @@ fn profile_split_moves_cold_funcs_and_data_and_installs_table_stubs() {
     assert!(main_names.contains("shrink_cache"));
     assert!(!main_names.contains("cold_a"));
     assert!(!main_names.contains("cold_vtable_cb"));
+
+    // Plan slot_map matches every placeholder stub (existing Table(0)[1] vtable slot + dispatch slot).
+    let parsed_in = parse_wasm_module_owned(wasm).unwrap();
+    let hot = resolve_hot_funcs(&parsed_in, hash, &spec).unwrap();
+    let plan = super::build_profile_split_plan(&parsed_in, &hot, spec.max_chunk_bytes).unwrap();
+    let stub_slots: BTreeSet<u32> = plan.stubs.iter().map(|s| s.slot).collect();
+    let mapped_slots: BTreeSet<u32> = plan.slot_map.iter().map(|e| e.slot).collect();
+    assert_eq!(mapped_slots, stub_slots);
+    assert_eq!(mapped_slots, cold_slots);
+    let slot_to_entry: std::collections::BTreeMap<u32, (&str, &str)> = plan
+        .slot_map
+        .iter()
+        .map(|e| (e.slot, (e.chunk.as_str(), e.symbol.as_str())))
+        .collect();
+    assert_eq!(slot_to_entry.get(&1), Some(&("cold-0", "cold_vtable_cb")));
+    assert!(slot_to_entry.values().any(|&(c, s)| c == "cold-0" && s == "cold_a"));
+    assert!(!slot_to_entry.values().any(|&(_, s)| s == "cold_b" || s == "hot_helper"));
 }
 
 #[test]
@@ -430,6 +450,390 @@ fn profile_split_composes_with_explicit_split_points() {
     for bytes in out.files.values() {
         Validator::new().validate_all(bytes).unwrap();
     }
+}
+
+/// Builds a valid `--emit-relocs` WASM module combining `main`-side code with two explicit
+/// `#[rune::split]` chunks (`feat_x` and `feat_y`):
+/// - 0: `main_entry` (exported) -> calls 1 (`main_hot`), 2 (`main_cold`), 3 (`feature_x_entry`), 7 (`feature_y_entry`)
+/// - 1: `main_hot` -> 11
+/// - 2: `main_cold` -> 22
+/// - 3: `feature_x_entry` (`feat_x`) -> calls 4 (`feat_x_helper`), 5 (`feat_x_shrink_cache`), 6 (`feat_xy_shared`)
+/// - 4: `feat_x_helper` -> loads `feat_x_data`
+/// - 5: `feat_x_shrink_cache` -> 55 (matches default idle keep `shrink_*`, exclusive to `feat_x`)
+/// - 6: `feat_xy_shared` -> loads `feat_xy_data` (shared by `feat_x` and `feat_y`, unreachable from `main`)
+/// - 7: `feature_y_entry` (`feat_y`) -> calls 6 (`feat_xy_shared`)
+fn build_explicit_profile_fixture() -> Vec<u8> {
+    let mut wasm = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+    let mut ord = 0u32;
+
+    // Type (1): 0 = () -> i32
+    write_section(1, &[0x01, 0x60, 0x00, 0x01, 0x7F], &mut wasm);
+    ord += 1;
+
+    // Function (3): 8 defined functions of type 0
+    let mut sec_fn = Vec::new();
+    write_uleb128_u32(8, &mut sec_fn);
+    sec_fn.resize(sec_fn.len() + 8, 0);
+    write_section(3, &sec_fn, &mut wasm);
+    ord += 1;
+
+    // Table (4): 1 funcref table, initial = 1
+    write_section(4, &[0x01, 0x70, 0x00, 0x01], &mut wasm);
+    ord += 1;
+
+    // Memory (5): 1 memory, initial = 1
+    write_section(5, &[0x01, 0x00, 0x01], &mut wasm);
+    ord += 1;
+
+    // Export (7): main_entry (func 0), memory (mem 0)
+    let mut sec_exp = Vec::new();
+    write_uleb128_u32(2, &mut sec_exp);
+    write_str("main_entry", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x00, 0x00]);
+    write_str("memory", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x02, 0x00]);
+    write_section(7, &sec_exp, &mut wasm);
+    ord += 1;
+
+    let sym_feat_x_data = 8u32;
+    let sym_feat_xy_data = 9u32;
+
+    // Code (10)
+    let code_ord = ord;
+    let mut sec_code = Vec::new();
+    let mut code_relocs = Vec::new();
+    write_uleb128_u32(8, &mut sec_code);
+
+    // 0: main_entry -> main_hot() + main_cold() + feature_x_entry() + feature_y_entry()
+    push_body(
+        &mut sec_code,
+        &mut code_relocs,
+        &[0x00, 0x10, 0x01, 0x10, 0x02, 0x6A, 0x10, 0x03, 0x6A, 0x10, 0x07, 0x6A, 0x0B],
+        &[],
+    );
+    // 1: main_hot
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x41, 11, 0x0B], &[]);
+    // 2: main_cold
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x41, 22, 0x0B], &[]);
+    // 3: feature_x_entry -> feat_x_helper() + feat_x_shrink_cache() + feat_xy_shared()
+    push_body(
+        &mut sec_code,
+        &mut code_relocs,
+        &[0x00, 0x10, 0x04, 0x10, 0x05, 0x6A, 0x10, 0x06, 0x6A, 0x0B],
+        &[],
+    );
+    // 4: feat_x_helper -> load(feat_x_data)
+    {
+        let mut b = vec![0x00];
+        let off = b.len() + 1;
+        b.push(0x41);
+        b.extend_from_slice(&encode_sleb128_i32_padded5(2048));
+        b.extend_from_slice(&[0x28, 0x02, 0x00, 0x0B]);
+        push_body(&mut sec_code, &mut code_relocs, &b, &[(4, off, sym_feat_x_data, Some(0))]);
+    }
+    // 5: feat_x_shrink_cache
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x41, 55, 0x0B], &[]);
+    // 6: feat_xy_shared -> load(feat_xy_data)
+    {
+        let mut b = vec![0x00];
+        let off = b.len() + 1;
+        b.push(0x41);
+        b.extend_from_slice(&encode_sleb128_i32_padded5(3072));
+        b.extend_from_slice(&[0x28, 0x02, 0x00, 0x0B]);
+        push_body(&mut sec_code, &mut code_relocs, &b, &[(4, off, sym_feat_xy_data, Some(0))]);
+    }
+    // 7: feature_y_entry -> feat_xy_shared()
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x10, 0x06, 0x0B], &[]);
+    write_section(10, &sec_code, &mut wasm);
+
+    // Data (11)
+    let feat_x_data = b"FEAT_X_EXCLUSIVE_PAYLOAD_DATA___".to_vec();
+    let feat_xy_data = b"FEAT_XY_SHARED_PAYLOAD_DATA_____".to_vec();
+    let data_defs: [(i64, &str, &[u8]); 2] = [
+        (2048, "feat_x_data", &feat_x_data),
+        (3072, "feat_xy_data", &feat_xy_data),
+    ];
+    let mut sec_data = Vec::new();
+    write_uleb128_u32(data_defs.len() as u32, &mut sec_data);
+    for (addr, _, payload) in &data_defs {
+        sec_data.extend_from_slice(&[0x00, 0x41]);
+        write_sleb128_i64(*addr, &mut sec_data);
+        sec_data.push(0x0B);
+        write_uleb128_u32(payload.len() as u32, &mut sec_data);
+        sec_data.extend_from_slice(payload);
+    }
+    write_section(11, &sec_data, &mut wasm);
+
+    // linking (v2)
+    let fn_names = [
+        "main_entry",
+        "main_hot",
+        "main_cold",
+        "feature_x_entry",
+        "feat_x_helper",
+        "feat_x_shrink_cache",
+        "feat_xy_shared",
+        "feature_y_entry",
+    ];
+    let mut symtab = Vec::new();
+    write_uleb128_u32((fn_names.len() + data_defs.len()) as u32, &mut symtab);
+    for (i, name) in fn_names.iter().enumerate() {
+        symtab.push(0);
+        write_uleb128_u32(0, &mut symtab);
+        write_uleb128_u32(i as u32, &mut symtab);
+        write_str(name, &mut symtab);
+    }
+    for (seg_idx, (_, name, payload)) in data_defs.iter().enumerate() {
+        symtab.push(1);
+        write_uleb128_u32(0, &mut symtab);
+        write_str(name, &mut symtab);
+        write_uleb128_u32(seg_idx as u32, &mut symtab);
+        write_uleb128_u32(0, &mut symtab);
+        write_uleb128_u32(payload.len() as u32, &mut symtab);
+    }
+    let mut linking = Vec::new();
+    write_uleb128_u32(2, &mut linking);
+    linking.push(8);
+    write_uleb128_u32(symtab.len() as u32, &mut linking);
+    linking.extend_from_slice(&symtab);
+    write_custom_section("linking", &linking, &mut wasm);
+
+    // reloc.CODE
+    let mut reloc_buf = Vec::new();
+    write_uleb128_u32(code_ord, &mut reloc_buf);
+    write_uleb128_u32(code_relocs.len() as u32, &mut reloc_buf);
+    for &(ty, off, sym, addend) in &code_relocs {
+        reloc_buf.push(ty);
+        write_uleb128_u32(off, &mut reloc_buf);
+        write_uleb128_u32(sym, &mut reloc_buf);
+        if let Some(a) = addend {
+            write_sleb128_i64(i64::from(a), &mut reloc_buf);
+        }
+    }
+    write_custom_section("reloc.CODE", &reloc_buf, &mut wasm);
+
+    write_custom_section(
+        SPLIT_POINTS_SECTION,
+        b"feature_x_entry\tfeat_x\nfeature_y_entry\tfeat_y\n",
+        &mut wasm,
+    );
+
+    Validator::new().validate_all(&wasm).expect("explicit fixture wasm must validate");
+    wasm
+}
+
+#[test]
+fn profile_split_keeps_recorded_explicit_chunk_code_and_data_out_of_main() {
+    let wasm = build_explicit_profile_fixture();
+    let hash = compute_profile_module_hash(&wasm);
+
+    // Baseline recording: stops before opening `feat_x` (only `main_entry` and `main_hot` ran).
+    let baseline_spec = ProfileSpec {
+        profiles: vec![("boot.prof".into(), encode_binary_profile(hash, 8, &[0b0000_0011]))],
+        ..ProfileSpec::default()
+    };
+    let baseline = split_wasm_bytes_with_profile(&wasm, true, None, &baseline_spec)
+        .expect("baseline profile split");
+
+    // Extended recording: opens `feat_x`, executing `feature_x_entry` (3), `feat_x_helper` (4),
+    // `feat_x_shrink_cache` (5), and `feat_xy_shared` (6), plus an explicit `--keep` glob.
+    let interaction_spec = ProfileSpec {
+        profiles: vec![("interact.prof".into(), encode_binary_profile(hash, 8, &[0b0111_1011]))],
+        keep: vec!["*feat_x*".into()],
+        ..ProfileSpec::default()
+    };
+    let interaction = split_wasm_bytes_with_profile(&wasm, true, None, &interaction_spec)
+        .expect("interaction profile split");
+
+    for bytes in baseline.files.values().chain(interaction.files.values()) {
+        Validator::new().validate_all(bytes).unwrap();
+    }
+
+    // Recording a feature behind `#[rune::split("feat_x")]` must leave `main.wasm` identical in
+    // contents and size to a profile that stopped before the feature opened.
+    assert_eq!(interaction.manifest.main.raw_bytes, baseline.manifest.main.raw_bytes);
+    assert_eq!(interaction.files["main.wasm"], baseline.files["main.wasm"]);
+
+    let main_bytes = &interaction.files["main.wasm"];
+    let main_parsed = parse_wasm_module_owned(main_bytes.clone()).unwrap();
+    let main_names: BTreeSet<&str> = main_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(main_names.contains("main_entry"));
+    assert!(main_names.contains("main_hot"));
+    assert!(!main_names.contains("main_cold"));
+    assert!(!main_names.contains("feat_x_helper"));
+    assert!(!main_names.contains("feat_x_shrink_cache"));
+    assert!(!main_names.contains("feat_xy_shared"));
+    assert!(!data_contains(main_bytes, b"FEAT_X_EXCLUSIVE"));
+    assert!(!data_contains(main_bytes, b"FEAT_XY_SHARED"));
+
+    // Exclusive functions and data stay in `feat_x`; multi-explicit `feat_xy_shared` stays in `cold-0`.
+    let feat_x_art = interaction
+        .manifest
+        .chunks
+        .iter()
+        .find(|c| c.name == "feat_x")
+        .expect("feat_x chunk");
+    let feat_x_bytes = &interaction.files[&feat_x_art.file];
+    let feat_x_parsed = parse_wasm_module_owned(feat_x_bytes.clone()).unwrap();
+    let feat_x_names: BTreeSet<&str> = feat_x_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(feat_x_names.contains("feature_x_entry"));
+    assert!(feat_x_names.contains("feat_x_helper"));
+    assert!(feat_x_names.contains("feat_x_shrink_cache"));
+    assert!(data_contains(feat_x_bytes, b"FEAT_X_EXCLUSIVE"));
+
+    let cold_art = interaction
+        .manifest
+        .chunks
+        .iter()
+        .find(|c| c.name == "cold-0")
+        .expect("cold-0 chunk");
+    let cold_bytes = &interaction.files[&cold_art.file];
+    let cold_parsed = parse_wasm_module_owned(cold_bytes.clone()).unwrap();
+    let cold_names: BTreeSet<&str> = cold_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(cold_names.contains("feat_xy_shared"));
+    assert!(cold_names.contains("main_cold"));
+    assert!(data_contains(cold_bytes, b"FEAT_XY_SHARED"));
+
+    // Functions reached from `main_side` still move into `main` when recorded.
+    let main_cold_hot_spec = ProfileSpec {
+        profiles: vec![("with_main_cold.prof".into(), encode_binary_profile(hash, 8, &[0b0111_1111]))],
+        ..ProfileSpec::default()
+    };
+    let with_main_cold = split_wasm_bytes_with_profile(&wasm, true, None, &main_cold_hot_spec)
+        .expect("with main_cold split");
+    let with_main_cold_parsed = parse_wasm_module_owned(with_main_cold.files["main.wasm"].clone()).unwrap();
+    let with_main_cold_names: BTreeSet<&str> =
+        with_main_cold_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(with_main_cold_names.contains("main_cold"));
+    assert!(!with_main_cold_names.contains("feat_x_helper"));
+    assert!(!with_main_cold_names.contains("feat_x_shrink_cache"));
+    assert!(!with_main_cold_names.contains("feat_xy_shared"));
+}
+
+#[test]
+fn profile_split_orphan_table_caller_preserves_unrecorded_explicit_chunk_owner() {
+    // Module with:
+    // - 0: `main_entry` (exported) -> calls 1 (`feature_x_entry`)
+    // - 1: `feature_x_entry` (`#[rune::split("feat_x")]`) -> calls 2 (`feat_x_helper`), 3 (`feat_x_only`)
+    // - 2: `feat_x_helper` -> 22 (also called by orphan Table(0) slot function 4)
+    // - 3: `feat_x_only` -> 33 (only reachable from `feature_x_entry`)
+    // - 4: `orphan_table_cb` (in Table(0)[1], unreachable from `main_entry`) -> calls 2 (`feat_x_helper`)
+    let mut wasm = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+    write_section(1, &[0x01, 0x60, 0x00, 0x01, 0x7F], &mut wasm);
+    write_section(3, &[0x05, 0, 0, 0, 0, 0], &mut wasm);
+    write_section(4, &[0x01, 0x70, 0x00, 0x02], &mut wasm);
+    write_section(5, &[0x01, 0x00, 0x01], &mut wasm);
+
+    let mut sec_exp = Vec::new();
+    write_uleb128_u32(2, &mut sec_exp);
+    write_str("main_entry", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x00, 0x00]);
+    write_str("memory", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x02, 0x00]);
+    write_section(7, &sec_exp, &mut wasm);
+
+    // Element (9): Table(0)[1] = func 4 (`orphan_table_cb`)
+    write_section(9, &[0x01, 0x00, 0x41, 0x01, 0x0B, 0x01, 0x04], &mut wasm);
+
+    let mut sec_code = Vec::new();
+    let mut code_relocs = Vec::new();
+    write_uleb128_u32(5, &mut sec_code);
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x10, 0x01, 0x0B], &[]);
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x10, 0x02, 0x10, 0x03, 0x6A, 0x0B], &[]);
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x41, 22, 0x0B], &[]);
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x41, 33, 0x0B], &[]);
+    push_body(&mut sec_code, &mut code_relocs, &[0x00, 0x10, 0x02, 0x0B], &[]);
+    write_section(10, &sec_code, &mut wasm);
+
+    let fn_names = [
+        "main_entry",
+        "feature_x_entry",
+        "feat_x_helper",
+        "feat_x_only",
+        "orphan_table_cb",
+    ];
+    let mut symtab = Vec::new();
+    write_uleb128_u32(fn_names.len() as u32, &mut symtab);
+    for (i, name) in fn_names.iter().enumerate() {
+        symtab.push(0);
+        write_uleb128_u32(0, &mut symtab);
+        write_uleb128_u32(i as u32, &mut symtab);
+        write_str(name, &mut symtab);
+    }
+    let mut linking = Vec::new();
+    write_uleb128_u32(2, &mut linking);
+    linking.push(8);
+    write_uleb128_u32(symtab.len() as u32, &mut linking);
+    linking.extend_from_slice(&symtab);
+    write_custom_section("linking", &linking, &mut wasm);
+    // Empty `reloc.CODE` targeting Code section (ordinal 6: Type, Function, Table, Memory, Export, Element, Code).
+    let mut reloc_buf = Vec::new();
+    write_uleb128_u32(6, &mut reloc_buf);
+    write_uleb128_u32(0, &mut reloc_buf);
+    write_custom_section("reloc.CODE", &reloc_buf, &mut wasm);
+    write_custom_section(SPLIT_POINTS_SECTION, b"feature_x_entry\tfeat_x\n", &mut wasm);
+    Validator::new().validate_all(&wasm).expect("orphan fixture must validate");
+
+    let hash = compute_profile_module_hash(&wasm);
+
+    // Empty profile: unrecorded `feat_x_helper` must still land in `feat_x` (not `cold-0`).
+    let empty_spec = ProfileSpec {
+        profiles: vec![("empty.prof".into(), encode_binary_profile(hash, 5, &[0]))],
+        default_keep: false,
+        ..ProfileSpec::default()
+    };
+    let empty_out = split_wasm_bytes_with_profile(&wasm, true, None, &empty_spec)
+        .expect("empty profile split");
+    for bytes in empty_out.files.values() {
+        Validator::new().validate_all(bytes).unwrap();
+    }
+    let feat_x_art = empty_out
+        .manifest
+        .chunks
+        .iter()
+        .find(|c| c.name == "feat_x")
+        .expect("feat_x chunk");
+    let feat_x_parsed = parse_wasm_module_owned(empty_out.files[&feat_x_art.file].clone()).unwrap();
+    let feat_x_names: BTreeSet<&str> = feat_x_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(feat_x_names.contains("feature_x_entry"));
+    assert!(feat_x_names.contains("feat_x_helper"));
+    assert!(feat_x_names.contains("feat_x_only"));
+
+    // Recorded profile: `feat_x_helper` (reachable from orphan Table(0) slot) moves to `main`
+    // (exported as bridge `_m0` for `feat_x`), while `feat_x_only` stays in `feat_x`.
+    let recorded_spec = ProfileSpec {
+        profiles: vec![("rec.prof".into(), encode_binary_profile(hash, 5, &[0b1_1111]))],
+        default_keep: false,
+        ..ProfileSpec::default()
+    };
+    let recorded_out = split_wasm_bytes_with_profile(&wasm, true, None, &recorded_spec)
+        .expect("recorded profile split");
+    for bytes in recorded_out.files.values() {
+        Validator::new().validate_all(bytes).unwrap();
+    }
+    let main_parsed = parse_wasm_module_owned(recorded_out.files["main.wasm"].clone()).unwrap();
+    let main_names: BTreeSet<&str> = main_parsed.func_names.iter().map(|(_, n)| n).collect();
+    assert!(main_names.contains("orphan_table_cb"));
+    assert!(main_parsed.exports.iter().any(|e| e.name == "_m0"));
+    assert!(!main_names.contains("feat_x_only"));
+    let rec_feat_x_art = recorded_out
+        .manifest
+        .chunks
+        .iter()
+        .find(|c| c.name == "feat_x")
+        .expect("recorded feat_x chunk");
+    let rec_feat_x_parsed =
+        parse_wasm_module_owned(recorded_out.files[&rec_feat_x_art.file].clone()).unwrap();
+    let rec_feat_x_defined: BTreeSet<&str> = rec_feat_x_parsed
+        .func_names
+        .iter()
+        .filter(|&(f, _)| rec_feat_x_parsed.defined_func_offset(f).is_some())
+        .map(|(_, n)| n)
+        .collect();
+    assert!(rec_feat_x_defined.contains("feature_x_entry"));
+    assert!(rec_feat_x_defined.contains("feat_x_only"));
+    assert!(!rec_feat_x_defined.contains("feat_x_helper"));
+    assert!(rec_feat_x_parsed.imports.iter().any(|imp| imp.module == "m" && imp.name == "_m0"));
 }
 
 #[test]
@@ -477,11 +881,13 @@ fn parse_split_cli_flags_for_instrument_and_profile() {
                 chunk_tag: None,
                 profile: ProfileOptions {
                     profiles: vec![PathBuf::from("a.prof"), PathBuf::from("b.prof")],
+                    interactive_profiles: Vec::new(),
                     keep: vec!["*warm_*".into()],
                     default_keep: false,
                     max_chunk_bytes: 4096,
                     previous_layout: None,
                     layout_out: None,
+                    slots_out: None,
                 },
             },
             manifest: None,
@@ -501,4 +907,266 @@ fn parse_split_cli_flags_for_instrument_and_profile() {
     assert!(parse(&svec(&["rune", "split", "in.wasm", "-o", "dist", "--profile", "a.prof", "--max-chunk-bytes", "0"])).is_err());
     assert!(parse(&svec(&["rune", "split", "--instrument", "in.wasm", "--out-dir", "dist"])).is_err());
     assert!(parse(&svec(&["rune", "split", "--finalize-manifest", "dist", "--profile", "a.prof"])).is_err());
+}
+
+fn build_many_cold_and_named_profile_fixture(cold_count: u32) -> Vec<u8> {
+    // Defined funcs: 0 = main_entry (hot), 1 = code_entry (explicit "code"),
+    // 2 = lists_entry (explicit "lists"), 3..3+cold_count = distinct cold_N funcs.
+    let total_funcs = 3 + cold_count;
+    let mut wasm = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+    let mut ord = 0u32;
+
+    // Type (1): 0 = () -> i32
+    write_section(1, &[0x01, 0x60, 0x00, 0x01, 0x7F], &mut wasm);
+    ord += 1;
+
+    // Function (3): all type 0
+    let mut sec_fn = Vec::new();
+    write_uleb128_u32(total_funcs, &mut sec_fn);
+    sec_fn.resize(sec_fn.len() + total_funcs as usize, 0);
+    write_section(3, &sec_fn, &mut wasm);
+    ord += 1;
+
+    // Table (4): 1 funcref table, initial = 1
+    write_section(4, &[0x01, 0x70, 0x00, 0x01], &mut wasm);
+    ord += 1;
+
+    // Memory (5): 1 memory, initial = 1
+    write_section(5, &[0x01, 0x00, 0x01], &mut wasm);
+    ord += 1;
+
+    // Export (7): main_entry (func 0), memory (mem 0)
+    let mut sec_exp = Vec::new();
+    write_uleb128_u32(2, &mut sec_exp);
+    write_str("main_entry", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x00, 0x00]);
+    write_str("memory", &mut sec_exp);
+    sec_exp.extend_from_slice(&[0x02, 0x00]);
+    write_section(7, &sec_exp, &mut wasm);
+    ord += 1;
+
+    // Code (10)
+    let code_ord = ord;
+    let mut sec_code = Vec::new();
+    let mut code_relocs = Vec::new();
+    write_uleb128_u32(total_funcs, &mut sec_code);
+
+    // 0: main_entry calls every explicit and cold function and sums them.
+    {
+        let mut body = vec![0x00, 0x41, 0x00];
+        let mut relocs = Vec::new();
+        for f in 1..total_funcs {
+            body.push(0x10);
+            let off = body.len();
+            // Padded 5-byte uleb128 for R_WASM_FUNCTION_INDEX_LEB (0)
+            let mut v = f;
+            for j in 0..5 {
+                let mut byte = (v & 0x7F) as u8;
+                v >>= 7;
+                if j < 4 {
+                    byte |= 0x80;
+                }
+                body.push(byte);
+            }
+            relocs.push((0u8, off, f, None));
+            body.push(0x6A); // i32.add
+        }
+        body.push(0x0B);
+        push_body(&mut sec_code, &mut code_relocs, &body, &relocs);
+    }
+
+    // 1..total_funcs: distinct bodies (return 100 + f) so ICF never folds them.
+    for f in 1..total_funcs {
+        let mut body = vec![0x00, 0x41];
+        write_sleb128_i64(i64::from(100 + f), &mut body);
+        body.push(0x0B);
+        push_body(&mut sec_code, &mut code_relocs, &body, &[]);
+    }
+    write_section(10, &sec_code, &mut wasm);
+
+    // linking (v2)
+    let mut symtab = Vec::new();
+    write_uleb128_u32(total_funcs, &mut symtab);
+    for f in 0..total_funcs {
+        let name = match f {
+            0 => "main_entry".to_string(),
+            1 => "code_entry".to_string(),
+            2 => "lists_entry".to_string(),
+            n => format!("crate_{:02}::cold_{}", n - 3, n - 3),
+        };
+        symtab.push(0);
+        write_uleb128_u32(0, &mut symtab);
+        write_uleb128_u32(f, &mut symtab);
+        write_str(&name, &mut symtab);
+    }
+    let mut linking = Vec::new();
+    write_uleb128_u32(2, &mut linking);
+    linking.push(8);
+    write_uleb128_u32(symtab.len() as u32, &mut linking);
+    linking.extend_from_slice(&symtab);
+    write_custom_section("linking", &linking, &mut wasm);
+
+    let mut reloc_sec = Vec::new();
+    write_uleb128_u32(code_ord, &mut reloc_sec);
+    write_uleb128_u32(code_relocs.len() as u32, &mut reloc_sec);
+    for &(ty, off, sym, _) in &code_relocs {
+        reloc_sec.push(ty);
+        write_uleb128_u32(off, &mut reloc_sec);
+        write_uleb128_u32(sym, &mut reloc_sec);
+    }
+    write_custom_section("reloc.CODE", &reloc_sec, &mut wasm);
+    write_custom_section(SPLIT_POINTS_SECTION, b"code_entry\tcode\nlists_entry\tlists\n", &mut wasm);
+
+    Validator::new().validate_all(&wasm).expect("multi-cold fixture must validate");
+    wasm
+}
+
+fn extract_stub_chunk_and_slot_calls(main_wasm: &[u8]) -> Vec<(u32, u32)> {
+    let mut loader_slot: Option<u32> = None;
+    let mut imported_funcs = 0u32;
+    let mut bodies: Vec<Vec<Operator<'_>>> = Vec::new();
+    let mut loader_export_func: Option<u32> = None;
+
+    for payload in Parser::new(0).parse_all(main_wasm) {
+        match payload.expect("parse main wasm") {
+            Payload::ImportSection(reader) => {
+                for imp in reader {
+                    if matches!(imp.expect("import").ty, wasmparser::TypeRef::Func(_)) {
+                        imported_funcs += 1;
+                    }
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for exp in reader {
+                    let exp = exp.expect("export");
+                    if exp.name == LOADER_SLOT_EXPORT {
+                        loader_export_func = Some(exp.index);
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let ops: Vec<Operator<'_>> = body
+                    .get_operators_reader()
+                    .expect("ops reader")
+                    .into_iter()
+                    .map(|op| op.expect("op"))
+                    .collect();
+                bodies.push(ops);
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(f_idx) = loader_export_func
+        && let Some(ops) = bodies.get((f_idx - imported_funcs) as usize)
+        && let Some(Operator::I32Const { value }) = ops.first()
+    {
+        loader_slot = Some(*value as u32);
+    }
+    let loader_slot = loader_slot.expect("main.wasm should export __rune_split_loader_slot");
+
+    let mut helper_chunk = std::collections::BTreeMap::new();
+    for (i, ops) in bodies.iter().enumerate() {
+        if let [
+            Operator::I32Const { value: chunk_idx },
+            Operator::LocalGet { local_index: 0 },
+            Operator::I32Const { value: call_loader_slot },
+            Operator::CallIndirect { .. },
+            Operator::LocalGet { local_index: 0 },
+            Operator::End,
+        ] = ops.as_slice()
+            && *call_loader_slot as u32 == loader_slot
+        {
+            helper_chunk.insert(imported_funcs + i as u32, *chunk_idx as u32);
+        }
+    }
+    let mut pairs = Vec::new();
+    for ops in &bodies {
+        for win in ops.windows(2) {
+            if let [Operator::I32Const { value: slot }, Operator::Call { function_index }] = win
+                && let Some(&chunk_idx) = helper_chunk.get(function_index)
+            {
+                pairs.push((chunk_idx, *slot as u32));
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn finalize_manifest_preserves_profile_chunk_order_and_stub_indices() {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-cli-profile-finalize-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    struct CleanDir(PathBuf);
+    impl Drop for CleanDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+    let _guard = CleanDir(tmp_dir.clone());
+
+    let wasm = build_many_cold_and_named_profile_fixture(11);
+    let hash = compute_profile_module_hash(&wasm);
+    // Only func 0 (main_entry) ran during startup.
+    let spec = ProfileSpec {
+        profiles: vec![("start.prof".into(), encode_binary_profile(hash, 14, &[0b0001]))],
+        default_keep: false,
+        max_chunk_bytes: 25,
+        ..ProfileSpec::default()
+    };
+    let out = split_wasm_bytes_with_profile(&wasm, true, None, &spec).expect("profile split");
+    let expected_names = vec![
+        "code", "lists", "cold-0", "cold-1", "cold-2", "cold-3", "cold-4", "cold-5", "cold-6",
+        "cold-7", "cold-8", "cold-9", "cold-10",
+    ];
+    let pre_names: Vec<&str> = out.manifest.chunks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(pre_names, expected_names);
+
+    for (file, bytes) in &out.files {
+        fs::write(tmp_dir.join(file), bytes).unwrap();
+    }
+    fs::write(tmp_dir.join("split-manifest.json"), out.manifest.to_json_string().unwrap()).unwrap();
+
+    // Unmodified finalize keeps exact chunk order and build_id.
+    let fin_same = finalize_manifest_dir(&tmp_dir, None).expect("finalize unmodified");
+    let fin_same_names: Vec<&str> = fin_same.chunks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(fin_same_names, expected_names);
+    assert_eq!(fin_same.build_id, out.manifest.build_id);
+
+    // Simulate post-opt change to cold-10, then finalize again.
+    let cold10_idx = expected_names.iter().position(|&n| n == "cold-10").unwrap();
+    let old_cold10_file = fin_same.chunks[cold10_idx].file.clone();
+    let mut cold10_bytes = fs::read(tmp_dir.join(&old_cold10_file)).unwrap();
+    write_custom_section("opt_sim", b"optimized", &mut cold10_bytes);
+    Validator::new().validate_all(&cold10_bytes).unwrap();
+    fs::write(tmp_dir.join(&old_cold10_file), &cold10_bytes).unwrap();
+
+    let fin = finalize_manifest_dir(&tmp_dir, None).expect("finalize after opt");
+    let fin_names: Vec<&str> = fin.chunks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(fin_names, expected_names);
+    assert_ne!(fin.build_id, fin_same.build_id);
+    assert_ne!(fin.chunks[cold10_idx].file, old_cold10_file);
+
+    // Every placeholder stub in main.wasm must still point to the finalized chunk owning its slot.
+    let main_bytes = fs::read(tmp_dir.join(&fin.main.file)).unwrap();
+    let stubs = extract_stub_chunk_and_slot_calls(&main_bytes);
+    assert_eq!(stubs.len(), 11, "expected 11 cold stubs, got {stubs:?}");
+    for (chunk_idx, target_slot) in stubs {
+        let entry = fin
+            .chunks
+            .get(chunk_idx as usize)
+            .unwrap_or_else(|| panic!("stub chunk_idx {chunk_idx} out of range"));
+        let chunk_bytes = fs::read(tmp_dir.join(&entry.file)).unwrap();
+        let slots = active_table_slots(&chunk_bytes);
+        assert!(
+            slots.contains(&target_slot),
+            "stub ({chunk_idx}, {target_slot}) mapped to `{}` which populates slots {slots:?}",
+            entry.name
+        );
+    }
 }

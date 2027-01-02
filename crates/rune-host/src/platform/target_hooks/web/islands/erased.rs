@@ -44,6 +44,7 @@ pub(super) fn init_sibling_core(
     }
     core.set_srgb_blend(defaults.srgb_blend);
     core.host.test_id_attribute = defaults.test_id_attribute.clone();
+    core.set_resources(defaults.resources.clone());
     core.set_subtree_capture_hosted(true);
     core.set_touch_hold_policy(crate::runtime::TouchHoldPolicy::ConfirmingTimer);
     core.transparent = opts.transparent;

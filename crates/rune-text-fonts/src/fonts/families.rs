@@ -287,6 +287,7 @@ impl FontState {
         self.families = (sans.to_owned(), mono.to_owned());
         (*slot_sans, *slot_mono) = slots(sans, mono);
         self.slot_system_mono = [names_system_mono(sans), names_system_mono(mono)];
+        let _ = self.maybe_materialize_embedded_inter_for_sans_slot();
         self.sync_cjk_fallbacks((slot_sans.as_str(), slot_mono.as_str()));
         self.load_slot_fallbacks((slot_sans.as_str(), slot_mono.as_str()));
         self.drop_shaped();

@@ -119,7 +119,7 @@ impl Host {
         }
         let keep_stall = crate::window::host::draw::stall_step::drain_keeps_stall_present(
             poll_only,
-            self.app.has_compositor(),
+            crate::window::host::stall_present::compositor_blocks_stall_present(self.app.as_ref()),
             self.app.rt().has_pending_frame_captures(),
             self.app.rt().has_pending_after_presented(),
         );
@@ -291,7 +291,7 @@ impl Host {
             || self.app.rt().has_pending_after_presented();
         let keep_stall = crate::window::host::draw::stall_step::drain_keeps_stall_present(
             true,
-            self.app.has_compositor(),
+            crate::window::host::stall_present::compositor_blocks_stall_present(self.app.as_ref()),
             self.app.rt().has_pending_frame_captures(),
             self.app.rt().has_pending_after_presented(),
         );

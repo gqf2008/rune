@@ -61,6 +61,47 @@ pub(crate) const fn is_promoted_pointer_extra_info(extra: usize) -> bool {
     (extra as u32) & MI_WP_SIGNATURE_MASK == MI_WP_SIGNATURE
 }
 
+impl super::window::Win32Window {
+    /// Re-acquires Win32 mouse capture and left-button tracking after an external modal loop
+    /// (such as OLE `DoDragDrop` cancelled on re-entry) relinquished capture while the logical
+    /// primary button remains held. Returns `false` if the button is already up or the window is
+    /// unavailable on the event-loop thread.
+    pub(crate) fn recapture_left_button(&self) -> bool {
+        if self.is_destroyed() || !self.in_event_loop_thread() {
+            return false;
+        }
+        let hwnd = self.hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: `GetKeyState` queries the calling thread's synchronous logical key-state table
+        // (matching `MK_LBUTTON`, including when primary/secondary mouse buttons are swapped).
+        let left_held = unsafe {
+            (rune_win32::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                i32::from(rune_win32::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON),
+            ) as u16
+                & 0x8000)
+                != 0
+        };
+        if !left_held {
+            return false;
+        }
+        {
+            let mut state = self.window_state_lock();
+            let bit = pressed_button_bit(MouseButton::Left);
+            if (state.mouse.pressed_buttons & bit) == 0 {
+                state.mouse.pressed_buttons |= bit;
+                state.mouse.capture_count = state.mouse.capture_count.saturating_add(1);
+            } else {
+                state.mouse.capture_count = state.mouse.capture_count.max(1);
+            }
+        }
+        // SAFETY: `hwnd` is a live window owned by this UI thread; called after dropping the lock.
+        let _ = unsafe { SetCapture(hwnd) };
+        true
+    }
+}
+
 /// Dispatches mouse, wheel, capture, touch, and pointer messages; returns `None` for other messages.
 pub(crate) unsafe fn handle_pointer_message(
     window: HWND,

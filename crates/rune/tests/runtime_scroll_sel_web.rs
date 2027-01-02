@@ -865,6 +865,8 @@ pub mod runtime {
             use std::fmt::Write;
             #[path = "web/export/tests.rs"]
             mod tests;
+            #[path = "web/export/interactive_tests.rs"]
+            mod interactive_tests;
             #[path = "web/export/window_tests.rs"]
             mod window_tests;
             #[doc(hidden)]

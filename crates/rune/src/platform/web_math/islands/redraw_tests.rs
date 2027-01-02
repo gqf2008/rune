@@ -213,7 +213,7 @@ fn make_two_islands<S: Default + 'static>(
         fonts: spec_fonts,
         families: ("", ""),
         srgb_blend: false,
-        test_id_attribute: None,
+        test_id_attribute: None, resources: Default::default(),
         web_automation: false,
         keep_awake: false, inhibit_shortcuts: false,
         cpu_first: crate::CpuFirst::Auto,

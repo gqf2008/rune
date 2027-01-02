@@ -8,15 +8,23 @@ import {
     BUILD_ID_GLOBAL,
     MAIN_IMPORT_MODULE,
     SHARED_IMPORT_MODULE,
+    SPLIT_BIND_MAIN_GLOBAL,
     SPLIT_CHUNKS_GLOBAL,
     SPLIT_LOAD_GLOBAL,
     SPLIT_PREFETCH_GLOBAL,
+    PROMISING_ENTRY_EXPORT,
+    SPLIT_INHIBIT_SUSPEND_GLOBAL,
+    SPLIT_PROMISING_RUN_GLOBAL,
+    SPLIT_SET_PROMISING_GLOBAL,
+    SPLIT_SUSPENDED_LOADS_GLOBAL,
     SPLIT_SYNC_LOADS_GLOBAL,
     SplitLoadError,
     assertNoSyncLoads,
     createSplitLoader,
     formatSyncLoadReport,
+    parseSlotMap,
     readSlotFunctionNameFromBytes,
+    supportsJspi,
 } from './web-chunk-loader.mjs';
 
 const encodeU32 = (n) => {
@@ -322,6 +330,180 @@ test('prefetch swallows transient network errors without poisoning cache so late
     assert.equal(attempts, 2);
 
     loader.destroy();
+});
+
+test('loadSync aborts an in-flight prefetch before syncing, reuses already-received bytes, and settles awaiting async callers (#14097)', async () => {
+    const nameSub = [1, 0, ...encodeStr('web_split::cold_prefetch_fn')];
+    const coldWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 3,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, 42, 0x0b]),
+        ...encodeSec(0, [...encodeStr('name'), 0x01, ...encodeU32(nameSub.length), ...nameSub]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [{
+            name: 'cold-0',
+            file: 'cold-0.dddddddddddd.wasm',
+            hash: 'd'.repeat(64),
+            sha256: sha256Hex(coldWasm),
+            raw_bytes: coldWasm.length,
+            brotli_bytes: null,
+            imports: ['main'],
+            split_points: [],
+        }],
+    };
+
+    // 1. In-flight async fetch still downloading: loadSync aborts its AbortSignal BEFORE calling
+    //    syncFetch, and both prefetch() and a coalesced load() resolve to the sync-loaded instance
+    //    (even when the fetch mock ignores abort and never settles on its own).
+    {
+        const events = [];
+        let seenSignal = null;
+        let markFetchStarted;
+        const fetchStarted = new Promise((r) => { markFetchStarted = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: (_url, init) => {
+                seenSignal = init?.signal ?? null;
+                seenSignal?.addEventListener('abort', () => events.push('async-aborted'), { once: true });
+                events.push('async-start');
+                markFetchStarted();
+                return new Promise(() => {});
+            },
+            syncFetch: () => {
+                events.push('sync-fetch');
+                assert.equal(seenSignal?.aborted, true, 'in-flight async fetch must be aborted before syncFetch starts');
+                return { ok: true, status: 200, bytes: coldWasm };
+            },
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            const pLoad = loader.load('cold-0');
+            await fetchStarted;
+
+            const syncRes = loader.loadSync('cold-0', { slot: 2 });
+            assert.equal(table.get(2)(), 42);
+            assert.deepEqual(events, ['async-start', 'async-aborted', 'sync-fetch']);
+
+            const [prefetchRes, loadRes] = await Promise.all([pPrefetch, pLoad]);
+            assert.strictEqual(prefetchRes, syncRes);
+            assert.strictEqual(loadRes, syncRes);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 2. In-flight async prefetch already received full bytes (suspended in verifyChunk before
+    //    WebAssembly.compile): loadSync reuses those bytes with zero syncFetch calls.
+    {
+        let syncFetchCalls = 0;
+        let markInVerify;
+        const inVerify = new Promise((r) => { markInVerify = r; });
+        let releaseVerify;
+        const verifyGate = new Promise((r) => { releaseVerify = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async () => ({
+                ok: true,
+                status: 200,
+                arrayBuffer: async () => coldWasm.slice().buffer,
+            }),
+            verifyChunk: async () => {
+                markInVerify();
+                await verifyGate;
+            },
+            syncFetch: () => {
+                syncFetchCalls += 1;
+                return { ok: true, status: 200, bytes: coldWasm };
+            },
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            await inVerify;
+
+            const syncRes = loader.loadSync('cold-0', { slot: 2 });
+            assert.equal(syncFetchCalls, 0, 'loadSync must reuse already-downloaded prefetch bytes');
+            assert.equal(table.get(2)(), 42);
+            const records = loader.syncLoads();
+            assert.equal(records.length, 1);
+            assert.equal(records[0].bytes, 0);
+            assert.equal(records[0].fetchMs, 0);
+            assert.equal(records[0].function, 'web_split::cold_prefetch_fn');
+
+            releaseVerify();
+            assert.strictEqual(await pPrefetch, syncRes);
+        } finally {
+            releaseVerify();
+            loader.destroy();
+        }
+    }
+
+    // 3. If loadSync aborts an in-flight prefetch and then fails, prefetch() resolves to null
+    //    without poisoning the cache so a later load() succeeds.
+    {
+        let fetchCount = 0;
+        let markFirstFetch;
+        const firstFetch = new Promise((r) => { markFirstFetch = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: (_url, init) => {
+                fetchCount += 1;
+                if (fetchCount === 1) {
+                    markFirstFetch();
+                    return new Promise((_, reject) => {
+                        init?.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+                    });
+                }
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    arrayBuffer: async () => coldWasm.slice().buffer,
+                });
+            },
+            syncFetch: () => ({ ok: false, status: 503, bytes: null }),
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            await firstFetch;
+
+            assert.throws(
+                () => loader.loadSync('cold-0'),
+                (err) => err instanceof SplitLoadError && err.code === 'FETCH' && err.status === 503,
+            );
+            assert.equal(await pPrefetch, null);
+
+            const retry = await loader.load('cold-0');
+            assert.equal(retry.buildId, MAIN_BUILD_ID);
+            assert.equal(table.get(2)(), 42);
+            assert.equal(fetchCount, 2);
+        } finally {
+            loader.destroy();
+        }
+    }
 });
 
 test('load() classifies HTTP 404/410 on content-addressed chunks as STALE while keeping 503, compileMain, and getManifest as FETCH (#8009)', async () => {
@@ -2086,4 +2268,934 @@ test('loadSync records synchronous early-call loads, resolves slot function name
         loader.destroy();
     }
     assert.equal('__runeSplitSyncLoads' in fakeGlobal, false);
+});
+
+test('loadSync and stub loader bridge throw SplitLoadError instead of recursing when a chunk does not fill the stub slot (#14095)', () => {
+    // Chunk A populates Table(0)[1]; Chunk B populates Table(0)[2].
+    const makeChunk = (slot, retVal) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 4,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, slot, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, retVal, 0x0b]),
+    ]);
+    const chunkA = makeChunk(1, 11);
+    const chunkB = makeChunk(2, 22);
+
+    // Main module with a real placeholder stub at Table(0)[2] calling loader at Table(0)[3]
+    // with (chunk_idx=1, target_slot=2) then re-dispatching to Table(0)[2].
+    const makeMain = (stubChunkIdx) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        // Types: 0 = () -> i32, 1 = (i32, i32) -> ()
+        ...encodeSec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0]),
+        // Funcs: 0 = stub (ty 0), 1 = loader_slot getter (ty 0), 2 = call_cold (ty 0)
+        ...encodeSec(3, [3, 0, 0, 0]),
+        // Table(0): initial 4 funcref
+        ...encodeSec(4, [1, 0x70, 0x00, 4]),
+        // Exports: __indirect_function_table, __rune_split_loader_slot, call_cold
+        ...encodeSec(7, [
+            3,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 1,
+            ...encodeStr('call_cold'), 0x00, 2,
+        ]),
+        // Element: Table(0)[2] = func 0 (placeholder stub)
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        // Code:
+        // func 0 (stub): call_indirect(ty 1, slot 3)(stubChunkIdx, 2); call_indirect(ty 0, slot 2)()
+        // func 1 (getter): i32.const 3
+        // func 2 (call_cold): call_indirect(ty 0, slot 2)()
+        ...encodeSec(10, [
+            3,
+            16, 0, 0x41, stubChunkIdx, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            4, 0, 0x41, 3, 0x0b,
+            7, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+        ]),
+    ]);
+
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [
+            {
+                name: 'lists',
+                file: 'lists.aaaaaaaaaaaa.wasm',
+                hash: 'a'.repeat(64),
+                sha256: sha256Hex(chunkA),
+                raw_bytes: chunkA.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+            {
+                name: 'cold-0',
+                file: 'cold-0.bbbbbbbbbbbb.wasm',
+                hash: 'b'.repeat(64),
+                sha256: sha256Hex(chunkB),
+                raw_bytes: chunkB.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+        ],
+    };
+    const syncFetch = (url) => {
+        if (url.endsWith('lists.aaaaaaaaaaaa.wasm')) return { ok: true, status: 200, bytes: chunkA };
+        if (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')) return { ok: true, status: 200, bytes: chunkB };
+        return { ok: false, status: 404, bytes: null };
+    };
+
+    // 1. Matching index (chunk_idx = 1 -> cold-0 -> fills Table(0)[2]): succeeds and returns 22.
+    {
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain(1)));
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            syncFetch,
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.equal(mainInst.exports.call_cold(), 22);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 2. Mismatched index (chunk_idx = 0 -> lists -> fills Table(0)[1], not [2]):
+    //    must fail immediately with SplitLoadError('COMPILE') on both fresh and cached loads,
+    //    never recursing into RangeError: Maximum call stack size exceeded.
+    {
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain(0)));
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            syncFetch,
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.throws(
+                () => mainInst.exports.call_cold(),
+                (err) => err instanceof SplitLoadError && err.code === 'COMPILE' && /Table\(0\)\[2\]/.test(err.message),
+            );
+            // Calling again when `lists` is already cached must still throw SplitLoadError, not overflow.
+            assert.throws(
+                () => mainInst.exports.call_cold(),
+                (err) => err instanceof SplitLoadError && err.code === 'COMPILE' && /Table\(0\)\[2\]/.test(err.message),
+            );
+        } finally {
+            loader.destroy();
+        }
+    }
+});
+
+test('parseSlotMap, formatSyncLoadReport, and createSplitLoader resolve stripped sync loads from a slot map or URL (#14101)', async () => {
+    const tsv = '# rune-split-slots-v1\n2\tcold-0\tweb_split::stripped_fn\n5\tcold-1\tweb_split::other_fn\n';
+    const parsed = parseSlotMap(tsv);
+    assert.deepEqual(parsed.get(2), { chunk: 'cold-0', symbol: 'web_split::stripped_fn' });
+    assert.deepEqual(parsed.get(5), { chunk: 'cold-1', symbol: 'web_split::other_fn' });
+    assert.deepEqual(parseSlotMap('{"2":"web_split::from_json"}').get(2), { chunk: null, symbol: 'web_split::from_json' });
+    assert.throws(() => parseSlotMap('2\tmissing_symbol\n'), /Invalid split slot map line 1/);
+    assert.throws(() => parseSlotMap('2\t../evil\tfoo\n'), /Invalid chunk name/);
+
+    const strippedRecords = [
+        { chunk: 'cold-0', bytes: 64, fetchMs: 1.0, compileMs: 2.0, slot: 2, function: null },
+    ];
+    assert.match(formatSyncLoadReport(strippedRecords), /cold-0: <table slot 2>/);
+    assert.match(formatSyncLoadReport(strippedRecords, { verbose: true }), /cold-0: <table slot 2>/);
+    assert.match(formatSyncLoadReport(strippedRecords, { slotMap: tsv }), /cold-0: web_split::stripped_fn/);
+    assert.match(formatSyncLoadReport(strippedRecords, parsed), /cold-0: web_split::stripped_fn/);
+    assert.match(formatSyncLoadReport(strippedRecords, { slotMap: { 2: 'web_split::plain_obj' } }), /cold-0: web_split::plain_obj/);
+    // Mismatched chunk in a stale slot map must not misattribute the symbol.
+    assert.match(
+        formatSyncLoadReport(
+            [{ chunk: 'cold-9', bytes: 64, fetchMs: 1.0, compileMs: 2.0, slot: 2, function: null }],
+            { slotMap: tsv },
+        ),
+        /cold-9: <table slot 2>/,
+    );
+    assert.throws(() => assertNoSyncLoads(strippedRecords, { slotMap: tsv }), /web_split::stripped_fn/);
+
+    // Stripped chunk (NO `name` custom section) placed at Table(0)[2].
+    const strippedColdWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 3,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, 55, 0x0b]),
+    ]);
+    assert.equal(readSlotFunctionNameFromBytes(strippedColdWasm, 2), null);
+    const coldHash = sha256Hex(strippedColdWasm);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [{
+            name: 'cold-0',
+            file: 'cold-0.bbbbbbbbbbbb.wasm',
+            hash: 'b'.repeat(64),
+            sha256: coldHash,
+            raw_bytes: strippedColdWasm.length,
+            brotli_bytes: null,
+            imports: ['main'],
+            split_points: [],
+        }],
+    };
+    const runSyncCase = async (extraOpts) => {
+        const fakeGlobal = {};
+        const measures = [];
+        const syncFetched = [];
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            performance: { now: () => 10, measure: (name, opts) => measures.push({ name, opts }) },
+            syncFetch: (url) => {
+                syncFetched.push(url);
+                const cleanUrl = url.split('?')[0];
+                if (cleanUrl.endsWith('cold-0.bbbbbbbbbbbb.wasm')) {
+                    return { ok: true, status: 200, bytes: strippedColdWasm };
+                }
+                if (cleanUrl.endsWith('slots.tsv')) {
+                    return { ok: true, status: 200, bytes: new TextEncoder().encode(tsv) };
+                }
+                return { ok: false, status: 404, bytes: null };
+            },
+            ...extraOpts,
+        });
+        try {
+            if (extraOpts.callGetManifest) {
+                await loader.getManifest();
+                await new Promise((r) => setTimeout(r, 0));
+            }
+            loader.bindMain({ __indirect_function_table: table, __rune_split_loader_slot: () => 3 });
+            table.get(3)(0, 2);
+            assert.equal(table.get(2)(), 55);
+            return { records: fakeGlobal.__runeSplitSyncLoads(), measures, syncFetched };
+        } finally {
+            loader.destroy();
+        }
+    };
+
+    // 1. Default (no slotMap): stripped chunk stays null and does not fetch any slot map.
+    const defaultCase = await runSyncCase({});
+    assert.equal(defaultCase.records[0].function, null);
+    assert.equal(defaultCase.measures[0].name, 'rune:split:sync-load:cold-0');
+    assert.equal(defaultCase.syncFetched.length, 1);
+
+    // 2. Inline object slotMap resolves record + performance.measure with zero extra fetches.
+    const objCase = await runSyncCase({ slotMap: { 2: 'web_split::stripped_fn' } });
+    assert.equal(objCase.records[0].function, 'web_split::stripped_fn');
+    assert.equal(objCase.measures[0].name, 'rune:split:sync-load:cold-0:web_split::stripped_fn');
+    assert.equal(objCase.syncFetched.length, 1);
+
+    // 3. Relative slotMap URL resolves against baseUrl (and cacheBust) and falls back to syncFetch when not preloaded.
+    const syncUrlCase = await runSyncCase({ slotMap: 'slots.tsv', cacheBust: 'abc' });
+    assert.equal(syncUrlCase.records[0].function, 'web_split::stripped_fn');
+    assert.equal(syncUrlCase.measures[0].name, 'rune:split:sync-load:cold-0:web_split::stripped_fn');
+    assert.deepEqual(syncUrlCase.syncFetched, [
+        'https://example.test/app/cold-0.bbbbbbbbbbbb.wasm?v=abc',
+        'https://example.test/app/slots.tsv?v=abc',
+    ]);
+
+    // 4. Async preload of relative slotMapUrl via getManifest resolves against baseUrl and avoids synchronous slot-map fetch.
+    const asyncFetched = [];
+    const asyncUrlCase = await runSyncCase({
+        slotMapUrl: './sidecars/slots.tsv',
+        callGetManifest: true,
+        fetch: async (url) => {
+            asyncFetched.push(url);
+            return { ok: true, status: 200, text: async () => tsv };
+        },
+    });
+    assert.deepEqual(asyncFetched, ['https://example.test/app/sidecars/slots.tsv']);
+    assert.equal(asyncUrlCase.records[0].function, 'web_split::stripped_fn');
+    assert.equal(asyncUrlCase.measures[0].name, 'rune:split:sync-load:cold-0:web_split::stripped_fn');
+    assert.equal(asyncUrlCase.syncFetched.length, 1);
+
+    // 5. Missing/404 slotMapUrl degrades cleanly to null without breaking the sync load.
+    const missingUrlCase = await runSyncCase({ slotMapUrl: 'https://example.test/app/missing.tsv' });
+    assert.equal(missingUrlCase.records[0].function, null);
+    assert.equal(missingUrlCase.measures[0].name, 'rune:split:sync-load:cold-0');
+});
+
+test('createSplitLoader exposes __runeSplitBindMain so bindMain runs before __wbindgen_start, reuses the table bridge, and cleans up on destroy (#14096)', async () => {
+    // Build a real Wasm main module with:
+    //   Table(0)[2] = placeholder stub: call_indirect Table(0)[3](0, 2); return call_indirect Table(0)[2]()
+    //   __rune_split_loader_slot() -> 3
+    //   __wbindgen_start() -> stores Table(0)[2]() into global 0
+    //   get_result() -> global 0
+    const mainWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        // Types: 0: () -> i32, 1: (i32, i32) -> (), 2: () -> ()
+        ...encodeSec(1, [
+            3,
+            0x60, 0, 1, 0x7f,
+            0x60, 2, 0x7f, 0x7f, 0,
+            0x60, 0, 0,
+        ]),
+        // Funcs: 0=stub (type 0), 1=__rune_split_loader_slot (type 0), 2=__wbindgen_start (type 2), 3=get_result (type 0)
+        ...encodeSec(3, [4, 0, 0, 2, 0]),
+        // Table(0): funcref min 4
+        ...encodeSec(4, [1, 0x70, 0x00, 4]),
+        // Memory: min 1 page
+        ...encodeSec(5, [1, 0x00, 1]),
+        // Global 0: mut i32 = 0
+        ...encodeSec(6, [1, 0x7f, 0x01, 0x41, 0x00, 0x0b]),
+        // Exports
+        ...encodeSec(7, [
+            5,
+            ...encodeStr('memory'), 0x02, 0,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 1,
+            ...encodeStr('__wbindgen_start'), 0x00, 2,
+            ...encodeStr('get_result'), 0x00, 3,
+        ]),
+        // Active element segment: Table(0)[2] = func 0 (placeholder stub); slot 3 starts null.
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        // Code bodies
+        ...encodeSec(10, [
+            4,
+            // func 0 (stub): i32.const 0; i32.const 2; i32.const 3; call_indirect ty=1 tbl=0; i32.const 2; call_indirect ty=0 tbl=0; end
+            16, 0, 0x41, 0, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            // func 1 (__rune_split_loader_slot): i32.const 3; end
+            4, 0, 0x41, 3, 0x0b,
+            // func 2 (__wbindgen_start): i32.const 2; call_indirect ty=0 tbl=0; global.set 0; end
+            9, 0, 0x41, 2, 0x11, 0, 0, 0x24, 0, 0x0b,
+            // func 3 (get_result): global.get 0; end
+            4, 0, 0x23, 0, 0x0b,
+        ]),
+        ...encodeCustom('rune_build_id', MAIN_BUILD_ID),
+    ]);
+    const nameSub = [1, 0, ...encodeStr('web_split::cold_start_fn')];
+    const coldWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 3,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, 42, 0x0b]),
+        ...encodeSec(0, [...encodeStr('name'), 0x01, ...encodeU32(nameSub.length), ...nameSub]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: mainWasm.length, brotli_bytes: null },
+        shared: null,
+        chunks: [{
+            name: 'cold-0',
+            file: 'cold-0.bbbbbbbbbbbb.wasm',
+            hash: 'b'.repeat(64),
+            sha256: sha256Hex(coldWasm),
+            raw_bytes: coldWasm.length,
+            brotli_bytes: null,
+            imports: ['main'],
+            split_points: [],
+        }],
+    };
+    const mainMod = new WebAssembly.Module(mainWasm);
+
+    // Without pre-start binding, __wbindgen_start traps on the empty loader slot with null function.
+    const unboundInst = new WebAssembly.Instance(mainMod);
+    assert.throws(() => unboundInst.exports.__wbindgen_start(), /null function/i);
+
+    const fakeGlobal = {};
+    const loader = createSplitLoader({
+        global: fakeGlobal,
+        manifest,
+        baseUrl: 'https://example.test/app',
+        syncFetch: (url) => (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')
+            ? { ok: true, status: 200, bytes: coldWasm }
+            : { ok: false, status: 404, bytes: null }),
+    });
+    assert.equal(SPLIT_BIND_MAIN_GLOBAL, '__runeSplitBindMain');
+    assert.equal(typeof fakeGlobal[SPLIT_BIND_MAIN_GLOBAL], 'function');
+
+    try {
+        const inst = new WebAssembly.Instance(mainMod);
+        // Simulate patched __wbg_finalize_init binding main before __wbindgen_start.
+        fakeGlobal[SPLIT_BIND_MAIN_GLOBAL](inst.exports, mainMod);
+        inst.exports.__wbindgen_start();
+        assert.equal(inst.exports.get_result(), 42);
+        const records = loader.syncLoads();
+        assert.equal(records.length, 1);
+        assert.equal(records[0].chunk, 'cold-0');
+        assert.equal(records[0].slot, 2);
+        assert.equal(records[0].function, 'web_split::cold_start_fn');
+
+        // A follow-up explicit bindMain(exports, { mainModule }) reuses the already-installed bridge.
+        const wiredBridge = inst.exports.__indirect_function_table.get(3);
+        loader.bindMain(inst.exports, { mainModule: mainMod });
+        assert.strictEqual(inst.exports.__indirect_function_table.get(3), wiredBridge);
+    } finally {
+        const loader2 = createSplitLoader({ global: fakeGlobal, manifest });
+        const hook2 = fakeGlobal[SPLIT_BIND_MAIN_GLOBAL];
+        loader.destroy();
+        assert.strictEqual(fakeGlobal[SPLIT_BIND_MAIN_GLOBAL], hook2, 'destroying superseded loader must not remove active bindMain hook');
+        loader2.destroy();
+        assert.equal(SPLIT_BIND_MAIN_GLOBAL in fakeGlobal, false);
+    }
+
+    // Without WebAssembly.Module.customSections, __runeSplitBindMain preserves options.mainBuildId,
+    // options.mainBytes, and the fallback manifest.main.file fetch (never poisoning mainBuildIdKnown = null).
+    const origCustomSections = WebAssembly.Module.customSections;
+    Object.defineProperty(WebAssembly.Module, 'customSections', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+    });
+    const noCsGlobal = {};
+    const noCsLoader = createSplitLoader({
+        global: noCsGlobal,
+        manifest,
+        mainBuildId: MAIN_BUILD_ID,
+        baseUrl: 'https://example.test/app',
+        syncFetch: (url) => (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')
+            ? { ok: true, status: 200, bytes: coldWasm }
+            : { ok: false, status: 404, bytes: null }),
+    });
+    const bytesGlobal = {};
+    const bytesLoader = createSplitLoader({
+        global: bytesGlobal,
+        manifest,
+        mainBytes: mainWasm,
+        baseUrl: 'https://example.test/app',
+        fetch: async (url) => (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')
+            ? { ok: true, status: 200, arrayBuffer: async () => coldWasm.slice().buffer }
+            : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }),
+        syncFetch: (url) => (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')
+            ? { ok: true, status: 200, bytes: coldWasm }
+            : { ok: false, status: 404, bytes: null }),
+    });
+    const fallbackGlobal = {};
+    let fetchedMainCount = 0;
+    const fallbackLoader = createSplitLoader({
+        global: fallbackGlobal,
+        manifest,
+        baseUrl: 'https://example.test/app',
+        fetch: async (url) => {
+            if (url.endsWith('app_bg.wasm')) {
+                fetchedMainCount += 1;
+                return { ok: true, status: 200, arrayBuffer: async () => mainWasm.slice().buffer };
+            }
+            if (url.endsWith('cold-0.bbbbbbbbbbbb.wasm')) {
+                return { ok: true, status: 200, arrayBuffer: async () => coldWasm.slice().buffer };
+            }
+            return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
+        },
+    });
+    try {
+        const inst = new WebAssembly.Instance(mainMod);
+        noCsGlobal[SPLIT_BIND_MAIN_GLOBAL](inst.exports, mainMod);
+        inst.exports.__wbindgen_start();
+        assert.equal(inst.exports.get_result(), 42);
+
+        // options.mainBytes: both sync start load and async load must verify rune_build_id from mainBytes.
+        const instBytes = new WebAssembly.Instance(mainMod);
+        bytesGlobal[SPLIT_BIND_MAIN_GLOBAL](instBytes.exports, mainMod);
+        instBytes.exports.__wbindgen_start();
+        assert.equal(instBytes.exports.get_result(), 42);
+        bytesLoader.reset();
+        const asyncRes = await bytesLoader.load('cold-0');
+        assert.equal(asyncRes.buildId, MAIN_BUILD_ID);
+
+        // No compileMain / mainBytes / mainBuildId: async load falls back to fetching manifest.main.file.
+        const instFallback = new WebAssembly.Instance(mainMod);
+        fallbackGlobal[SPLIT_BIND_MAIN_GLOBAL](instFallback.exports, mainMod);
+        const fallbackRes = await fallbackLoader.load('cold-0');
+        assert.equal(fallbackRes.buildId, MAIN_BUILD_ID);
+        assert.equal(fetchedMainCount, 1);
+    } finally {
+        noCsLoader.destroy();
+        bytesLoader.destroy();
+        fallbackLoader.destroy();
+        Object.defineProperty(WebAssembly.Module, 'customSections', {
+            value: origCustomSections,
+            configurable: true,
+            writable: true,
+        });
+    }
+});
+
+test('interactive-tier chunks auto-prefetch with low priority on manifest load and fill slots on bindMain without sync load (#14102)', async () => {
+    const makeChunk = (slot, retVal) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 4,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, slot, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, retVal, 0x0b]),
+    ]);
+    const interactiveBytes = makeChunk(2, 55);
+    const coldBytes = makeChunk(1, 77);
+    const mainBytes = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0]),
+        ...encodeSec(3, [3, 0, 0, 0]),
+        ...encodeSec(4, [1, 0x70, 0x00, 4]),
+        ...encodeSec(7, [
+            3,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 1,
+            ...encodeStr('call_interactive'), 0x00, 2,
+        ]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [
+            3,
+            16, 0, 0x41, 0, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            4, 0, 0x41, 3, 0x0b,
+            7, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+        ]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: mainBytes.length, brotli_bytes: null },
+        shared: null,
+        chunks: [
+            {
+                name: 'interactive',
+                tier: 'interactive',
+                file: 'interactive.aaaaaaaaaaaa.wasm',
+                hash: 'a'.repeat(64),
+                sha256: sha256Hex(interactiveBytes),
+                raw_bytes: interactiveBytes.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+            {
+                name: 'cold-0',
+                file: 'cold-0.bbbbbbbbbbbb.wasm',
+                hash: 'b'.repeat(64),
+                sha256: sha256Hex(coldBytes),
+                raw_bytes: coldBytes.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+        ],
+    };
+
+    // 1. Already-compiled interactive chunk is instantiated synchronously inside bindMain()
+    //    with zero syncFetch calls, while cold-0 is not fetched.
+    {
+        const fetches = [];
+        let syncCalls = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifestUrl: 'https://example.test/app/split-manifest.json',
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            fetch: async (url, init) => {
+                fetches.push({ url, priority: init?.priority });
+                if (url.endsWith('split-manifest.json')) {
+                    return { ok: true, status: 200, json: async () => manifest };
+                }
+                if (url.endsWith('interactive.aaaaaaaaaaaa.wasm')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => interactiveBytes.buffer.slice(
+                            interactiveBytes.byteOffset,
+                            interactiveBytes.byteOffset + interactiveBytes.byteLength,
+                        ),
+                    };
+                }
+                throw new Error(`unexpected fetch: ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                throw new Error('syncFetch must not run for pre-compiled interactive chunk');
+            },
+        });
+        try {
+            await loader.getManifest();
+            // Flush async fetch + verify + WebAssembly.compile before bindMain().
+            await new Promise((r) => setTimeout(r, 20));
+            const intFetch = fetches.find((f) => f.url.endsWith('interactive.aaaaaaaaaaaa.wasm'));
+            assert.ok(intFetch, 'interactive chunk must start fetching before bindMain()');
+            assert.equal(intFetch.priority, 'low');
+            assert.equal(fetches.some((f) => f.url.includes('cold-0')), false, 'cold-0 must stay unfetched');
+
+            const mainInst = new WebAssembly.Instance(new WebAssembly.Module(mainBytes));
+            loader.bindMain(mainInst.exports, { mainBuildId: MAIN_BUILD_ID });
+            // Immediately callable without awaiting a microtask or triggering syncFetch.
+            assert.equal(mainInst.exports.call_interactive(), 55);
+            assert.equal(syncCalls, 0);
+            assert.deepEqual(loader.syncLoads(), []);
+            await loader.interactiveReady();
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 2. Slow interactive chunk does not block bindMain() and finishes via interactiveReady().
+    {
+        let releaseInteractive;
+        const gate = new Promise((r) => { releaseInteractive = r; });
+        let syncCalls = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            fetch: async (url) => {
+                if (url.endsWith('interactive.aaaaaaaaaaaa.wasm')) {
+                    await gate;
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => interactiveBytes.buffer.slice(
+                            interactiveBytes.byteOffset,
+                            interactiveBytes.byteOffset + interactiveBytes.byteLength,
+                        ),
+                    };
+                }
+                throw new Error(`unexpected fetch: ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                return { ok: true, status: 200, bytes: interactiveBytes };
+            },
+        });
+        try {
+            const mainInst = new WebAssembly.Instance(new WebAssembly.Module(mainBytes));
+            loader.bindMain(mainInst.exports, { mainBuildId: MAIN_BUILD_ID });
+            releaseInteractive();
+            await loader.interactiveReady();
+            assert.equal(mainInst.exports.call_interactive(), 55);
+            assert.equal(syncCalls, 0);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 3. prefetchInteractive: false opts out of automatic fetching.
+    {
+        let fetchCount = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            prefetchInteractive: false,
+            fetch: async () => {
+                fetchCount += 1;
+                throw new Error('should not fetch');
+            },
+        });
+        try {
+            await loader.interactiveReady();
+            assert.equal(fetchCount, 0);
+        } finally {
+            loader.destroy();
+        }
+    }
+});
+
+test('JSPI cold-stub bridge suspends on async load, reuses prefetch, and falls back to loadSync outside promising stacks (#14103)', async () => {
+    assert.equal(supportsJspi({ Suspending() {}, promising() {} }), true);
+    assert.equal(supportsJspi({ Suspending() {} }), false);
+    assert.equal(supportsJspi(null), false);
+
+    const makeChunk = (slot, retVal) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 5,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, slot, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, retVal, 0x0b]),
+    ]);
+    const cold0 = makeChunk(1, 21);
+    const cold1 = makeChunk(2, 34);
+
+    // Main module:
+    //   Table(0)[1] = stub0 (chunk 0, slot 1)
+    //   Table(0)[2] = stub1 (chunk 1, slot 2)
+    //   Table(0)[3] = loader slot
+    //   global 0 (mut i32) = last result stored by __rune_split_promising_entry
+    //   exports: __indirect_function_table, __rune_split_loader_slot, call_0, call_1, call_both,
+    //            __rune_split_promising_entry, last_result
+    const makeMain = (stub0Chunk = 0) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        // Types: 0 = () -> i32, 1 = (i32, i32) -> (), 2 = () -> ()
+        ...encodeSec(1, [3, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
+        // Funcs: 0=stub0, 1=stub1, 2=loader_slot, 3=call_0, 4=call_1, 5=call_both, 6=entry, 7=last_result
+        ...encodeSec(3, [8, 0, 0, 0, 0, 0, 0, 2, 0]),
+        ...encodeSec(4, [1, 0x70, 0x00, 5]),
+        // Global 0: mut i32 = 0
+        ...encodeSec(6, [1, 0x7f, 0x01, 0x41, 0, 0x0b]),
+        ...encodeSec(7, [
+            7,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 2,
+            ...encodeStr('call_0'), 0x00, 3,
+            ...encodeStr('call_1'), 0x00, 4,
+            ...encodeStr('call_both'), 0x00, 5,
+            ...encodeStr(PROMISING_ENTRY_EXPORT), 0x00, 6,
+            ...encodeStr('last_result'), 0x00, 7,
+        ]),
+        ...encodeSec(9, [1, 0x00, 0x41, 1, 0x0b, 2, 0, 1]),
+        ...encodeSec(10, [
+            8,
+            // stub0
+            16, 0, 0x41, stub0Chunk, 0x41, 1, 0x41, 3, 0x11, 1, 0, 0x41, 1, 0x11, 0, 0, 0x0b,
+            // stub1
+            16, 0, 0x41, 1, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            // loader_slot -> 3
+            4, 0, 0x41, 3, 0x0b,
+            // call_0
+            7, 0, 0x41, 1, 0x11, 0, 0, 0x0b,
+            // call_1
+            7, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            // call_both -> call_0() + call_1()
+            13, 0, 0x41, 1, 0x11, 0, 0, 0x41, 2, 0x11, 0, 0, 0x6a, 0x0b,
+            // __rune_split_promising_entry: global.set 0 (call_0())
+            9, 0, 0x41, 1, 0x11, 0, 0, 0x24, 0, 0x0b,
+            // last_result: global.get 0
+            4, 0, 0x23, 0, 0x0b,
+        ]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [
+            {
+                name: 'cold-0',
+                file: 'cold-0.aaaaaaaaaaaa.wasm',
+                hash: 'a'.repeat(64),
+                sha256: sha256Hex(cold0),
+                raw_bytes: cold0.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+            {
+                name: 'cold-1',
+                file: 'cold-1.bbbbbbbbbbbb.wasm',
+                hash: 'b'.repeat(64),
+                sha256: sha256Hex(cold1),
+                raw_bytes: cold1.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+        ],
+    };
+    const toResp = (bytes) => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    });
+    const slotMap = '# rune-split-slots-v1\n1\tcold-0\tapp::cold_zero\n2\tcold-1\tapp::cold_one\n';
+
+    // 1. jspi: false always uses loadSync and cleans up globals on destroy().
+    {
+        const fakeGlobal = {};
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            jspi: false,
+            syncFetch: (url) => ({ ok: true, status: 200, bytes: url.includes('cold-0') ? cold0 : cold1 }),
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.equal(fakeGlobal[SPLIT_PROMISING_RUN_GLOBAL](), false);
+            assert.equal(mainInst.exports.call_0(), 21);
+            assert.equal(loader.syncLoads().length, 1);
+            assert.deepEqual(loader.suspendedLoads(), []);
+        } finally {
+            loader.destroy();
+        }
+        assert.equal(SPLIT_SUSPENDED_LOADS_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_PROMISING_RUN_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_SET_PROMISING_GLOBAL in fakeGlobal, false);
+        assert.equal(SPLIT_INHIBIT_SUSPEND_GLOBAL in fakeGlobal, false);
+    }
+
+    if (!supportsJspi()) {
+        return;
+    }
+
+    // 2. Two sequential cold stubs inside one promising call both suspend cleanly with zero syncFetch,
+    //    the event loop stays responsive while parked, and suspendedLoads + performance.measure record waitMs.
+    {
+        const fakeGlobal = {};
+        const measures = [];
+        let release0;
+        const gate0 = new Promise((r) => { release0 = r; });
+        let syncCalls = 0;
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            slotMap,
+            performance: {
+                now: () => performance.now(),
+                measure: (name, opts) => measures.push({ name, opts }),
+            },
+            fetch: async (url) => {
+                if (url.includes('cold-0')) {
+                    await gate0;
+                    return toResp(cold0);
+                }
+                if (url.includes('cold-1')) {
+                    return toResp(cold1);
+                }
+                throw new Error(`unexpected fetch ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                throw new Error('syncFetch must not run inside promising stack');
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            const callBoth = loader.wrapPromising(mainInst.exports.call_both);
+            const pending = callBoth();
+            let timerRanWhileSuspended = false;
+            await new Promise((r) => setTimeout(() => { timerRanWhileSuspended = true; r(); }, 5));
+            assert.equal(timerRanWhileSuspended, true);
+            release0();
+            assert.equal(await pending, 55);
+            assert.equal(syncCalls, 0);
+            assert.deepEqual(loader.syncLoads(), []);
+            const susp = fakeGlobal[SPLIT_SUSPENDED_LOADS_GLOBAL]();
+            assert.equal(susp.length, 2);
+            assert.equal(susp[0].chunk, 'cold-0');
+            assert.equal(susp[0].slot, 1);
+            assert.equal(susp[0].function, 'app::cold_zero');
+            assert.equal(susp[0].reusedInflight, false);
+            assert.ok(susp[0].waitMs >= 0);
+            assert.equal(susp[1].chunk, 'cold-1');
+            assert.equal(susp[1].function, 'app::cold_one');
+            assert.equal(measures[0].name, 'rune:split:suspended-load:cold-0:app::cold_zero');
+            assert.equal(measures[1].name, 'rune:split:suspended-load:cold-1:app::cold_one');
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 3. Reuses an in-flight prefetch, and an unrelated synchronous call while parked falls back to loadSync.
+    {
+        let release0;
+        const gate0 = new Promise((r) => { release0 = r; });
+        let cold0Fetches = 0;
+        const syncUrls = [];
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async (url) => {
+                if (url.includes('cold-0')) {
+                    cold0Fetches += 1;
+                    await gate0;
+                    return toResp(cold0);
+                }
+                throw new Error(`unexpected async fetch ${url}`);
+            },
+            syncFetch: (url) => {
+                syncUrls.push(url);
+                return { ok: true, status: 200, bytes: cold1 };
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            const pf = loader.prefetch('cold-0');
+            const pending = loader.wrapPromising(mainInst.exports.call_0)();
+            // Unrelated non-promising call while cold-0 is suspended must use loadSync, not trap.
+            assert.equal(mainInst.exports.call_1(), 34);
+            assert.equal(syncUrls.length, 1);
+            release0();
+            assert.equal(await pending, 21);
+            await pf;
+            assert.equal(cold0Fetches, 1);
+            assert.equal(loader.suspendedLoads().length, 1);
+            assert.equal(loader.suspendedLoads()[0].reusedInflight, true);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 4. inhibitSuspend forces loadSync even inside a promising stack; __runeSplitRunPromising invokes
+    //    __rune_split_promising_entry; mismatched slot rejects with SplitLoadError('COMPILE').
+    {
+        const fakeGlobal = {};
+        let syncCalls = 0;
+        const mainInst = new WebAssembly.Instance(new WebAssembly.Module(makeMain()));
+        const loader = createSplitLoader({
+            global: fakeGlobal,
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async (url) => toResp(url.includes('cold-0') ? cold0 : cold1),
+            syncFetch: (url) => {
+                syncCalls += 1;
+                return { ok: true, status: 200, bytes: url.includes('cold-0') ? cold0 : cold1 };
+            },
+        });
+        try {
+            loader.bindMain(mainInst.exports);
+            assert.equal(fakeGlobal[SPLIT_INHIBIT_SUSPEND_GLOBAL](1), 1);
+            assert.equal(await loader.wrapPromising(mainInst.exports.call_1)(), 34);
+            assert.equal(syncCalls, 1);
+            assert.equal(fakeGlobal[SPLIT_INHIBIT_SUSPEND_GLOBAL](-1), 0);
+
+            assert.equal(fakeGlobal[SPLIT_PROMISING_RUN_GLOBAL](), true);
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(mainInst.exports.last_result(), 21);
+            assert.equal(syncCalls, 1);
+            assert.equal(loader.suspendedLoads().length, 1);
+        } finally {
+            loader.destroy();
+        }
+
+        const badMain = new WebAssembly.Instance(new WebAssembly.Module(makeMain(1)));
+        const badLoader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async () => toResp(cold1),
+        });
+        try {
+            badLoader.bindMain(badMain.exports);
+            await assert.rejects(
+                () => badLoader.wrapPromising(badMain.exports.call_0)(),
+                (err) => err instanceof SplitLoadError && err.code === 'COMPILE' && /Table\(0\)\[1\]/.test(err.message),
+            );
+        } finally {
+            badLoader.destroy();
+        }
+    }
 });

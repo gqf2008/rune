@@ -131,6 +131,7 @@ pub(crate) fn caret_rect_for_content(
 /// Consumes `leaf.caret` and `extra_carets_scratch` so the post-glyph `paint_text_carets` pass
 /// does not draw over the glyphs or emit a macOS `CaCaretCandidate` overlay, and skips the
 /// in-place caret-pulse slot so blinking off repaints the covered glyph back to its normal ink.
+#[cold] #[inline(never)]
 pub(crate) fn paint_block_caret_underlay(core: &mut RuntimeCore, leaf: &mut TextLeaf) {
     if leaf.caret.is_none() && core.paint.extra_carets_scratch.is_empty() {
         return;

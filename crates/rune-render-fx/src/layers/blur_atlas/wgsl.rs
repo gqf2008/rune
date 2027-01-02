@@ -5,6 +5,8 @@
 pub const BLUR_WGSL: &str = crate::fx_wgsl::BLUR_ATLAS;
 
 /// Complete composite WGSL source (`clip.wgsl` + `shaders/blur_atlas_composite.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn composite_source() -> &'static str {
     crate::fx_wgsl::blur_atlas_composite()
 }

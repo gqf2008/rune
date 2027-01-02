@@ -286,6 +286,7 @@ fn dropped_replacement_brightness(
 impl RuntimeCore {
     /// Commits blur, fill/border/text/hover/press/cold paint tracks, and streaming word-reveal
     /// frontiers for node `ctx.i`.
+    #[inline(never)]
     #[doc(hidden)] pub fn apply_visual_channels(&mut self, ctx: VisualChannelCtx<'_>) {
         let VisualChannelCtx {
             unseen,

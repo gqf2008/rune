@@ -397,7 +397,7 @@ pub(super) fn dispatch_with_target(
                 Effect::SetIme { editor, restart } => {
                     if editor.is_none() { host.stack.clear_ime_window(); }
                     // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
-                    unsafe { pending_ime.record_set_ime(env, &host.bridge, editor, None, restart) };
+                    unsafe { pending_ime.record_set_ime(env, &host.bridge, editor, None, restart, false) };
                 }
                 Effect::CancelFrame => {
                     #[cfg(feature = "accessibility")]
@@ -551,7 +551,7 @@ pub(super) fn dispatch_with_target(
                         }
                         needs_redraw |= sel_frame;
                         let wake = selection_jni::merge_wake(outcome.wake_after_secs, host.selection.wake_after_secs(now));
-                        let field_bounds_px = editor.bounds_px;
+                        let (field_bounds_px, field_tap) = (editor.bounds_px, editor.field_tap);
                         let follow = machine::step(
                             &mut host.state,
                             Event::FrameDone {
@@ -572,7 +572,7 @@ pub(super) fn dispatch_with_target(
                                         &host.bridge,
                                         editor,
                                         field_bounds_px,
-                                        restart,
+                                        restart, field_tap,
                                     );
                                 }
                             } else {

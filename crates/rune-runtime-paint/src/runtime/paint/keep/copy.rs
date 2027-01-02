@@ -93,7 +93,7 @@ impl PaintKeepCopyCoreExt for RuntimeCore {
 
     /// Node `i` inherits `pinh`: copies its subtree from the last paint when that's what it would
     /// paint, and returns how many nodes it holds.
-    #[inline]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn keep_or_paint(&mut self, i: usize, p0_hint: Option<(&rune_motion::Presented, Option<([f64; 2], u32)>)>, pinh: &Inh, pinh_clips: ([f32; 4], [f32; 4]), pcold_buf: Option<&InhCold>, glyph_count: &mut usize, tree_order: bool) -> Option<usize> {
         // Only a node that can be copied (or finish this frame keepable) needs what it inherits.

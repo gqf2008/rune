@@ -32,6 +32,7 @@ use super::geom::{ZBand, point_in_rect, sanitize_coord, sanitize_dim, sanitize_s
     #[doc(hidden)] pub trackpad_scroll_multiplier: f32,
     #[doc(hidden)] pub trackpad_momentum: Option<bool>,
     #[doc(hidden)] pub in_window_popup_menus: bool,
+    #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
 }
 
 impl Default for WebOverlayDefaults {
@@ -50,6 +51,7 @@ impl Default for WebOverlayDefaults {
             trackpad_scroll_multiplier: 1.0,
             trackpad_momentum: None,
             in_window_popup_menus: false,
+            resources: Default::default(),
         }
     }
 }
@@ -73,6 +75,7 @@ impl Default for WebOverlayDefaults {
 #[doc(hidden)] pub struct PendingWebOverlay(#[doc(hidden)] pub Box<dyn InCanvasOverlay>);
 
 impl PendingWebOverlay {
+    #[doc(hidden)] pub fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources) { self.0.set_resources(resources); }
     #[doc(hidden)] pub fn new<T: 'static>(
         spec: OverlaySpec<T>,
         state: T,
@@ -171,6 +174,7 @@ impl PendingWebOverlay {
     fn visible(&self) -> bool;
     fn rect(&self) -> [f32; 4];
     fn keys(&self) -> KeyPolicy;
+    fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources);
     fn accepts_pointer(&self, canvas_pos: (f32, f32)) -> bool;
     fn collect_click_through(&self, out: &mut Vec<f32>) -> bool;
     fn connect(
@@ -231,6 +235,7 @@ fn prepare_overlay_core(
     core_cfg.trackpad_momentum = overrides.trackpad_momentum.or(defaults.trackpad_momentum);
     core_cfg.in_window_popup_menus =
         overrides.in_window_popup_menus.unwrap_or(defaults.in_window_popup_menus);
+    core_cfg.resources = defaults.resources.clone();
     let at = Placement {
         size: (sanitize_dim(raw_at.size.0), sanitize_dim(raw_at.size.1)),
         edge: raw_at.edge,
@@ -635,6 +640,7 @@ impl<T: 'static> InCanvasOverlay for TypedInCanvasOverlay<T> {
     fn visible(&self) -> bool { self.state.visible }
     fn rect(&self) -> [f32; 4] { self.state.rect }
     fn keys(&self) -> KeyPolicy { self.state.keys }
+    fn set_resources(&mut self, resources: rune_el::runtime::cx::resources::Resources) { self.rt.core_mut().set_resources(resources); }
 
     fn accepts_pointer(&self, canvas_pos: (f32, f32)) -> bool {
         self.state.accepts_pointer(self.rt.core(), canvas_pos)

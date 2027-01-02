@@ -31,7 +31,7 @@ pub use inter_demand::EmbeddedInterFetcher;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use inter_demand::EmbeddedInterDemand;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "embedded-sans"))]
-pub use inter_demand::{FILES, embedded_inter, set_embedded_inter_fetcher};
+pub use inter_demand::{FILES, embedded_inter, install_cut_inter, set_cut_inter_loader, set_embedded_inter_fetcher};
 
 /// Maximum byte length accepted for a single font blob registered at runtime (64 MiB).
 pub const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -617,7 +617,7 @@ impl FontState {
         if super::platform_face::generation() != self.platform_font_gen {
             return true;
         }
-        !self.isolated && count.load(Ordering::Acquire) > self.faces_taken
+        (!self.isolated && count.load(Ordering::Acquire) > self.faces_taken) || self.cut_inter_behind()
     }
 
     /// Takes up the faces that arrived since it last looked; true when any did.
@@ -646,6 +646,7 @@ impl FontState {
         #[cfg(not(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser")))]
         let platform_changed = false;
 
+        let platform_changed = platform_changed | self.follow_cut_inter();
         if self.isolated || count.load(Ordering::Acquire) <= self.faces_taken {
             if platform_changed {
                 self.drop_shaped();
@@ -695,7 +696,7 @@ impl FontState {
                 return false;
             }
             if replaced_inter {
-                self.has_embedded_inter = false;
+                self.clear_embedded_inter();
             }
             for id in shared_families {
                 if !self.fallbacks.own_families.contains(&id) {
@@ -777,7 +778,7 @@ impl FontState {
                         .family_name(id)
                         .is_some_and(|name| name.eq_ignore_ascii_case("Inter"))
                 {
-                    self.has_embedded_inter = false;
+                    self.clear_embedded_inter();
                 }
                 if !self.fallbacks.own_families.contains(&id) {
                     self.fallbacks.own_families.push(id);

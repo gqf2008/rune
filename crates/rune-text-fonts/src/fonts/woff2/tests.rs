@@ -4,7 +4,7 @@ use rune_font::{FontRef, GlyphId, GlyphScratch, OutlineSink, name_id, tags};
 
 use super::{
     HEAD_CHECKSUM_MAGIC, MAX_WOFF2_DECOMPRESSED_BYTES, Woff2Error, decode_if_woff2, decode_woff2,
-    decode_woff2_with_limit, is_woff2, sfnt::opentype_checksum,
+    decode_woff2_with_limit, is_woff2, normalize_static_font, sfnt::opentype_checksum,
 };
 
 const GEIST_WOFF2: &[u8] = include_bytes!("../../../../../site/public/fonts/geist.woff2");
@@ -579,4 +579,56 @@ fn collection_shares_transformed_tables_and_enforces_cumulative_budget() {
         decode_woff2_with_limit(&distinct_woff2, 16 * 1024),
         Err(Woff2Error::SizeLimitExceeded { limit: 16 * 1024 }),
     );
+}
+
+#[test]
+fn normalize_static_font_and_decode_if_woff2_pass_sfnt_zero_copy() {
+    let sfnt_blob = normalize_static_font(GEIST_TTF).expect("plain TTF passes through");
+    assert_eq!(sfnt_blob.as_ref().as_ptr(), GEIST_TTF.as_ptr());
+    assert_eq!(sfnt_blob.as_ref().len(), GEIST_TTF.len());
+
+    let expected = decode_woff2(GEIST_WOFF2).expect("valid WOFF2 decodes");
+    let decoded_blob = normalize_static_font(GEIST_WOFF2).expect("WOFF2 normalizes");
+    assert_eq!(decoded_blob.as_ref(), expected.as_slice());
+
+    assert!(normalize_static_font(b"").is_none());
+    assert!(normalize_static_font(b"wOF2short").is_none());
+
+    let ttf_arc: Arc<[u8]> = Arc::from(GEIST_TTF);
+    let out_ttf = decode_if_woff2(Arc::clone(&ttf_arc), MAX_WOFF2_DECOMPRESSED_BYTES)
+        .expect("plain TTF Arc passes through");
+    assert!(Arc::ptr_eq(&out_ttf, &ttf_arc));
+
+    let out_woff2 = decode_if_woff2(Arc::from(GEIST_WOFF2), MAX_WOFF2_DECOMPRESSED_BYTES)
+        .expect("WOFF2 Arc decodes");
+    assert_eq!(&*out_woff2, expected.as_slice());
+
+    assert!(decode_if_woff2(Arc::from(&b""[..]), MAX_WOFF2_DECOMPRESSED_BYTES).is_none());
+    assert!(decode_if_woff2(Arc::from(&b"wOF2short"[..]), MAX_WOFF2_DECOMPRESSED_BYTES).is_none());
+}
+
+#[test]
+fn woff2_decode_boundaries_stay_outlined() {
+    let src = include_str!("mod.rs");
+    for (needle, require_cold) in [
+        ("pub fn decode_woff2_with_limit(", false),
+        ("pub fn decode_woff2_for_registration(", true),
+        ("fn decode_shared_woff2(", true),
+        ("fn decode_static_woff2(", true),
+    ] {
+        let pos = src.find(needle).unwrap_or_else(|| panic!("missing `{needle}`"));
+        let mut has_cold = false;
+        let mut has_inline_never = false;
+        let mut has_inline_always = false;
+        for line in src[..pos].lines().rev().map(str::trim).take_while(|l| l.starts_with("#[")) {
+            has_cold |= line == "#[cold]";
+            has_inline_never |= line == "#[inline(never)]";
+            has_inline_always |= line == "#[inline(always)]";
+        }
+        assert!(has_inline_never, "`{needle}` must carry #[inline(never)]");
+        assert!(!has_inline_always, "`{needle}` must not carry #[inline(always)]");
+        if require_cold {
+            assert!(has_cold, "`{needle}` must carry #[cold]");
+        }
+    }
 }

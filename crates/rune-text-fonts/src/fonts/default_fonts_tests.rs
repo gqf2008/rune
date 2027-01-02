@@ -944,18 +944,14 @@ fn web_boot_registration_honors_all_four_embedded_family_combinations() {
         );
     }
 
-    // Non-empty AppSpec::fonts supplying IBM Plex Mono: bundled Inter fills in only when
-    // embed_inter is true, and IBM Plex Mono is never duplicated.
-    for (embed_inter, embed_mono, exp_inter) in [
-        (true, true, 3),
-        (true, false, 3),
-        (false, true, 0),
-        (false, false, 0),
-    ] {
+    // Non-empty AppSpec::fonts supplying IBM Plex Mono: bundled Inter stays deferred at boot
+    // (tracked via `has_embedded_inter`) so apps with their own UI font keep cut-Inter off the
+    // launch path, and IBM Plex Mono is never duplicated.
+    for (embed_inter, embed_mono) in [(true, true), (true, false), (false, true), (false, false)] {
         let (registered, has_inter, inter_count, mono_count) = run(&[PLEX], embed_inter, embed_mono);
         assert_eq!(registered.len(), 1);
         assert_eq!(has_inter, embed_inter, "custom mono ({embed_inter}, {embed_mono})");
-        assert_eq!(inter_count, exp_inter);
+        assert_eq!(inter_count, 0, "custom fonts defer cut-Inter registration until needed");
         assert_eq!(mono_count, 1);
     }
 

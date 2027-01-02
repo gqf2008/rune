@@ -87,6 +87,8 @@ pub mod runtime {
             pub use rune_runtime::runtime::input::app_drag::*;
             #[path = "input/app_drag/handoff_tests.rs"]
             mod handoff_tests;
+            #[path = "input/app_drag/resume_tests.rs"]
+            mod resume_tests;
             #[path = "input/app_drag/multi_type_tests.rs"]
             mod multi_type_tests;
             #[path = "input/app_drag_tests.rs"]

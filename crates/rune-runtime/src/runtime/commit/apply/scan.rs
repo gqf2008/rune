@@ -457,6 +457,7 @@ type LayerOrderDeps = [[u32; 4]; LAYER_ORDER_DEP_CAP];
 /// Updates `summary` in place via [`TreeScanSummary::apply_delta`] and then propagates
 /// `virtual_mount` down newly mounting virtual subtrees without overlapping `OldTreeView` and
 /// mutable `tree` borrows.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn scan_new_tree(
     tree: &mut types::TreeState,
@@ -529,6 +530,7 @@ fn growth_child_instant(tree: &types::TreeState, growth_indices: &[usize], scrol
 
 /// Synchronizes `ScrollState` entries for every scroll viewport in `tree` using the sparse
 /// `summary.scroll` slots instead of scanning all nodes.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn sync_scroll_viewports(
     scrolls: &mut HashMap<NodeId, ScrollState>,

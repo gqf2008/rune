@@ -48,6 +48,7 @@ use super::*;
     SizeLimits(usize, crate::window::spec::WindowSizeLimits),
     AspectRatio(usize, Option<(f32, f32)>),
     KeepAwake(usize, bool),
+    DrawWhileCovered(usize, bool),
     InhibitShortcuts(usize, bool),
     SystemChrome(usize, crate::SystemChrome),
     /// App-wide color scheme changed (`AppHandle::set_color_scheme`): every host syncs with
@@ -216,6 +217,16 @@ use super::*;
     fn finish_covered_app_drag_release(&mut self, _outside: bool, _screen: Option<(i32, i32)>) -> bool { false }
     /// Requests a redraw if this host has pending cross-window in-app drag outcomes or stale hover.
     fn wake_if_app_drag_pending(&mut self) {}
+    /// Physical-pixel content viewport rect when this host is visible and eligible for
+    /// `DragItem::resume_in_app`.
+    fn app_drag_resume_rect(&self) -> Option<rune_transfer::drag_out::ResumeWindowRect> { None }
+    /// Resumes a suspended in-app payload drag owned by this host after `DragOutcome::Resumed`,
+    /// re-capturing pointer input where supported.
+    fn resume_suspended_app_drag(&mut self) -> Option<crate::window::app_drag::ResumePointer> { None }
+    /// Queries `(root_x, root_y, button1_held, local_pos)` on X11 when this host owns an active
+    /// in-app payload drag.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    fn x11_app_drag_pointer(&self) -> Option<(i32, i32, bool, winit::dpi::PhysicalPosition<f64>)> { None }
     /// Whether this host is inside a Windows modal size-move loop
     /// (`WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE`), where winit's `about_to_wait` does not run.
     fn is_in_win32_size_move(&self) -> bool { false }

@@ -28,10 +28,6 @@ const KIND_FERMENT_FIRST: u8 = 10;
 const KIND_FERMENT_ALL: u8 = 11;
 const KIND_OMIT_FIRST_1: u8 = 12;
 
-/// Exact RFC 7932 Appendix A static dictionary
-/// (SHA-256 `20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70`).
-static DICTIONARY: &[u8; 122_784] = include_bytes!("dict.bin");
-
 static OFFSETS_BY_LEN: [usize; 25] = [
     0, 0, 0, 0, 0, 4_096, 9_216, 21_504, 35_840, 44_032, 53_248, 63_488, 74_752, 87_040, 93_696,
     100_864, 104_704, 106_752, 108_928, 113_536, 115_968, 118_528, 119_872, 121_280, 122_016,
@@ -83,11 +79,23 @@ static TRANSFORMS: [(u8, u8, u8); NUM_TRANSFORMS] = [
 
 /// Decodes and transforms a static-dictionary word of length `word_len` (`4..=24`) into `dst`,
 /// returning the number of emitted bytes.
+///
+/// Kept `#[cold] #[inline(never)]` with the 122,784-byte static table scoped inside and copied
+/// into `dst` (never returned by reference) so code-splitting tools such as `rune split --profile`
+/// attribute the dictionary segment solely to this function and leave it out of `main` unless a
+/// recorded decode actually references a dictionary word.
+#[cold]
+#[inline(never)]
 pub(crate) fn decode_word(
     word_len: usize,
     word_id: usize,
     dst: &mut [u8; MAX_TRANSFORMED_WORD_LEN],
 ) -> Result<usize, BrotliError> {
+    // Exact RFC 7932 Appendix A static dictionary, stored directly as a byte array (no pointer
+    // static) so `--no-merge-data-segments` emits a single `.rodata` segment owned by this fn.
+    // SHA-256: `20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70`.
+    static DICTIONARY: [u8; 122_784] = *include_bytes!("dict.bin");
+
     let shift = usize::from(SIZE_BITS_BY_LEN[word_len]);
     let word_idx = word_id & ((1usize << shift) - 1);
     let transform_id = word_id >> shift;

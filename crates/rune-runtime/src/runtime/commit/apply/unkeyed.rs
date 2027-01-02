@@ -481,6 +481,7 @@ fn check_unkeyed_shifts_core(
 /// Detects touched parents whose unkeyed present child count changed since the previous commit,
 /// snapping moved unkeyed `Position::Absolute` siblings in `snap` and emitting debug /
 /// `key_warnings` diagnostics when interactive unkeyed siblings shift.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn check_unkeyed_shifts_with_summary(
     old: &types::OldTreeView<'_>,

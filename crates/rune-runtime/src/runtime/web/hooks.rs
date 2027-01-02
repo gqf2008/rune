@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 #[allow(unused_imports)]
 pub use rune_el::runtime::web_export::StaticHtmlReadFn;
 pub use rune_el::runtime::web_export::{
-    DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+    DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
 };
 
 #[cfg(any(any(test, feature = "test-helpers"), target_arch = "wasm32"))]
@@ -58,7 +58,7 @@ impl WebActivate {
 }
 
 /// One element of the exported tree, in document order.
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 #[derive(Debug, Clone, PartialEq)]
 #[doc(hidden)]
 pub struct ExportNode {
@@ -77,23 +77,23 @@ pub struct ExportNode {
     pub text: bool,
 }
 
-#[cfg(not(any(feature = "static-html-snapshot", any(test, feature = "test-helpers"))))]
+#[cfg(not(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers")))]
 #[allow(dead_code)]
 #[doc(hidden)]
 pub struct ExportNode;
 
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 type StaticHtmlSnapshotFn =
     fn(&RuntimeCore, StaticHtmlOptions) -> Result<StaticHtmlSnapshot, StaticHtmlError>;
 
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 static STATIC_HTML_SNAPSHOT_HOOK: OnceLock<StaticHtmlSnapshotFn> = OnceLock::new();
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 static STATIC_HTML_SNAPSHOT_BOOTSTRAP: OnceLock<fn()> = OnceLock::new();
 
 /// Registers the static-HTML snapshot callback populated lazily when
 /// `PickRead::StaticHtml` is used; the first registration wins.
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 #[inline]
 #[doc(hidden)]
 pub fn register_static_html_snapshot(f: StaticHtmlSnapshotFn) {
@@ -102,14 +102,14 @@ pub fn register_static_html_snapshot(f: StaticHtmlSnapshotFn) {
 
 /// Registers the lazy bootstrap populating `STATIC_HTML_SNAPSHOT_HOOK`; the first registration
 /// wins.
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 #[inline]
 #[doc(hidden)]
 pub fn register_static_html_snapshot_bootstrap(boot: fn()) {
     STATIC_HTML_SNAPSHOT_BOOTSTRAP.set(boot).ok();
 }
 
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 #[cold]
 #[inline(never)]
 fn ensure_static_html_snapshot_cold() {
@@ -135,7 +135,7 @@ pub fn dispatch_static_html_snapshot(
     rt: &RuntimeCore,
     opts: StaticHtmlOptions,
 ) -> Result<StaticHtmlSnapshot, StaticHtmlError> {
-    #[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+    #[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
     {
         if STATIC_HTML_SNAPSHOT_HOOK.get().is_none()
             && crate::el::used::USED_STATIC_HTML_SNAPSHOT
@@ -148,7 +148,7 @@ pub fn dispatch_static_html_snapshot(
         };
         run(rt, opts)
     }
-    #[cfg(not(any(feature = "static-html-snapshot", any(test, feature = "test-helpers"))))]
+    #[cfg(not(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers")))]
     {
         let _ = (rt, opts);
         Err(StaticHtmlError::FeatureDisabled)

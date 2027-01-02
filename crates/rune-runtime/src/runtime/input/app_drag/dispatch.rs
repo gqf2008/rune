@@ -158,7 +158,7 @@ impl RuntimeCore {
         true
     }
 
-    fn deliver_app_drag_end(
+    pub(crate) fn deliver_app_drag_end(
         &mut self,
         app: &mut dyn AppDriver,
         path: &str,

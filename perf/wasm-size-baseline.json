@@ -3,7 +3,8 @@
   "package": "kit-gallery",
   "thresholds": {
     "max_growth_pct": 2,
-    "max_growth_bytes": 16384
+    "max_growth_bytes": 16384,
+    "max_function_bytes": 32768
   },
   "modules": {
     "main": {

@@ -504,7 +504,7 @@ impl WindowFrame<'_> {
             return;
         };
         #[cfg(target_os = "macos")]
-        if !crate::platform::display_link::DisplayLink::start_slot(&mut l.native.pacing, &l.window)
+        if self.state.covered_draw || !crate::platform::display_link::DisplayLink::start_slot(&mut l.native.pacing, &l.window)
         {
             l.backoff_step(BackoffEvent::At(now + TIMER_FRAME));
         }
@@ -627,7 +627,7 @@ impl WindowFrame<'_> {
         };
         #[cfg(target_os = "macos")]
         {
-            if !crate::platform::display_link::DisplayLink::start_slot(
+            if self.state.covered_draw || !crate::platform::display_link::DisplayLink::start_slot(
                 &mut l.native.pacing,
                 &l.window,
             ) {

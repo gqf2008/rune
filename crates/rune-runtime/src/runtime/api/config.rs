@@ -233,6 +233,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
     #[doc(hidden)] pub capture_panic_location: bool,
     #[doc(hidden)] pub strict_keys: Option<bool>,
     #[doc(hidden)] pub on_window_pointer: Option<rune_present::timing::stage::SharedWindowPointer>,
+    #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
 }
 
 pub(crate) fn configure_parts<S: 'static>(
@@ -369,6 +370,7 @@ fn default_core_config() -> CoreConfig {
         capture_panic_location: false,
         strict_keys: None,
         on_window_pointer: None,
+        resources: Default::default(),
     }
 }
 

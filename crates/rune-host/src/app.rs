@@ -272,7 +272,7 @@ pub struct App<S: 'static> {
     #[doc(hidden)] pub windows_window: crate::WindowsWindowOptions,
     #[doc(hidden)] pub linux_window: crate::LinuxWindowOptions,
     #[doc(hidden)] pub exclude_from_capture: Option<bool>,
-    #[doc(hidden)] pub keep_awake: bool,
+    #[doc(hidden)] pub keep_awake: bool, #[doc(hidden)] pub draw_while_covered: bool,
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     #[doc(hidden)] pub system_chrome: crate::SystemChrome,
     #[cfg_attr(not(any(target_arch = "wasm32", test, feature = "test-hooks")), allow(dead_code))]
@@ -451,7 +451,7 @@ impl<S: 'static> App<S> {
             windows_window: crate::WindowsWindowOptions::default(),
             linux_window: crate::LinuxWindowOptions::default(),
             exclude_from_capture: None,
-            keep_awake: false,
+            keep_awake: false, draw_while_covered: false,
             inhibit_shortcuts: false,
             system_chrome: crate::SystemChrome::default(),
             confirm_leave: false,
@@ -555,7 +555,7 @@ impl<S: 'static> App<S> {
             };
             let (mut overlay, handle) = crate::overlay::OverlayHost::new(spec, state, &self.spec, defaults);
             overlay.set_prewarm_effects(self.prewarm_effects);
-            overlay.inherit_prewarm_shaders(&self.prewarm_shaders);
+            overlay.inherit_prewarm_shaders(&self.prewarm_shaders); overlay.set_resources(self.runtime.resources.clone());
             if let Some(latch) = &self.gpu_loss_latch {
                 overlay.set_gpu_loss_latch(Some(Arc::clone(latch)));
             }
@@ -590,7 +590,7 @@ impl<S: 'static> App<S> {
             wheel_curve: self.runtime.wheel_curve,
             wheel_line: self.runtime.wheel_line, trackpad_scroll_multiplier: self.runtime.trackpad_scroll_multiplier,
             trackpad_momentum: self.runtime.trackpad_momentum,
-            in_window_popup_menus: self.runtime.in_window_popup_menus,
+            in_window_popup_menus: self.runtime.in_window_popup_menus, resources: self.runtime.resources.clone(),
         }
     }
 
@@ -615,8 +615,8 @@ impl<S: 'static> App<S> {
     /// alone: the app still ends with its own window, and `Tx::quit` from either quits both.
     /// Headless tools select it with `--window KEY`; otherwise `--scene` and `--size` are left
     /// to the primary window.
-    pub fn window<T: 'static>(&mut self, spec: crate::WindowSpec<T>) -> (AppHandle<T>, crate::WindowHandle) {
-        let (app, window) = (spec.app.handle(), crate::WindowHandle::new(&spec.key));
+    pub fn window<T: 'static>(&mut self, mut spec: crate::WindowSpec<T>) -> (AppHandle<T>, crate::WindowHandle) {
+        spec.app.inherit_resources(&self.runtime.resources); let (app, window) = (spec.app.handle(), crate::WindowHandle::new(&spec.key));
         #[cfg(not(target_arch = "wasm32"))]
         window.set_update_owner(spec.app.shared.core.id());
         self.windows.push(crate::AnyWindowSpec::secondary(spec, window.clone()));

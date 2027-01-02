@@ -159,9 +159,9 @@ impl<S: 'static> Runtime<S> {
     /// or after [`Runtime::frame`]; from handlers, `poll`, or [`App::on_quit`](crate::App::on_quit)
     /// (web `pagehide`), use [`Tx::snapshot_static_html`](crate::Tx::snapshot_static_html).
     ///
-    /// Requires the `static-html-snapshot` Cargo feature on `rune` (implied by `default`,
-    /// `headless`, `devtools`, and `tooling`, and independent of `a11y-tree`). Otherwise, returns
-    /// `Err(StaticHtmlError::FeatureDisabled)`.
+    /// Requires the `static-html-snapshot` Cargo feature on `rune` (independent of `a11y-tree`;
+    /// enabled by `headless` / `default` outside browser `wasm32-unknown-unknown`, and opt-in on
+    /// browser `wasm32-unknown-unknown`). Otherwise, returns `Err(StaticHtmlError::FeatureDisabled)`.
     #[inline(always)]
     pub fn snapshot_static_html(
         &self,

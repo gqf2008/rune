@@ -371,7 +371,7 @@ fn wgsl_uniform_and_storage_layouts_match_rust() {
         ("dither", std::mem::offset_of!(Globals, dither)),
         ("srgb", std::mem::offset_of!(Globals, srgb)),
     ];
-    let fx_src = format!("{}\n{}\n{}", crate::pipes::CLIP, crate::pipes::COMMON, crate::pipes::SOURCES[0].1);
+    let fx_src = format!("{}\n{}\n{}", crate::wgsl::clip(), crate::wgsl::common(), crate::pipes::source(0));
     check(
         "common+glow.wgsl",
         &fx_src,
@@ -380,7 +380,7 @@ fn wgsl_uniform_and_storage_layouts_match_rust() {
             ("Inst", std::mem::size_of::<InstRaw>(), inst_fields),
         ],
     );
-    let distort_src = format!("{}\n{}\n{}", crate::pipes::CLIP, crate::pipes::COMMON, crate::pipes::SOURCES[4].1);
+    let distort_src = format!("{}\n{}\n{}", crate::wgsl::clip(), crate::wgsl::common(), crate::pipes::source(4));
     check(
         "common+distort.wgsl",
         &distort_src,
@@ -516,7 +516,7 @@ fn motion_blur_in_place_sample_update_packs_identically() {
 #[test]
 fn clip_wgsl_matches_rune() {
     assert_eq!(
-        crate::pipes::CLIP.replace("\r\n", "\n"),
+        crate::wgsl::clip().replace("\r\n", "\n"),
         rune::render::CLIP_WGSL,
         "crates/rune-fx/src/shaders/clip.wgsl drifted from crates/rune-render-core/src/shaders/clip.wgsl; keep them byte-identical"
     );

@@ -351,9 +351,9 @@ impl<S: 'static> AppHandle<S> {
     /// Call [`Tx::live_only`](crate::Tx::live_only) inside `f` when persisting the snapshot
     /// without changing view state so no extra view rebuild is triggered.
     ///
-    /// Requires the `static-html-snapshot` Cargo feature on `rune` (implied by `default`,
-    /// `headless`, `devtools`, and `tooling`, and independent of `a11y-tree`). Otherwise, `f`
-    /// receives `Err(StaticHtmlError::FeatureDisabled)`.
+    /// Requires the `static-html-snapshot` Cargo feature on `rune` (independent of `a11y-tree`;
+    /// enabled by `headless` / `default` outside browser `wasm32-unknown-unknown`, and opt-in on
+    /// browser `wasm32-unknown-unknown`). Otherwise, `f` receives `Err(StaticHtmlError::FeatureDisabled)`.
     pub fn snapshot_static_html(
         &self,
         opts: crate::StaticHtmlOptions,

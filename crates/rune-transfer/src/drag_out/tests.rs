@@ -761,3 +761,83 @@ fn lazy_custom_data_materialize_enforces_bounds_and_reports_errors() {
         [io::ErrorKind::FileTooLarge, io::ErrorKind::PermissionDenied, io::ErrorKind::Other]
     );
 }
+
+#[test]
+fn drag_item_resume_in_app_is_opt_in_and_defers_to_within_app() {
+    let base = DragItem::new().file("/tmp/a.txt");
+    assert!(!base.resumes_in_app());
+
+    let resumable = DragItem::new().file("/tmp/a.txt").resume_in_app();
+    assert!(resumable.resumes_in_app());
+    assert!(!resumable.drops_within_app());
+
+    // `within_app` takes precedence regardless of builder order.
+    assert!(!DragItem::new().file("/tmp/a.txt").resume_in_app().within_app().resumes_in_app());
+    assert!(!DragItem::new().file("/tmp/a.txt").within_app().resume_in_app().resumes_in_app());
+}
+
+#[test]
+fn resume_gate_applies_hysteresis_inset_scale_and_topmost_window() {
+    let src = ResumeWindowRect { native_id: 1, rect_px: [100, 100, 200, 200], scale: 1.0 };
+    let peer = ResumeWindowRect { native_id: 2, rect_px: [400, 100, 400, 400], scale: 2.0 };
+    let mut gate = ResumeGate::new(vec![src, peer], true);
+    assert!(!gate.is_empty());
+
+    // Outside or over a foreign covering window never resumes.
+    assert!(!gate.check(50, 150, None));
+    assert!(!gate.check(150, 150, Some(99)));
+    assert!(!gate.check(150, 150, None));
+
+    // Inside the 8 pt (8 px at 1x) edge margin stays in the OS drag.
+    assert!(!gate.check(100, 150, Some(1)));
+    assert!(!gate.check(107, 150, Some(1)));
+    assert!(!gate.check(292, 150, Some(1)));
+    assert!(!gate.check(150, 107, Some(1)));
+    assert!(!gate.check(150, 292, Some(1)));
+
+    // Past the 8 pt inset on the source window resumes.
+    assert!(gate.check(108, 150, Some(1)));
+    assert!(gate.check(291, 150, Some(1)));
+    assert!(gate.check(150, 108, Some(1)));
+    assert!(gate.check(150, 291, Some(1)));
+
+    // Peer window at 2x scale requires 16 px inset.
+    assert!(!gate.check(415, 200, Some(2)));
+    assert!(gate.check(416, 200, Some(2)));
+    assert!(!gate.check(784, 200, Some(2)));
+    assert!(gate.check(783, 200, Some(2)));
+}
+
+#[test]
+fn resume_gate_started_inside_waits_for_exit_and_clamps_tiny_windows() {
+    let src = ResumeWindowRect { native_id: 1, rect_px: [0, 0, 200, 200], scale: 1.0 };
+    let mut gate = ResumeGate::new(vec![src], false);
+
+    // Explicit `Tx::handoff_drag_out` while inside must not immediately cancel itself.
+    assert!(!gate.check(100, 100, Some(1)));
+    assert!(!gate.check(2, 100, Some(1)));
+    // Leaving (or crossing onto a foreign window) arms re-entry.
+    assert!(!gate.check(-5, 100, None));
+    assert!(!gate.check(4, 100, Some(1)));
+    assert!(gate.check(12, 100, Some(1)));
+
+    // Very small window clamps the inset so its interior stays reachable.
+    let tiny = ResumeWindowRect { native_id: 3, rect_px: [0, 0, 10, 10], scale: 1.0 };
+    assert!(tiny.contains_inset_px(5, 5, RESUME_INSET_PT));
+    assert!(!tiny.contains_inset_px(0, 5, RESUME_INSET_PT));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn supports_resume_in_app_matches_public_platform_capabilities() {
+    assert_eq!(supports_resume_in_app(true), cfg!(target_os = "windows"));
+    let expected_non_wayland = cfg!(target_os = "windows")
+        || cfg!(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android"),
+            feature = "x11",
+        ));
+    assert_eq!(supports_resume_in_app(false), expected_non_wayland);
+}

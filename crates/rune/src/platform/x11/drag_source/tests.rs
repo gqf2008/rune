@@ -852,6 +852,7 @@ fn within_app_muting_escape_ask_timeout_and_incr_chunking_work_cleanly() {
     // 4. Escape reports Escaped; SelectionClear, OriginWindowClosed, DisplayLost, and Shutdown report Cancelled.
     for (id, ev, expected_outcome, expect_flush) in [
         (6, Event::EscapePressed, DragOutcome::Escaped, true),
+        (11, Event::ResumeInApp, DragOutcome::Resumed, true),
         (7, Event::SelectionClear, DragOutcome::Cancelled, true),
         (8, Event::OriginWindowClosed { window: 10 }, DragOutcome::Cancelled, true),
         (9, Event::DisplayLost, DragOutcome::Cancelled, false),

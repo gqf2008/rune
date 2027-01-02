@@ -363,6 +363,7 @@ fn single_scalar_presets_share_rc_and_promote_cleanly() {
         (|| el().aria_disabled_pressable(true), |m| m.set_disabled_pressable(true)),
         (|| el().read_only(true), |m| m.set_read_only(true)),
         (|| el().a11y_hit_box(), |m| m.set_hit_box(true)),
+        (|| el().static_interactive(), |m| m.set_static_interactive(true)),
         (|| el().sorted(Some(true)), |m| m.sorted = Some(true)),
         (|| el().sorted(Some(false)), |m| m.sorted = Some(false)),
         (|| el().has_popup(HasPopup::Menu), |m| m.has_popup = Some(HasPopup::Menu)),

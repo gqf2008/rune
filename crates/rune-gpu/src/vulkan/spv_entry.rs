@@ -284,21 +284,49 @@ const STORAGE_CLASS_INPUT: u32 = 1;
 const STORAGE_CLASS_OUTPUT: u32 = 3;
 const STORAGE_CLASS_FUNCTION: u32 = 7;
 
+/// First proprietary NVIDIA Vulkan `driverVersion` (`495.44`, encoded in NVIDIA's `10.8.8.6`
+/// bit layout `(major << 22) | (minor << 14) | (secondary << 6) | tertiary`) that fixes
+/// interpolation-qualifier corruption from unused/overlapping `Input` `OpVariable`s in
+/// multi-entry-point SPIR-V modules (the legacy Kepler `470.xx` branch never received this fix).
+pub(crate) const NVIDIA_MIN_MULTI_ENTRY_DRIVER_VERSION: u32 = (495 << 22) | (44 << 14);
+
 #[inline]
-pub(crate) const fn needs_separate_entry_points_for(vendor_id: u32, is_android: bool) -> bool {
-    is_android && vendor_id == QUALCOMM_VENDOR_ID
+pub(crate) const fn needs_separate_entry_points_for(
+    vendor_id: u32,
+    driver_version: u32,
+    is_nvk: bool,
+    is_android: bool,
+) -> bool {
+    (is_android && vendor_id == QUALCOMM_VENDOR_ID)
+        || (vendor_id == crate::present_policy::NVIDIA_VENDOR_ID
+            && !is_nvk
+            && driver_version < NVIDIA_MIN_MULTI_ENTRY_DRIVER_VERSION)
 }
 
 /// Returns `true` when multi-entry-point precompiled SPIR-V modules should be split into
 /// single-entry-point `VkShaderModule`s before pipeline creation.
 ///
-/// Proprietary Android Adreno Vulkan drivers (e.g. Adreno 660/710) can silently drop draws when a
-/// single SPIR-V module contains both vertex and fragment `OpEntryPoint`s with overlapping
-/// `Location` `OpVariable`s. Scoped to `target_os = "android"` so Linux Mesa Turnip (which shares
-/// vendor ID `0x5143`) and all other drivers keep the zero-copy shared-module path.
+/// - Proprietary Android Adreno Vulkan drivers (e.g. Adreno 660/710) can silently drop draws when
+///   a single SPIR-V module contains both vertex and fragment `OpEntryPoint`s with overlapping
+///   `Location` `OpVariable`s. Scoped to `target_os = "android"` so Linux Mesa Turnip (which
+///   shares vendor ID `0x5143`) keeps the zero-copy shared-module path.
+/// - Legacy proprietary NVIDIA Vulkan drivers prior to `495.44` (including the EOL Kepler
+///   `470.xx` branch such as `470.256.02`) confuse overlapping/unused `Input` `Location`
+///   `OpVariable`s across entry points in a single SPIR-V module and corrupt `Flat` interpolation
+///   qualifiers (causing integer varyings such as `spatial_id` to read as `0`; #13930). Mesa `NVK`
+///   and NVIDIA `>= 495.44` keep the zero-copy shared-module path.
 #[inline]
-pub(crate) const fn needs_separate_entry_points(vendor_id: u32) -> bool {
-    needs_separate_entry_points_for(vendor_id, cfg!(target_os = "android"))
+pub(crate) fn needs_separate_entry_points(
+    vendor_id: u32,
+    driver_version: u32,
+    adapter_info: &crate::AdapterInfo,
+) -> bool {
+    needs_separate_entry_points_for(
+        vendor_id,
+        driver_version,
+        crate::present_policy::is_nvidia_nvk(adapter_info),
+        cfg!(target_os = "android"),
+    )
 }
 
 #[inline]

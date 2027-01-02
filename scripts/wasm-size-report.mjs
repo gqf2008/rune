@@ -619,6 +619,7 @@ function measureChunkEntry(entry, manifestDir, brotliQuality = 11) {
         name: String(entry.name ?? file),
         file,
         hash: typeof entry.hash === 'string' ? entry.hash : null,
+        ...(typeof entry.tier === 'string' && entry.tier ? { tier: entry.tier } : {}),
         imports: Array.isArray(entry.imports) ? entry.imports.map(String) : [],
         split_points: Array.isArray(entry.split_points) ? entry.split_points.map(String) : [],
         sizes: { raw, gzip, brotli },
@@ -908,6 +909,34 @@ export function analyzeWasm(shippedBytes, namedBytes = shippedBytes, options = {
         .sort((a, b) => b.bytes - a.bytes || a.crate.localeCompare(b.crate))
         .map((c) => ({ ...c, share: fnShare(c.bytes) }));
 
+    const fileLabel = options.file ?? 'app_bg.wasm';
+    const maxFnBytes = options.maxFnBytes ?? null;
+    if (maxFnBytes !== null && (!Number.isInteger(maxFnBytes) || maxFnBytes <= 0)) {
+        throw new Error(`--max-fn-bytes must be > 0, got ${maxFnBytes}`);
+    }
+    const namedIndicesMatch = named.functions.length === shipped.functions.length
+        && named.importedFuncCount === shipped.importedFuncCount;
+    if (maxFnBytes !== null && named !== shipped && !namedIndicesMatch) {
+        throw new Error(
+            `--named function table mismatch for ${fileLabel}: `
+            + `shipped has ${shipped.functions.length} defined + ${shipped.importedFuncCount} imported, `
+            + `--named has ${named.functions.length} defined + ${named.importedFuncCount} imported`,
+        );
+    }
+    const shippedSorted = shipped.functions
+        .map((fn, idx) => {
+            const rawName = fn.rawName ?? (namedIndicesMatch ? named.functions[idx].rawName : null);
+            const name = rawName ? demangleRustSymbol(rawName) : `<unnamed#${fn.index}>`;
+            return {
+                index: fn.index,
+                name,
+                crate: rawName ? extractCrateName(name) : '<unnamed>',
+                bytes: fn.totalSize,
+            };
+        })
+        .sort((a, b) => b.bytes - a.bytes || a.index - b.index);
+    const maxFunctionBytes = shippedSorted.length > 0 ? shippedSorted[0].bytes : 0;
+
     const topFunctions = [...named.functions]
         .sort((a, b) => b.totalSize - a.totalSize || a.index - b.index)
         .slice(0, topFuncsLimit)
@@ -929,12 +958,13 @@ export function analyzeWasm(shippedBytes, namedBytes = shippedBytes, options = {
         : null;
 
     return {
-        file: options.file ?? 'app_bg.wasm',
+        file: fileLabel,
         sizes: { raw: shipped.byteLength, gzip: gzipBytes, brotli: brotliBytes },
         data_bytes: shipped.dataBytes,
         code_bytes: shipped.codeBytes,
         function_code_bytes: totalFuncCodeBytes,
         function_count: named.functions.length,
+        max_function_bytes: maxFunctionBytes,
         imported_function_count: named.importedFuncCount,
         named_function_count: namedFuncCount,
         has_name_section: named.hasNameSection,
@@ -948,6 +978,12 @@ export function analyzeWasm(shippedBytes, namedBytes = shippedBytes, options = {
         other_crates_functions: allCrates.slice(topCratesLimit).reduce((acc, c) => acc + c.functions, 0),
         text_full: textFull,
         top_functions: topFunctions,
+        ...(maxFnBytes !== null
+            ? {
+                max_fn_bytes_limit: maxFnBytes,
+                oversized_functions: shippedSorted.filter((fn) => fn.bytes > maxFnBytes),
+            }
+            : {}),
     };
 }
 
@@ -996,6 +1032,15 @@ export function formatTextReport(report, options = {}) {
             const brStr = r.sizes.brotli !== null ? fmtInt(r.sizes.brotli) : 'n/a';
             lines.push(`  ${r.name.padEnd(nameWidth)} ${r.file.padEnd(fileWidth)} ${fmtInt(r.sizes.raw).padStart(12)} ${brStr.padStart(12)}`);
         }
+        const interactiveRows = report.split.chunks.filter((r) => r.tier === 'interactive');
+        if (interactiveRows.length > 0) {
+            const intRaw = interactiveRows.reduce((acc, r) => acc + r.sizes.raw, 0);
+            const intBr = interactiveRows.every((r) => r.sizes.brotli !== null)
+                ? fmtInt(interactiveRows.reduce((acc, r) => acc + r.sizes.brotli, 0))
+                : 'n/a';
+            const intLabel = `tier:interactive (${interactiveRows.length})`;
+            lines.push(`  ${intLabel.padEnd(nameWidth)} ${''.padEnd(fileWidth)} ${fmtInt(intRaw).padStart(12)} ${intBr.padStart(12)}`);
+        }
         const totalLabel = `total (${report.split.totals.module_count} modules)`;
         const totalBr = report.split.totals.brotli !== null ? fmtInt(report.split.totals.brotli) : 'n/a';
         lines.push(`  ${totalLabel.padEnd(nameWidth)} ${''.padEnd(fileWidth)} ${fmtInt(report.split.totals.raw).padStart(12)} ${totalBr.padStart(12)}`);
@@ -1042,6 +1087,13 @@ export function formatTextReport(report, options = {}) {
             lines.push(`  ${fmtInt(fn.bytes).padStart(10)} ${fmtPct(fn.share).padStart(7)}  ${fn.name}`);
         }
     }
+    if (Array.isArray(report.oversized_functions) && report.oversized_functions.length > 0) {
+        const lim = report.max_fn_bytes_limit !== undefined ? ` (> ${fmtInt(report.max_fn_bytes_limit)} bytes)` : '';
+        lines.push('', `Oversized functions${lim}:`);
+        for (const fn of report.oversized_functions) {
+            lines.push(`  ${fmtInt(fn.bytes).padStart(10)}  ${fn.name}`);
+        }
+    }
     if (report.webgl) {
         lines.push('', formatTextReport(report.webgl, { twiggy: null }));
     }
@@ -1066,7 +1118,7 @@ function runCli(argv) {
     let rawSizeMode = false, rawSizePath = null;
     let wasmPath = null, namedPath = null, manifestPath = null, autoManifest = true;
     let webglWasmPath = null, webglNamedPath = null, webglManifestPath = null;
-    let json = false, topN = 20, useTwiggy = true;
+    let json = false, topN = 20, useTwiggy = true, maxFnBytes = null;
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === '--strip-name') { stripIn = argv[++i]; stripOut = argv[++i]; }
@@ -1122,6 +1174,19 @@ function runCli(argv) {
         else if (arg === '--json') json = true;
         else if (arg === '--top') topN = Math.max(1, Number.parseInt(argv[++i], 10) || 20);
         else if (arg === '--no-twiggy') useTwiggy = false;
+        else if (arg === '--max-fn-bytes' && i + 1 < argv.length) {
+            const raw = argv[++i];
+            if (!/^-?\d+$/.test(raw)) {
+                console.error(`invalid --max-fn-bytes value: ${raw}`);
+                process.exit(2);
+            }
+            const parsed = Number.parseInt(raw, 10);
+            if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+                console.error(`--max-fn-bytes must be > 0, got ${raw}`);
+                process.exit(2);
+            }
+            maxFnBytes = parsed;
+        }
         else { console.error(`unknown option: ${arg}`); process.exit(2); }
     }
 
@@ -1189,36 +1254,42 @@ function runCli(argv) {
         return;
     }
     if (!wasmPath) {
-        console.error('usage: wasm-size-report.mjs --wasm FILE [--named FILE] [--manifest FILE] [--webgl-wasm FILE] [--webgl-manifest FILE] [--json] [--top N]');
+        console.error('usage: wasm-size-report.mjs --wasm FILE [--named FILE] [--manifest FILE] [--webgl-wasm FILE] [--webgl-manifest FILE] [--max-fn-bytes N] [--json] [--top N]');
         process.exit(2);
     }
 
-    const shippedBytes = new Uint8Array(readFileSync(wasmPath));
     const effectiveNamedPath = namedPath || wasmPath;
-    const namedBytes = effectiveNamedPath === wasmPath ? shippedBytes : new Uint8Array(readFileSync(effectiveNamedPath));
-    const report = analyzeWasm(shippedBytes, namedBytes, { file: wasmPath, topCrates: topN, topFuncs: Math.min(topN, 15) });
-    let effectiveManifest = manifestPath;
-    if (!effectiveManifest && autoManifest) {
-        const sibling = join(dirname(wasmPath), 'split-manifest.json');
-        if (existsSync(sibling)) effectiveManifest = sibling;
-    }
-    if (effectiveManifest) {
-        report.split = analyzeSplitManifest(effectiveManifest, report);
-    }
-    if (webglWasmPath) {
-        const glShipped = new Uint8Array(readFileSync(webglWasmPath));
-        const effGlNamed = webglNamedPath || webglWasmPath;
-        const glNamed = effGlNamed === webglWasmPath ? glShipped : new Uint8Array(readFileSync(effGlNamed));
-        const glReport = analyzeWasm(glShipped, glNamed, { file: webglWasmPath, topCrates: topN, topFuncs: Math.min(topN, 15) });
-        let effGlManifest = webglManifestPath;
-        if (!effGlManifest && autoManifest) {
-            const sibling = join(dirname(webglWasmPath), 'split-manifest-webgl.json');
-            if (existsSync(sibling)) effGlManifest = sibling;
+    let report;
+    try {
+        const shippedBytes = new Uint8Array(readFileSync(wasmPath));
+        const namedBytes = effectiveNamedPath === wasmPath ? shippedBytes : new Uint8Array(readFileSync(effectiveNamedPath));
+        report = analyzeWasm(shippedBytes, namedBytes, { file: wasmPath, topCrates: topN, topFuncs: Math.min(topN, 15), maxFnBytes });
+        let effectiveManifest = manifestPath;
+        if (!effectiveManifest && autoManifest) {
+            const sibling = join(dirname(wasmPath), 'split-manifest.json');
+            if (existsSync(sibling)) effectiveManifest = sibling;
         }
-        if (effGlManifest) {
-            glReport.split = analyzeSplitManifest(effGlManifest, glReport);
+        if (effectiveManifest) {
+            report.split = analyzeSplitManifest(effectiveManifest, report);
         }
-        report.webgl = glReport;
+        if (webglWasmPath) {
+            const glShipped = new Uint8Array(readFileSync(webglWasmPath));
+            const effGlNamed = webglNamedPath || webglWasmPath;
+            const glNamed = effGlNamed === webglWasmPath ? glShipped : new Uint8Array(readFileSync(effGlNamed));
+            const glReport = analyzeWasm(glShipped, glNamed, { file: webglWasmPath, topCrates: topN, topFuncs: Math.min(topN, 15), maxFnBytes });
+            let effGlManifest = webglManifestPath;
+            if (!effGlManifest && autoManifest) {
+                const sibling = join(dirname(webglWasmPath), 'split-manifest-webgl.json');
+                if (existsSync(sibling)) effGlManifest = sibling;
+            }
+            if (effGlManifest) {
+                glReport.split = analyzeSplitManifest(effGlManifest, glReport);
+            }
+            report.webgl = glReport;
+        }
+    } catch (err) {
+        console.error(`error: ${err.message}`);
+        process.exit(1);
     }
     const twiggy = useTwiggy ? tryRunTwiggy(effectiveNamedPath, Math.min(topN, 15)) : null;
 
@@ -1226,6 +1297,19 @@ function runCli(argv) {
         process.stdout.write(`${JSON.stringify(twiggy ? { ...report, twiggy } : report, null, 2)}\n`);
     } else {
         process.stdout.write(`${formatTextReport(report, { twiggy })}\n`);
+    }
+
+    if (maxFnBytes !== null) {
+        const violations = [];
+        for (const fn of report.oversized_functions ?? []) violations.push([report.file, fn]);
+        for (const fn of report.webgl?.oversized_functions ?? []) violations.push([report.webgl.file, fn]);
+        if (violations.length > 0) {
+            console.error(`error: ${violations.length} function(s) exceed --max-fn-bytes=${maxFnBytes}:`);
+            for (const [vfile, fn] of violations.slice(0, 10)) {
+                console.error(`  ${fmtInt(fn.bytes)} B  ${fn.name} (${vfile})`);
+            }
+            process.exit(1);
+        }
     }
 }
 

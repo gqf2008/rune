@@ -35,11 +35,12 @@
 }
 
 /// Maps Android's `WindowManager.isCrossWindowBlurEnabled()` (API 31+) to Rune's
-/// `reduced_transparency` preference: `Some(false)` (window-level blurs disabled) maps to `true`,
-/// while `Some(true)` (blurs enabled) and `None` (API < 31 or unavailable) map to `false`.
+/// `reduced_transparency` preference. Cross-window blur only controls whether windows may blur
+/// content behind them (and is disabled by battery saver or on unsupported devices), so it never
+/// counts as an accessibility request to disable in-window `backdrop_blur`.
 #[cfg(any(test, feature = "test-hooks", target_os = "android"))]
-#[doc(hidden)] pub fn android_cross_window_blur_is_reduced(blur_enabled: Option<bool>) -> bool {
-    blur_enabled == Some(false)
+#[doc(hidden)] pub fn android_cross_window_blur_is_reduced(_blur_enabled: Option<bool>) -> bool {
+    false
 }
 
 #[cfg(target_os = "android")]

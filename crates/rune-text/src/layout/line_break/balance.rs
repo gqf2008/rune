@@ -21,6 +21,7 @@ fn emergency_count(target: &BrokenParagraph) -> usize {
 
 /// Re-breaks an already-greedily-broken `target` at the narrowest width that keeps its greedy line
 /// count (up to [`TextWrap::BALANCE_MAX_LINES`]), leaving alignment anchored to `max_width`.
+#[cold] #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_balance(
     scratch: &mut EngineScratch,

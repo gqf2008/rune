@@ -210,8 +210,9 @@ fn spec_is_eligible(
 }
 
 impl TextSystem {
+    #[inline] pub(super) fn has_stream_append_slot(&self) -> bool { self.stream_append.slots.iter().any(Option::is_some) }
     /// Records an eligible non-secret multi-run styled/isolate layout in [`Self::stream_append`].
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn record_stream_append_slot(
         &mut self,
         spec: &TextInput<'_>,
@@ -340,7 +341,7 @@ impl TextSystem {
 
     /// Attempts incremental tail-shaping and Stage-2 tail line-breaking for a pure append onto a
     /// previously cached long multi-run paragraph.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn try_layout_stream_append(
         &mut self,
         spec: &TextInput<'_>,
@@ -473,6 +474,7 @@ impl TextSystem {
         if self.shaped_epoch != epoch_before
             || self.font_state.fonts.mutation_epoch() != font_epoch_before
         {
+            self.flush_font_effects();
             return None;
         }
 

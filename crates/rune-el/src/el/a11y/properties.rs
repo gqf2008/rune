@@ -478,4 +478,23 @@ impl El {
         }
         self
     }
+
+    /// Opts this control into interactive export in a web static first frame (`--html` or
+    /// `Runtime::snapshot_static_html`).
+    ///
+    /// Buttons (and other pressable controls) export as native `<button type="button">` elements,
+    /// and non-secure text fields export as `<input>` or `<textarea>` with their placeholder,
+    /// current value, and accessible label, each tagged with `data-rune-key` so presses, key
+    /// presses, typed text, selection, and focus captured before wasm starts hand over to the live
+    /// runtime. [`El::secure`] elements and subtrees stay unconditionally excluded. Handlers can
+    /// detect replayed input with [`Tx::from_static_replay`](crate::Tx::from_static_replay).
+    pub fn static_interactive(mut self) -> Self {
+        self.set_a11y_flag(
+            true,
+            PresetId::StaticInteractive,
+            A11yMore::static_interactive,
+            A11yMore::set_static_interactive,
+        );
+        self
+    }
 }

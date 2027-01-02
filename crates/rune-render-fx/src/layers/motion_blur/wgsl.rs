@@ -160,6 +160,8 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 pub const WGSL: &str = crate::fx_wgsl::MOTION_BLUR;
 
 /// Complete WGSL source (`clip.wgsl` + [`WGSL`]) compiled for shutter motion-blur layer composites.
+#[cold]
+#[inline(never)]
 pub fn source() -> String {
-    crate::fx_wgsl::clip_with(WGSL)
+    crate::fx_wgsl::clip_with(core::hint::black_box(WGSL))
 }

@@ -35,6 +35,7 @@ pub(crate) use shared_window::downcast_shared_window_requests;
     #[doc(hidden)] pub families: (&'static str, &'static str),
     #[doc(hidden)] pub srgb_blend: bool,
     #[doc(hidden)] pub test_id_attribute: Option<String>,
+    #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
     #[doc(hidden)] pub web_automation: bool,
     #[doc(hidden)] pub keep_awake: bool,
     #[doc(hidden)] pub inhibit_shortcuts: bool,

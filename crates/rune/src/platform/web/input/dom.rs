@@ -256,6 +256,7 @@ impl Running {
     /// bridge, bypassing `JSON.stringify`, `Zeroizing<String>`, and `rune_json::parse_owned`.
     pub(super) fn input_fast_event(&mut self, tag: u8, arg0: u32, x: f32, y: f32, window: &Arc<Window>) -> bool {
         if matches!(self.draw, Draw::TerminalFailed) { return false; }
+        self.flush_deferred_a11y_before_input();
         match tag {
             FAST_MODS => self.apply_mods_bits(arg0),
             FAST_POINTER_CANCEL => self.apply_pointer_cancel(arg0 != 0, window),
@@ -390,6 +391,7 @@ impl Running {
     /// when it moves the band (the browser's compositor scrolls the pixels Rune already drew).
     pub(in crate::platform::web) fn input_event(&mut self, event: &mut rune_json::Value, window: &Arc<Window>) -> bool {
         if matches!(self.draw, Draw::TerminalFailed) { return false; }
+        self.flush_deferred_a11y_before_input();
         let focus_ev = (event["kind"].as_str() == Some("focus"))
             .then(|| event["focused"].as_bool().unwrap_or(false));
         if let Some(focused) = focus_ev {
@@ -718,9 +720,9 @@ impl Running {
                 activate = self.app.web_key(event);
                 if is_nv_key && !activate { return false; }
             }
-            Some("a11y_press" | "a11y_link" | "a11y_custom" | "a11y_value") => {
+            Some("a11y_press" | "a11y_link" | "a11y_custom" | "a11y_value" | "a11y_focus") => {
                 let _ = self.app.rt_mut().web_a11y_action(event);
-                a11y_press = matches!(event["kind"].as_str(), Some("a11y_press" | "a11y_custom" | "a11y_value"));
+                a11y_press = matches!(event["kind"].as_str(), Some("a11y_press" | "a11y_custom" | "a11y_value" | "a11y_focus"));
                 flush_a11y = true;
             }
             // The page's menu (`showMenu`) was picked from or dismissed.

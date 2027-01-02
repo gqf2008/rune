@@ -229,6 +229,16 @@ impl Tx {
         self.by_keys
     }
 
+    /// Whether this handler is running for input captured on a web static first frame
+    /// ([`El::static_interactive`]) and replayed once the runtime started.
+    ///
+    /// Apps can check this to ignore or defer a queued press they cannot safely honour yet (for
+    /// example, before remote state finishes loading). Always `false` for live input and on native
+    /// platforms.
+    pub fn from_static_replay(&self) -> bool {
+        self.cold().is_some_and(|cold| cold.static_replay)
+    }
+
     /// The [`El::selectable`] text selection as this event arrived: the texts it covers with
     /// their selected ranges, the text as copying takes it, and whether collection across unbuilt
     /// virtual rows hit its cap ([`TextSelection::truncated`](crate::TextSelection::truncated)).

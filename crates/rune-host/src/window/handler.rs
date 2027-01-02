@@ -299,7 +299,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
             let slot = match &event {
                 WakeEvent::DisplayTick(_) => return,
                 WakeEvent::App(i) | WakeEvent::Live(i) | WakeEvent::Window(i, _) | WakeEvent::ReleaseFirstPresent(i) | WakeEvent::Focus(i) | WakeEvent::Flash(i, _)
-                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::OuterFrame(i, _, _) | WakeEvent::Zoom(i) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ClickThrough(i, _) | WakeEvent::CollectionBehavior(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::WindowTransparent(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::InhibitShortcuts(i, _) | WakeEvent::SystemChrome(i, _) | WakeEvent::Place(i, _) | WakeEvent::FullScreen(i, _) | WakeEvent::Frame(i, _) | WakeEvent::Opacity(i, _) | WakeEvent::BindOpacity(i, _)
+                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::OuterFrame(i, _, _) | WakeEvent::Zoom(i) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ClickThrough(i, _) | WakeEvent::CollectionBehavior(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::WindowTransparent(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::DrawWhileCovered(i, _) | WakeEvent::InhibitShortcuts(i, _) | WakeEvent::SystemChrome(i, _) | WakeEvent::Place(i, _) | WakeEvent::FullScreen(i, _) | WakeEvent::Frame(i, _) | WakeEvent::Opacity(i, _) | WakeEvent::BindOpacity(i, _)
                     | WakeEvent::A11y(i) | WakeEvent::FrameSlot(i, _) | WakeEvent::GpuReady(i) | WakeEvent::ResizeSync(i) | WakeEvent::Paste(i) | WakeEvent::EdrChanged(i) => *i,
                 WakeEvent::Reopen => {
                     #[cfg(target_os = "macos")]
@@ -496,6 +496,9 @@ impl ApplicationHandler<WakeEvent> for Windows {
             {
                 this.session_lock.poll(event_loop);
             }
+            if app_drag::has_pending_resume() {
+                app_drag::flush_pending_resume(&mut this.hosts, &this.focus_order);
+            }
             if let Some(Some(host)) = this.hosts.get_mut(slot) {
                 // Startup spans: each of the first wakes the GPU thread sends (made, a quiet frame,
                 // the hand-over frame done), timed on the UI thread. The `gpu.window.*` marks that
@@ -515,6 +518,9 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 {
                     crate::marks::span_end(gpu_wake, names);
                 }
+            }
+            if app_drag::has_pending_resume() {
+                app_drag::flush_pending_resume(&mut this.hosts, &this.focus_order);
             }
             this.cleanup(event_loop);
         });
@@ -576,7 +582,14 @@ impl ApplicationHandler<WakeEvent> for Windows {
             {
                 this.focus_order.promote(slot);
             }
+            if app_drag::has_pending_resume() {
+                app_drag::flush_pending_resume(&mut this.hosts, &this.focus_order);
+            }
             let was_app_dragging = crate::app_drag::is_globally_active();
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+            if !was_app_dragging {
+                app_drag::clear_ungrabbed_x11_drag();
+            }
             let moved_pos = match &event {
                 WindowEvent::CursorMoved { position, .. } => Some(*position),
                 _ => None,
@@ -601,6 +614,10 @@ impl ApplicationHandler<WakeEvent> for Windows {
                         slot,
                         app_drag::DragRouteEvent::Release,
                     ),
+                    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+                    WindowEvent::CursorLeft { .. } if app_drag::has_ungrabbed_x11_drag() => {
+                        app_drag::route_x11_ungrabbed_leave(&mut this.hosts, &this.focus_order)
+                    }
                     _ => app_drag::DragRouteOutcome { skip_source_event: false, wake_pending: false },
                 }
             } else {

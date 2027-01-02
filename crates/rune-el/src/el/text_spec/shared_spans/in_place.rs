@@ -78,7 +78,7 @@ impl SharedSpans {
 
     /// Returns the glyph [`Color`](crate::Color) covering the full UTF-8 byte range `start..end`,
     /// if any, for both full [`Span`]s and compact [`ColorSpan`]s.
-    #[inline] #[cfg_attr(not(any(feature = "static-html-snapshot", test)), allow(dead_code))]
+    #[inline] #[cfg_attr(not(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test)), allow(dead_code))]
     #[doc(hidden)] pub fn color_in_range(&self, start: usize, end: usize) -> Option<crate::Color> {
         let a = u32::try_from(start).ok()?;
         let b = u32::try_from(end).ok()?;

@@ -240,6 +240,9 @@ fn route_cross_window_app_drag_impl(
         return DragRouteOutcome { skip_source_event: false, wake_pending: false };
     };
 
+    if matches!(event, DragRouteEvent::Move(_)) {
+        snapshot_resume_windows(hosts);
+    }
     let candidates: Vec<DragTargetCandidate> = hosts
         .iter()
         .enumerate()
@@ -296,6 +299,10 @@ fn route_cross_window_app_drag_impl(
                 .get_mut(source_slot)
                 .and_then(Option::as_mut)
                 .is_some_and(|s| s.handoff_app_drag_to_os(pos));
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+            if handed_off {
+                clear_ungrabbed_x11_drag();
+            }
             if !handed_off && let Some(Some(source)) = hosts.get_mut(source_slot) {
                 source.track_covered_app_drag_move(pos);
             }
@@ -316,4 +323,202 @@ fn route_cross_window_app_drag_impl(
             DragRouteOutcome { skip_source_event: finished, wake_pending: finished }
         }
     }
+}
+
+/// Pointer state sampled when a suspended in-app payload drag resumes after an OS drag excursion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)] pub struct ResumePointer {
+    /// Current desktop physical pixel coordinates, when available.
+    pub screen: Option<(i32, i32)>,
+    /// Whether the primary mouse button is still held after cancelling the OS drag.
+    pub button_held: bool,
+    /// OS-queried frontmost native window under `screen`.
+    pub os_top: OsTopWindow,
+}
+
+rune_core::tls::thread_local! {
+    static RESUME_WINDOWS: std::cell::RefCell<Vec<rune_transfer::drag_out::ResumeWindowRect>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static PENDING_RESUME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+rune_core::tls::thread_local! {
+    static X11_UNGRABBED_DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Refreshes the UI-thread snapshot of visible Rune window viewports eligible for
+/// [`DragItem::resume_in_app`](rune_transfer::drag_out::DragItem::resume_in_app). Reuses the
+/// existing buffer so steady-state drag moves do not allocate.
+#[doc(hidden)] pub fn snapshot_resume_windows(hosts: &[Option<Box<dyn AnyHost>>]) {
+    RESUME_WINDOWS.with(|slot| {
+        let mut out = slot.borrow_mut();
+        out.clear();
+        out.extend(hosts.iter().filter_map(|h| h.as_ref()?.app_drag_resume_rect()));
+    });
+}
+
+/// Inserts or updates a single window's rect in the resume snapshot (ensuring explicit
+/// `Tx::handoff_drag_out` calls always include the source window's latest geometry).
+#[doc(hidden)] pub fn upsert_resume_window(rect: rune_transfer::drag_out::ResumeWindowRect) {
+    RESUME_WINDOWS.with(|slot| {
+        let mut out = slot.borrow_mut();
+        if let Some(existing) = out.iter_mut().find(|r| r.native_id == rect.native_id) {
+            *existing = rect;
+        } else {
+            out.push(rect);
+        }
+    });
+}
+
+/// Builds a [`ResumeGate`](rune_transfer::drag_out::ResumeGate) from the latest visible-window
+/// snapshot, returning `None` if no eligible window rect is recorded.
+#[doc(hidden)] pub fn build_resume_gate(
+    started_outside: bool,
+) -> Option<rune_transfer::drag_out::ResumeGate> {
+    let windows = RESUME_WINDOWS.with(|slot| slot.borrow().clone());
+    (!windows.is_empty()).then(|| rune_transfer::drag_out::ResumeGate::new(windows, started_outside))
+}
+
+/// Marks that an OS drag excursion ended with `DragOutcome::Resumed` and awaits host-level
+/// pointer re-capture and cursor routing.
+#[inline]
+#[doc(hidden)] pub fn note_pending_resume() {
+    PENDING_RESUME.with(|c| c.set(true));
+}
+
+/// Fast lock-free check for a pending `DragOutcome::Resumed` host handback.
+#[inline]
+#[doc(hidden)] pub fn has_pending_resume() -> bool {
+    PENDING_RESUME.with(std::cell::Cell::get)
+}
+
+/// Resumes any suspended in-app payload drag whose OS excursion ended with `DragOutcome::Resumed`,
+/// re-captures pointer input on the source window where supported, and routes the current pointer
+/// position (or an immediate release if the primary button came up during the handback).
+#[doc(hidden)] pub fn flush_pending_resume(
+    hosts: &mut [Option<Box<dyn AnyHost>>],
+    focus_order: &FocusOrder,
+) {
+    if !PENDING_RESUME.with(|c| c.replace(false)) {
+        return;
+    }
+    let mut resumed: Option<(usize, ResumePointer)> = None;
+    for (slot, host) in hosts.iter_mut().enumerate() {
+        if let Some(host) = host.as_mut()
+            && let Some(info) = host.resume_suspended_app_drag()
+        {
+            resumed = Some((slot, info));
+            break;
+        }
+    }
+    let Some((source_slot, info)) = resumed else { return };
+    snapshot_resume_windows(hosts);
+    match info.screen {
+        Some((sx, sy)) => {
+            let candidates: Vec<DragTargetCandidate> = hosts
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, host)| host.as_ref()?.app_drag_target_candidate(slot, sx, sy))
+                .collect();
+            let target = resolve_drag_target(&candidates, info.os_top, focus_order.slots());
+            if info.button_held {
+                if let DragTarget::Window(slot) = target
+                    && let Some(Some(host)) = hosts.get_mut(slot)
+                {
+                    let _ = host.deliver_cross_window_app_drag(sx, sy, false);
+                }
+            } else {
+                let delivered = match target {
+                    DragTarget::Window(slot) => hosts
+                        .get_mut(slot)
+                        .and_then(Option::as_mut)
+                        .is_some_and(|h| h.deliver_cross_window_app_drag(sx, sy, true)),
+                    DragTarget::OwnWindowChrome | DragTarget::Outside => false,
+                };
+                if !delivered && let Some(Some(source)) = hosts.get_mut(source_slot) {
+                    let outside = matches!(target, DragTarget::Outside);
+                    let _ = source.finish_covered_app_drag_release(outside, outside.then_some((sx, sy)));
+                }
+            }
+        }
+        None if !info.button_held => {
+            if let Some(Some(source)) = hosts.get_mut(source_slot) {
+                let _ = source.finish_covered_app_drag_release(false, None);
+            }
+        }
+        None => {}
+    }
+    for host in hosts.iter_mut().flatten() {
+        host.wake_if_app_drag_pending();
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+#[inline]
+#[doc(hidden)] pub fn note_ungrabbed_x11_drag() {
+    X11_UNGRABBED_DRAG.with(|c| c.set(true));
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+#[inline]
+#[doc(hidden)] pub fn clear_ungrabbed_x11_drag() {
+    X11_UNGRABBED_DRAG.with(|c| c.set(false));
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+#[inline]
+#[doc(hidden)] pub fn has_ungrabbed_x11_drag() -> bool {
+    X11_UNGRABBED_DRAG.with(std::cell::Cell::get)
+}
+
+/// On X11, after an XDND worker ungrabs the pointer to resume an in-app drag, the original
+/// implicit button-press grab is gone; leaving a Rune window a second time arrives as `CursorLeft`
+/// rather than an out-of-bounds `CursorMoved`. Queries the root pointer to either re-handoff to
+/// XDND (when button 1 stays held outside every visible Rune window) or conclude a release.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+#[doc(hidden)] pub fn route_x11_ungrabbed_leave(
+    hosts: &mut [Option<Box<dyn AnyHost>>],
+    focus_order: &FocusOrder,
+) -> DragRouteOutcome {
+    let sample = hosts.iter().enumerate().find_map(|(slot, h)| {
+        let (sx, sy, held, local_pos) = h.as_ref()?.x11_app_drag_pointer()?;
+        Some((slot, sx, sy, held, local_pos))
+    });
+    let Some((source_slot, sx, sy, held, local_pos)) = sample else {
+        return DragRouteOutcome { skip_source_event: false, wake_pending: false };
+    };
+    let candidates: Vec<DragTargetCandidate> = hosts
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, host)| host.as_ref()?.app_drag_target_candidate(slot, sx, sy))
+        .collect();
+    let target = resolve_drag_target(&candidates, OsTopWindow::Unsupported, focus_order.slots());
+    if !held {
+        clear_ungrabbed_x11_drag();
+        let delivered = match target {
+            DragTarget::Window(slot) => hosts
+                .get_mut(slot)
+                .and_then(Option::as_mut)
+                .is_some_and(|h| h.deliver_cross_window_app_drag(sx, sy, true)),
+            DragTarget::OwnWindowChrome | DragTarget::Outside => false,
+        };
+        if !delivered && let Some(Some(source)) = hosts.get_mut(source_slot) {
+            let outside = matches!(target, DragTarget::Outside);
+            let _ = source.finish_covered_app_drag_release(outside, outside.then_some((sx, sy)));
+        }
+        return DragRouteOutcome { skip_source_event: false, wake_pending: true };
+    }
+    if matches!(target, DragTarget::Outside) {
+        snapshot_resume_windows(hosts);
+        let handed_off = hosts
+            .get_mut(source_slot)
+            .and_then(Option::as_mut)
+            .is_some_and(|s| s.handoff_app_drag_to_os(local_pos));
+        if handed_off {
+            clear_ungrabbed_x11_drag();
+        }
+        return DragRouteOutcome { skip_source_event: false, wake_pending: handed_off };
+    }
+    DragRouteOutcome { skip_source_event: false, wake_pending: false }
 }

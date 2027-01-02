@@ -52,6 +52,7 @@ impl Host {
         self.apply_tx_size_limits();
         self.apply_tx_aspect_ratio();
         self.apply_tx_keep_awake();
+        self.apply_tx_draw_while_covered();
         self.apply_tx_inhibit_shortcuts();
         self.apply_tx_system_chrome();
 

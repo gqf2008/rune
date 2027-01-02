@@ -240,3 +240,56 @@ test('checked-in perf/wasm-size-baseline.json is valid and catches +100 KiB in r
     assert.equal(grown.ok, false);
     assert.ok(grown.regressions.some((r) => r.kind === 'crate' && r.name === 'rune_runtime_paint' && r.delta === 102_400));
 });
+
+test('enforces max_function_bytes threshold and renders largest functions in markdown', () => {
+    const baseline = buildBaseline(makeReport(), {
+        packageName: 'kit-gallery',
+        thresholds: { maxGrowthPct: 2, maxGrowthBytes: 16_384, maxFunctionBytes: 32_768 },
+    });
+    assert.equal(baseline.thresholds.max_function_bytes, 32_768);
+
+    const okReport = {
+        ...makeReport(),
+        max_function_bytes: 30_000,
+        top_functions: [
+            { index: 1, name: 'rune_runtime::apply', crate: 'rune_runtime', bytes: 30_000, share: 0.01 },
+        ],
+    };
+    const okRes = compareAgainstBaseline(okReport, baseline);
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(okRes.oversizedFunctions, []);
+    assert.match(formatComparisonMarkdown(okRes), /Largest functions/);
+    assert.match(formatComparisonMarkdown(okRes), /rune_runtime::apply/);
+
+    const bigReport = {
+        ...makeReport(),
+        max_function_bytes: 42_000,
+        top_functions: [
+            { index: 1, name: 'rune_runtime::apply', crate: 'rune_runtime', bytes: 42_000, share: 0.02 },
+            { index: 2, name: 'rune_runtime::small', crate: 'rune_runtime', bytes: 12_000, share: 0.005 },
+        ],
+    };
+    const failRes = compareAgainstBaseline(bigReport, baseline);
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.oversizedFunctions.length, 1);
+    assert.equal(failRes.oversizedFunctions[0].name, 'rune_runtime::apply');
+    assert.match(formatComparisonText(failRes), /Functions over 32,768 B \(1\):/);
+    assert.match(formatComparisonMarkdown(failRes), /Functions over 32,768 B/);
+
+    // CLI --max-fn-bytes override and validation.
+    const dir = mkdtempSync(join(tmpdir(), 'rune-ratchet-maxfn-'));
+    try {
+        const repPath = join(dir, 'report.json');
+        const basePath = join(dir, 'baseline.json');
+        writeFileSync(repPath, JSON.stringify(bigReport));
+        writeFileSync(basePath, JSON.stringify(buildBaseline(makeReport())));
+        const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+        assert.equal(run(['--report', repPath, '--baseline', basePath, '--max-fn-bytes', '50000']).status, 0);
+        const fail = run(['--report', repPath, '--baseline', basePath, '--max-fn-bytes', '32768']);
+        assert.equal(fail.status, 1);
+        assert.match(fail.stdout, /rune_runtime::apply/);
+        assert.equal(run(['--report', repPath, '--baseline', basePath, '--max-fn-bytes', '0']).status, 2);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

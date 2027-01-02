@@ -499,11 +499,21 @@ impl TextSystem {
         } else {
             self.family_stacks.take_scratch()
         };
-        let l = self.layout_with_scratch(
+        let was_inter_pending = self.font_state.embedded_inter_pending;
+        let mut l = self.layout_with_scratch(
             spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
             allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
             cache, no_inline_extras, shape_key, key, g, &mut scratch, prev_hint,
         );
+        if was_inter_pending && !self.font_state.embedded_inter_pending {
+            self.flush_font_effects();
+            scratch.clear_for_reuse();
+            l = self.layout_with_scratch(
+                spec, scale, max_width, align, keep, no_wrap_analysis, stamp_id,
+                allow_keyboard_route, byte_order, base, has_indented_blocks, fit, pretty,
+                cache, no_inline_extras, shape_key, key, g, &mut scratch, None,
+            );
+        }
         if keep != Keep::Secret {
             self.family_stacks.put_scratch(scratch);
         }

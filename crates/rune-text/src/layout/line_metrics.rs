@@ -153,6 +153,7 @@ fn line_primary_metrics(
 /// trimmed paragraph has no shaped runs (empty text), so [`apply_text_box_trim`] uses the real
 /// font's ascent, descent, cap height, and x-height instead of the `0.8` / `0.2` fallback.
 /// Untrimmed empty paragraphs never call this, keeping their `font_metrics` capacity at zero.
+#[cold] #[inline(never)]
 pub(crate) fn seed_empty_trim_metrics(
     target: &mut BrokenParagraph,
     fonts: &crate::fonts::collection::FontCollection,
@@ -291,6 +292,7 @@ pub fn trimmed_height_to_line(
 /// Shifts every line's coordinates by `-top_trim` so measured height, `first_baseline`, painting,
 /// and hit testing all follow the trimmed box while glyphs extending past the trimmed edges remain
 /// unclipped.
+#[cold] #[inline(never)]
 pub(crate) fn apply_text_box_trim(
     target: &mut BrokenParagraph,
     trim: TextBoxTrim,

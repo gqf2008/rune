@@ -471,7 +471,7 @@ impl PaintContentTextFieldCoreExt for RuntimeCore {
         self.paint_selectable_text_inner(leaf, super::super::SelRanges::Unsorted(sel_ranges), mark_ranges);
     }
 
-    fn paint_highlight_carets(&mut self, leaf: &TextLeaf) {
+    #[cold] #[inline(never)] fn paint_highlight_carets(&mut self, leaf: &TextLeaf) {
         let &TextLeaf { i, s, tk, o, srgb, r, origin, gliding, clip, fade, .. } = leaf;
         if o <= 0.0 {
             return;
@@ -518,7 +518,7 @@ impl PaintContentTextFieldCoreExt for RuntimeCore {
         }
     }
 
-    fn paint_text_carets(&mut self, leaf: &TextLeaf) {
+    #[inline(never)] fn paint_text_carets(&mut self, leaf: &TextLeaf) {
         self.paint_highlight_carets(leaf);
         let &TextLeaf { i, s, tk, o, srgb, color, clip, fade, loop_vis, caret, ca_caret_eligible, caret_mark, .. } = leaf;
         let Some((c, blink_alpha, style)) = self.resolve_caret_paint(i, color, clip, caret) else {

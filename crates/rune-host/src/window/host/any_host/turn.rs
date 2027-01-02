@@ -202,7 +202,7 @@ impl Host {
 
     #[doc(hidden)] pub fn terminate_in_turn(&mut self) {
         self.shutdown_stall_present();
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         self.reset_frame_hold();
         self.app.clear_menu_focus();
         self.peer_guard = None;

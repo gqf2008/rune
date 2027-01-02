@@ -587,8 +587,33 @@ pub(super) fn dispatch_shared_event<S: 'static>(
                 return false;
             };
             let unhandled = (is_plain_escape && dismiss_on_escape).then_some(Unhandled::Close);
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut candidate_key = if pressed && !(is_plain_escape && dismiss_on_escape) {
+                logical
+                    .as_ref()
+                    .filter(|ev| !matches!(ev.key, Key::Modifier { .. }))
+                    .map(|ev| crate::runtime::api::shared_popup::ForwardedKeymapKey {
+                        ev: ev.clone(),
+                        physical_key: physical,
+                        key_base: None,
+                        modifier_state,
+                        repeat,
+                        editable: false,
+                    })
+            } else {
+                None
+            };
             let res = with_taken_content(state, get_host, id, |s, content| {
                 let m1 = content.ensure_laid_out_shared(s, rect, scale, dark, srgb, now);
+                #[cfg(not(target_arch = "wasm32"))]
+                let editable = if candidate_key.is_some() {
+                    content.core_mut().begin_shared_popup_key();
+                    content.core().text_focused()
+                } else {
+                    false
+                };
+                #[cfg(target_arch = "wasm32")]
+                let editable = false;
                 let (queued, m2) = content.keyboard_key_shared(
                     s,
                     PopupKeyDispatch {
@@ -604,11 +629,27 @@ pub(super) fn dispatch_shared_event<S: 'static>(
                         unhandled,
                     },
                 );
-                (queued, m1 || m2)
+                (queued, m1 || m2, editable)
             });
             match res {
-                Some((true, m)) => finish_shared_input(state, get_host, id, rect, scale, now, m),
-                Some((false, m)) => {
+                Some((true, m, editable)) => {
+                    let m = finish_shared_input(state, get_host, id, rect, scale, now, m);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if let Some(key) = candidate_key.as_mut() {
+                            key.editable = editable;
+                        }
+                        super::focus::maybe_forward_unhandled_keymap_key(
+                            get_host(state),
+                            id,
+                            candidate_key,
+                        );
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = editable;
+                    m
+                }
+                Some((false, m, _)) => {
                     if is_plain_escape && dismiss_on_escape {
                         get_host(state).dismiss(id, PopupDismissReason::Escape);
                     }

@@ -707,3 +707,155 @@ fn embedded_sans_only_with_custom_mono_omits_plex_and_latches_inter_demand() {
     let _ = ts.layout_rich("Hello \u{1EBF}", &[], sans, 2.0, None);
     assert!(demand.is_requested(), "uncovered U+1EBF under Inter must latch full-Inter demand");
 }
+
+/// Builds an isolated native `TextSystem` matching web's deferred cut-Inter boot path:
+/// `register_web_boot_fonts_with` registers `fonts` without eagerly inserting cut-Inter when
+/// `fonts` is non-empty, then `maybe_materialize_embedded_inter_for_sans_slot` runs just like
+/// `TextSystem::finish_new`.
+fn deferred_web_text_system(
+    fonts: &[&'static [u8]],
+    families: (&str, &str),
+    async_cut_split: bool,
+) -> (
+    TextSystem,
+    Arc<crate::fonts::full_faces::EmbeddedInterDemand>,
+    Option<Arc<crate::fonts::full_faces::EmbeddedInterDemand>>,
+) {
+    let mut ts = TextSystem::with_config(
+        FontConfig::new()
+            .bundled_fonts(false)
+            .families(families.0, families.1)
+            .system_fonts(false),
+    );
+    let (_registered, has_embedded_inter) =
+        crate::fonts::default_fonts::register_web_boot_fonts_with(
+            &mut ts.font_state.fonts,
+            &mut ts.font_state.family_aliases,
+            fonts,
+            &[],
+            true,
+            false,
+        );
+    ts.font_state.has_embedded_inter = has_embedded_inter;
+    ts.font_state.embedded_inter_pending = has_embedded_inter
+        && ts.font_state.family_aliases.resolve_id(&ts.font_state.fonts, "Inter").is_none();
+    let (sans, mono) =
+        crate::fonts::web_fallback::web_slot_families(families.0, families.1, true, false);
+    ts.sans = sans;
+    ts.mono = mono;
+    let full_demand = Arc::new(crate::fonts::full_faces::EmbeddedInterDemand::new());
+    ts.font_state.local_embedded_inter = Some(Arc::clone(&full_demand));
+    let cut_demand = async_cut_split.then(|| {
+        let d = Arc::new(crate::fonts::full_faces::EmbeddedInterDemand::new());
+        ts.font_state.local_cut_inter = Some(Arc::clone(&d));
+        d
+    });
+    if ts.font_state.maybe_materialize_embedded_inter_for_sans_slot() {
+        ts.flush_font_effects();
+    }
+    ts.drop_shaped();
+    (ts, full_demand, cut_demand)
+}
+
+fn layout_uses_cut_inter(layout: &crate::engine::BrokenParagraph) -> bool {
+    layout.lines().any(|line| {
+        line.items().any(|item| match item {
+            PositionedItem::GlyphRun(gr) => {
+                crate::fonts::default_fonts::is_embedded_inter_blob_id(gr.run().font().blob.id())
+            }
+            _ => false,
+        })
+    })
+}
+
+#[test]
+fn deferred_cut_inter_stays_unregistered_for_custom_ui_font_until_first_fallback() {
+    let (mut ts, full_demand, _) =
+        deferred_web_text_system(&[GEIST], ("Geist", "Geist"), false);
+    assert!(ts.font_state.has_embedded_inter);
+    assert!(ts.font_state.embedded_inter_pending);
+    assert!(ts.font_state.fonts.family_id("Inter").is_none());
+
+    let sans = TextStyle::new(14.0, 400.0).family(Family::Sans);
+    let _ = ts.layout_rich("Hello, Geist! 0123456789", &[], sans, 2.0, None);
+    assert!(ts.font_state.embedded_inter_pending, "covered ASCII must not register cut-Inter");
+    assert!(ts.font_state.fonts.family_id("Inter").is_none());
+    assert!(!full_demand.is_requested());
+
+    // Uncovered CJK is outside cut-Inter's subset, so it must not trigger cut-Inter or full Inter.
+    let _ = ts.layout_rich("你好世界", &[], sans, 2.0, None);
+    assert!(ts.font_state.embedded_inter_pending, "uncovered CJK must not register cut-Inter");
+    assert!(!full_demand.is_requested());
+
+    // Explicit `Inter` (or an uncovered Greek/Cyrillic glyph) materializes cut-Inter and
+    // immediately re-shapes the returned layout in cut-Inter without fetching full Inter.
+    let inter_style = TextStyle::new(14.0, 400.0).family(Family::Named("Inter"));
+    let layout = ts.layout_rich("Hello Inter", &[], inter_style, 2.0, None);
+    assert!(!ts.font_state.embedded_inter_pending);
+    assert!(ts.font_state.has_embedded_inter);
+    assert!(layout_uses_cut_inter(&layout), "first fallback layout must reshape in cut-Inter");
+    assert!(!full_demand.is_requested(), "covered cut-Inter fallback must not fetch full Inter");
+
+    // Subsequent uncovered Vietnamese still promotes to full Inter.
+    let _ = ts.layout_rich("Ti\u{1EBF}ng", &[], inter_style, 2.0, None);
+    assert!(full_demand.is_requested());
+}
+
+#[test]
+fn deferred_cut_inter_materializes_on_uncovered_subset_glyph_and_for_mono_only_apps() {
+    // Mono-only app whose sans slot defaults to Inter materializes cut-Inter before Frame 1.
+    let (mono_only, full_demand, _) =
+        deferred_web_text_system(&[PLEX], ("Inter", "IBM Plex Mono"), false);
+    assert!(!mono_only.font_state.embedded_inter_pending);
+    assert_eq!(
+        mono_only.font_state.fonts.family_id("Inter")
+            .and_then(|id| mono_only.font_state.fonts.family(id))
+            .map(|f| f.fonts().len()),
+        Some(3),
+    );
+    assert!(!full_demand.is_requested());
+
+    // Custom sans app with an uncovered glyph inside `web/first` (Cyrillic `Привет` is absent
+    // from Geist) registers cut-Inter on first fallback and draws the glyph in it.
+    let (mut ts, full_demand, _) =
+        deferred_web_text_system(&[GEIST], ("Geist", "Geist"), false);
+    let sans = TextStyle::new(14.0, 400.0).family(Family::Sans);
+    let layout = ts.layout_rich("Привет", &[], sans, 2.0, None);
+    assert!(!ts.font_state.embedded_inter_pending);
+    assert!(layout_uses_cut_inter(&layout), "uncovered Cyrillic must fall back to cut-Inter");
+    assert!(!full_demand.is_requested());
+}
+
+#[test]
+fn deferred_cut_inter_split_chunk_requests_once_and_draws_after_arrival() {
+    let (mut ts, full_demand, cut_demand) =
+        deferred_web_text_system(&[GEIST], ("Geist", "Geist"), true);
+    let cut_demand = cut_demand.expect("async cut-Inter latch");
+    let sans = TextStyle::new(14.0, 400.0).family(Family::Sans);
+    let _ = ts.layout_rich("Hello, Geist!", &[], sans, 2.0, None);
+    assert!(!cut_demand.is_requested(), "covered custom UI font must not load split chunk");
+
+    // First fallback requests the split chunk without prematurely fetching full Inter.
+    let inter_style = TextStyle::new(14.0, 400.0).family(Family::Named("Inter"));
+    let _ = ts.layout_rich("Hello Inter", &[], inter_style, 2.0, None);
+    assert!(cut_demand.is_requested(), "first Inter fallback must request split chunk");
+    assert!(ts.font_state.embedded_inter_pending);
+    assert!(!full_demand.is_requested(), "covered text must not fetch full Inter while loading");
+
+    // Simulate `rune-inter-fallback` chunk arrival and next-frame sync.
+    let _ = crate::fonts::default_fonts::init_embedded_inter_blobs();
+    assert!(ts.font_state.materialize_ready_embedded_inter_for_test());
+    ts.flush_font_effects();
+    let after = ts.layout_rich("Hello Inter", &[], inter_style, 2.0, None);
+    assert!(layout_uses_cut_inter(&after), "text must draw in cut-Inter after chunk arrives");
+    assert!(!full_demand.is_requested());
+
+    // App-supplied runtime Inter clears pending cut-Inter cleanly without loading the chunk.
+    let (mut replaced, _, replaced_cut) =
+        deferred_web_text_system(&[GEIST], ("Geist", "Geist"), true);
+    replaced.swap_faces(&[crate::fonts::blob::FontBlob::from_static(FULL[0])]);
+    assert!(!replaced.font_state.has_embedded_inter);
+    assert!(!replaced.font_state.embedded_inter_pending);
+    let _ = replaced.layout_rich("Hello Inter", &[], inter_style, 2.0, None);
+    assert!(!replaced_cut.unwrap().is_requested());
+}

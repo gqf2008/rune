@@ -35,6 +35,15 @@ use super::*;
         payload: DragPayload,
         source_window: AppDragWindowId,
     },
+    /// Temporarily handed off to an OS `drag_out` session carrying `DragItem::resume_in_app`.
+    /// Absent from the process-global slot while the OS owns the pointer; returns to `Dragging`
+    /// under the same `id` on `Resume`, or finishes with `HandedOff` on `Handoff`.
+    Suspended {
+        id: AppDragId,
+        source_path: types::NodePath,
+        payload: DragPayload,
+        source_window: AppDragWindowId,
+    },
 }
 
 /// Events driving [`step_app_drag`].
@@ -54,8 +63,12 @@ use super::*;
     Escape,
     /// Cancelled externally (new press, focus/modal cancel, `cancel_pointer`, stage clear).
     Cancel,
-    /// Handed off cleanly to an OS `drag_out` session.
+    /// Handed off cleanly to an OS `drag_out` session (or a suspended excursion ended externally).
     Handoff,
+    /// Temporarily handed off to a resumable OS `drag_out` session.
+    Suspend,
+    /// Pointer re-entered a visible Rune window; resume the suspended session.
+    Resume,
     /// Another window finished session `id` with `outcome`.
     RemoteFinished { id: AppDragId, outcome: PayloadDragOutcome },
 }
@@ -80,7 +93,8 @@ use super::*;
 ) -> Effects<AppDragEffect> {
     match (std::mem::take(state), event) {
         (
-            AppDragPhase::Dragging { id, source_path, .. },
+            AppDragPhase::Dragging { id, source_path, .. }
+            | AppDragPhase::Suspended { id, source_path, .. },
             AppDragEvent::Arm { path, origin, threshold },
         ) => {
             *state = AppDragPhase::Pending { path, origin, threshold };
@@ -131,7 +145,25 @@ use super::*;
             *state = AppDragPhase::Idle;
             Effects::one(AppDragEffect::Finish { id, source_path, outcome: PayloadDragOutcome::Cancelled })
         }
-        (AppDragPhase::Dragging { id, source_path, .. }, AppDragEvent::Handoff) => {
+        (
+            AppDragPhase::Dragging { id, source_path, payload, source_window },
+            AppDragEvent::Suspend,
+        ) => {
+            *state = AppDragPhase::Suspended { id, source_path, payload, source_window };
+            Effects::none()
+        }
+        (
+            AppDragPhase::Suspended { id, source_path, payload, source_window },
+            AppDragEvent::Resume,
+        ) => {
+            *state = AppDragPhase::Dragging { id, source_path, payload, source_window };
+            Effects::none()
+        }
+        (
+            AppDragPhase::Dragging { id, source_path, .. }
+            | AppDragPhase::Suspended { id, source_path, .. },
+            AppDragEvent::Handoff,
+        ) => {
             *state = AppDragPhase::Idle;
             Effects::one(AppDragEffect::Finish { id, source_path, outcome: PayloadDragOutcome::HandedOff })
         }
@@ -192,6 +224,10 @@ struct HoveredAppDrop {
     end_handler: Option<PayloadDragEndFn>,
     #[doc(hidden)] pub hovered: Option<HoveredAppDrop>,
     handoff: Option<handoff::DualDragOut>,
+    suspended: Option<handoff::SuspendedAppDrag>,
+    pub(crate) os_drag_resume: bool,
+    eager_resumes: u32,
+    needs_host_resume: bool,
     fallbacks: handoff::HandoffFallbacks,
     #[doc(hidden)] pub preview: super::paint::state::AppDragPreviewState,
 }
@@ -204,6 +240,10 @@ impl AppDragState {
             end_handler: None,
             hovered: None,
             handoff: None,
+            suspended: None,
+            os_drag_resume: false,
+            eager_resumes: 0,
+            needs_host_resume: false,
             fallbacks: Default::default(),
             preview: Default::default(),
         }
@@ -212,6 +252,8 @@ impl AppDragState {
     #[inline] #[doc(hidden)] pub fn is_idle(&self) -> bool { matches!(self.phase, AppDragPhase::Idle) }
     #[inline] #[doc(hidden)] pub fn is_pending(&self) -> bool { matches!(self.phase, AppDragPhase::Pending { .. }) }
     #[inline] #[doc(hidden)] pub fn pending_path(&self) -> Option<&str> { match &self.phase { AppDragPhase::Pending { path, .. } => Some(path.as_str()), _ => None } }
+    #[inline] #[doc(hidden)] pub fn is_suspended(&self) -> bool { matches!(self.phase, AppDragPhase::Suspended { .. }) }
+    #[inline] #[doc(hidden)] pub fn suspended_path(&self) -> Option<&str> { match &self.phase { AppDragPhase::Suspended { source_path, .. } => Some(source_path.as_str()), _ => None } }
     #[inline] #[doc(hidden)] pub fn owns_active(&self) -> bool { matches!(&self.phase, AppDragPhase::Dragging { id, .. } if global::is_global_id(*id)) }
     #[inline] #[doc(hidden)] pub fn has_hover(&self) -> bool { self.hovered.is_some() }
     #[inline] #[doc(hidden)] pub fn hovered_path(&self) -> Option<&types::NodePath> { self.hovered.as_ref().map(|h| &h.path) }
@@ -233,6 +275,9 @@ impl AppDragState {
         self.end_handler = None;
         self.hovered = None;
         self.handoff = None;
+        self.suspended = None;
+        self.eager_resumes = 0;
+        self.needs_host_resume = false;
         self.fallbacks.clear();
         self.preview.clear_all();
     }

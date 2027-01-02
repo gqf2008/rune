@@ -185,7 +185,12 @@ impl RuntimeCore {
         one: &mut Tx,
     ) -> bool {
         let layer_scope = self.active_layer_scope();
-        self.dispatch_keymap_action(app, id, one, layer_scope)
+        let handled = self.dispatch_keymap_action(app, id, one, layer_scope);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !handled && !id.is_empty() {
+            self.record_unhandled_shared_popup_action(id);
+        }
+        handled
     }
 
     #[inline(never)]
@@ -523,7 +528,7 @@ impl RuntimeCore {
     /// Attempts to match `ev` against the active [`Keymap`] while idle in `scope`.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn route_keymap_idle_in_scope(
+    pub(crate) fn route_keymap_idle_in_scope(
         &mut self,
         app: &mut dyn AppDriver,
         ev: &KeyEvent,
@@ -578,13 +583,16 @@ impl RuntimeCore {
             self.apply_chord_side_effects(effects);
             one.local_only = true;
             Some(input::KeyOutcome::Local)
-        } else if !m.exact.is_empty()
-            && matches!(
-                self.try_dispatch_exact_candidates_in_chain(app, &m.exact, one, &chain, tried),
-                ExactResult::Handled
-            )
-        {
-            Some(input::KeyOutcome::Handled)
+        } else if !m.exact.is_empty() {
+            match self.try_dispatch_exact_candidates_in_chain(app, &m.exact, one, &chain, tried) {
+                ExactResult::Handled => Some(input::KeyOutcome::Handled),
+                ExactResult::Unbound => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.note_shared_popup_key_unbound();
+                    None
+                }
+                ExactResult::NotHandled => None,
+            }
         } else {
             None
         };
@@ -725,12 +733,10 @@ impl RuntimeCore {
             if !m.exact.is_empty() {
                 let effects = self.kbd.keymap.machine.step(ChordEvent::Completed);
                 self.apply_chord_side_effects(effects);
-                let handled = matches!(
-                    self.try_dispatch_exact_candidates_in_chain(app, &m.exact, one, &chain, tried),
-                    ExactResult::Handled
-                );
+                let exact_res =
+                    self.try_dispatch_exact_candidates_in_chain(app, &m.exact, one, &chain, tried);
                 self.return_keymap_chain(chain);
-                if handled {
+                if matches!(exact_res, ExactResult::Handled) {
                     return Some(input::KeyOutcome::Handled);
                 }
                 // Sequence matched a binding with no consuming handler (or an explicit unbind):
@@ -746,7 +752,20 @@ impl RuntimeCore {
                     );
                 }
                 let cur_outcome = self.route_current_after_replay(app, ev, repeat, one, &mut first, false);
-                return Some(merge_key_outcome(outcome, cur_outcome));
+                let merged = merge_key_outcome(outcome, cur_outcome);
+                #[cfg(not(target_arch = "wasm32"))]
+                match exact_res {
+                    ExactResult::NotHandled
+                        if !merged.consumed()
+                            && self.record_unhandled_shared_popup_candidates(&m.exact) =>
+                    {
+                        one.local_only = true;
+                        return Some(input::KeyOutcome::Local);
+                    }
+                    ExactResult::Unbound => self.note_shared_popup_key_unbound(),
+                    _ => {}
+                }
+                return Some(merged);
             }
             self.return_keymap_chain(chain);
             // Mismatch: flush buffered prefix (exact match if one existed, else replay skipping

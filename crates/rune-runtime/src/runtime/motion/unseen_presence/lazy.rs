@@ -585,6 +585,7 @@ impl RuntimeCore {
     /// Constructs the commit's [`UnseenState`], deferring into [`UnseenState::Lazy`] whenever
     /// `self.tree` has synced `SlotTopo`, is portal-free and above-free, and has no exiting tail
     /// (with `mounts || !any_gone` matching the eager gate).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)]
     pub fn unseen_state(

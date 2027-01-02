@@ -351,9 +351,10 @@ struct MatchedEdit {
 }
 
 impl TextSystem {
+    #[inline] pub(super) fn has_incremental_edit_slot(&self) -> bool { self.incremental_edit.slots.iter().any(Option::is_some) }
     /// Records an eligible non-secret cold layout in [`Self::incremental_edit`] without storing
     /// any `Rc` or `Weak` handle.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn record_incremental_slot(
         &mut self,
         spec: &TextInput<'_>,
@@ -462,7 +463,7 @@ impl TextSystem {
 
     /// Attempts the two-stage incremental edit fast path (`Stage-1` windowed shaping + `Stage-2`
     /// prefix/suffix-converging line break + inline `PackedMask` splice) before cold shaping.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn try_layout_incremental(
         &mut self,
         spec: &TextInput<'_>,

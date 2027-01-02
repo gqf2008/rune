@@ -8855,16 +8855,114 @@ function isPinnedInExport(el, exported) {
     return false;
 }
 
+function readStaticFieldSelection(el) {
+    try {
+        const s = el.selectionStart;
+        const e = el.selectionEnd;
+        if (typeof s === 'number' && typeof e === 'number' && Number.isFinite(s) && Number.isFinite(e)) {
+            return el.selectionDirection === 'backward' ? { a: e, f: s } : { a: s, f: e };
+        }
+    } catch (_) {}
+    return null;
+}
+
+function drainStaticQueue(win) {
+    const q = win?.__runeStaticQueue;
+    if (!q) return [];
+    try { delete win.__runeStaticQueue; } catch (_) { win.__runeStaticQueue = undefined; }
+    if (typeof q.drain === 'function') {
+        const out = q.drain();
+        return Array.isArray(out) ? out : [];
+    }
+    if (typeof q.stop === 'function') q.stop();
+    return Array.isArray(q.events) ? q.events.splice(0, q.events.length) : [];
+}
+
+function collectStaticReplay(win, exported) {
+    const events = drainStaticQueue(win);
+    const lastValueByKey = new Map();
+    const lastSelByKey = new Map();
+    for (const ev of events) {
+        if (ev && ev.k === 'value' && typeof ev.p === 'string' && ev.p) {
+            lastValueByKey.set(ev.p, typeof ev.v === 'string' ? ev.v : '');
+            if (typeof ev.a === 'number' && typeof ev.f === 'number') {
+                lastSelByKey.set(ev.p, { a: ev.a, f: ev.f });
+            }
+        }
+    }
+    // Also carry any typed text from native static <input>/<textarea> controls when the optional
+    // pre-boot queue script was not installed (e.g. a fragment injected without it).
+    const fields = [];
+    if (exported.tagName === 'INPUT' || exported.tagName === 'TEXTAREA') fields.push(exported);
+    if (typeof exported.querySelectorAll === 'function') {
+        for (const el of exported.querySelectorAll('input, textarea')) fields.push(el);
+    }
+    const prepend = [];
+    for (const el of fields) {
+        const key = el.getAttribute?.('data-rune-key');
+        if (!key || el.disabled || el.readOnly) continue;
+        const val = typeof el.value === 'string' ? el.value : '';
+        const had = lastValueByKey.has(key);
+        const initial = typeof el.defaultValue === 'string' ? el.defaultValue : '';
+        if (had ? lastValueByKey.get(key) === val : val === initial) continue;
+        const sel = readStaticFieldSelection(el);
+        const ev = sel ? { k: 'value', p: key, v: val, a: sel.a, f: sel.f } : { k: 'value', p: key, v: val };
+        lastValueByKey.set(key, val);
+        if (sel) lastSelByKey.set(key, sel);
+        if (had) events.push(ev);
+        else prepend.push(ev);
+    }
+    return { events: prepend.length ? prepend.concat(events) : events, lastSelByKey };
+}
+
+function replayStaticEvents(h, events) {
+    let lastFocusedPath = null;
+    if (typeof h.send !== 'function' || !events.length) return lastFocusedPath;
+    for (const ev of events) {
+        if (!ev || h.disposed) break;
+        if (ev.k === 'value' && typeof ev.p === 'string' && ev.p) {
+            const msg = { kind: 'a11y_value', path: ev.p, text: typeof ev.v === 'string' ? ev.v : '', replay: true };
+            if (typeof ev.a === 'number' && typeof ev.f === 'number') {
+                msg.anchor = ev.a;
+                msg.focus = ev.f;
+            }
+            h.send(msg);
+            lastFocusedPath = ev.p;
+        } else if (ev.k === 'press' && typeof ev.p === 'string' && ev.p) {
+            h.send({ kind: 'a11y_press', path: ev.p, replay: true });
+        } else if (ev.k === 'key' && typeof ev.key === 'string' && ev.key) {
+            if (typeof ev.p === 'string' && ev.p && lastFocusedPath !== ev.p) {
+                h.send({ kind: 'a11y_focus', path: ev.p, replay: true });
+                lastFocusedPath = ev.p;
+            }
+            h.send({
+                kind: 'key',
+                key: ev.key,
+                code: typeof ev.code === 'string' ? ev.code : '',
+                shift: !!ev.shift,
+                ctrl: !!ev.ctrl,
+                alt: !!ev.alt,
+                meta: !!ev.meta,
+                repeat: !!ev.repeat,
+                replay: true,
+            });
+        }
+    }
+    return lastFocusedPath;
+}
+
 function dropStatic(h) {
     const document = handleDoc(h);
     const window = handleWin(h);
     if (h.disposed || h.swapped) return;
     if (h.holdStaticForA11y && !h.a11yFlushed) return;
     const parts = [...document.querySelectorAll('[data-rune-static]')];
-    const exported = parts.find((el) => el.tagName !== 'STYLE');
+    const isMetaPart = (el) => el.tagName === 'STYLE' || el.tagName === 'SCRIPT';
+    const exported = parts.find((el) => !isMetaPart(el));
     if (!exported) {
+        if (window?.__runeStaticQueue) drainStaticQueue(window);
         for (const el of parts) {
-            if (el.tagName === 'STYLE') el.remove();
+            if (isMetaPart(el)) el.remove();
         }
         h.swapped = true;
         return;
@@ -8894,23 +8992,39 @@ function dropStatic(h) {
         }
     }
     let focusedId = null;
+    let focusedKey = null;
+    let focusedIsField = false;
+    let focusedSel = null;
     let focusedInsideStatic = false;
     const active = document.activeElement;
     if (active && active !== document.body && exported.contains?.(active)) {
         focusedInsideStatic = true;
         for (let cur = active; cur && cur !== exported.parentElement; cur = cur.parentElement) {
-            if (cur.id) { focusedId = cur.id; break; }
-            if (cur === exported) break;
+            if (!focusedKey) {
+                const k = cur.getAttribute?.('data-rune-key');
+                if (k) {
+                    focusedKey = k;
+                    if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') {
+                        focusedIsField = true;
+                        focusedSel = readStaticFieldSelection(cur);
+                    }
+                }
+            }
+            if (!focusedId && cur.id) focusedId = cur.id;
+            if ((focusedId && focusedKey) || cur === exported) break;
         }
     }
+    const { events: replayEvents, lastSelByKey } = collectStaticReplay(window, exported);
     for (const el of parts) {
-        if (el.tagName === 'STYLE') { el.remove(); continue; }
+        if (isMetaPart(el)) { el.remove(); continue; }
         // Out of the page's flow, find, focus and accessibility tree, its ids the mirror's.
         el.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;';
         el.inert = true;
         el.setAttribute('aria-hidden', 'true');
         el.removeAttribute('id');
+        el.removeAttribute('data-rune-key');
         for (const named of el.querySelectorAll('[id]')) named.removeAttribute('id');
+        for (const keyed of el.querySelectorAll('[data-rune-key]')) keyed.removeAttribute('data-rune-key');
         el.removeAttribute('data-rune-static');
         el.removeAttribute('data-rune-scroll-y');
         el.setAttribute('data-rune-static-hidden', '');
@@ -8922,12 +9036,39 @@ function dropStatic(h) {
         // page's scroll for that would stop a flick for nothing.
         if (Math.abs(delta) > 2 && typeof window.scrollTo === 'function') window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' });
     }
-    if (focusedInsideStatic) {
-        const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
-        if (target && typeof target.focus === 'function') {
-            target.focus({ preventScroll: true });
-        } else if (!h.page && typeof h.canvas?.focus === 'function') {
-            h.canvas.focus({ preventScroll: true });
+    const lastFocusedPath = replayStaticEvents(h, replayEvents);
+    if (focusedInsideStatic && !h.disposed) {
+        if (focusedKey) {
+            const prevSel = lastSelByKey.get(focusedKey);
+            const selChanged = focusedIsField && focusedSel && (!prevSel || prevSel.a !== focusedSel.a || prevSel.f !== focusedSel.f);
+            if (typeof h.send === 'function' && (lastFocusedPath !== focusedKey || selChanged)) {
+                const msg = { kind: 'a11y_focus', path: focusedKey, replay: true };
+                if (focusedIsField && focusedSel) {
+                    msg.anchor = focusedSel.a;
+                    msg.focus = focusedSel.f;
+                }
+                h.send(msg);
+            }
+            if (!(h.key && h.key === focusedKey)) {
+                const liveByKey = h.a11yByPath?.get(focusedKey);
+                if (liveByKey) {
+                    focusMirrorNode(h, liveByKey);
+                } else {
+                    const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
+                    if (target && typeof target.focus === 'function') {
+                        target.focus({ preventScroll: true });
+                    } else if (!h.page && typeof h.canvas?.focus === 'function') {
+                        h.canvas.focus({ preventScroll: true });
+                    }
+                }
+            }
+        } else {
+            const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
+            if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            } else if (!h.page && typeof h.canvas?.focus === 'function') {
+                h.canvas.focus({ preventScroll: true });
+            }
         }
     }
 }

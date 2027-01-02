@@ -421,6 +421,64 @@ fn lean_wasm_gates_native_a11y_hooks_while_keeping_a11y_tree_and_web_mirror_hook
 }
 
 #[test]
+fn static_html_snapshot_is_opt_in_on_browser_wasm_and_live_when_enabled() {
+    const A11Y_LIB: &str = include_str!("../../../rune-runtime-a11y/src/lib.rs");
+    const A11Y_WEB: &str = include_str!("../../../rune-runtime-a11y/src/runtime/web.rs");
+    const RT_HOOKS: &str = include_str!("../../../rune-runtime/src/runtime/web/hooks.rs");
+    const EL_USED: &str = include_str!("../../../rune-el/src/el/used.rs");
+
+    const EXPECTED_PREFIX: &str = "#[cfg(any(feature=\"static-html-snapshot\",all(not(all(target_arch=\"wasm32\",target_os=\"unknown\")),feature=\"headless\"),test,feature=\"test-helpers\"";
+    const EXPECTED_NOT_PREFIX: &str = "#[cfg(not(any(feature=\"static-html-snapshot\",all(not(all(target_arch=\"wasm32\",target_os=\"unknown\")),feature=\"headless\"),test,feature=\"test-helpers\"";
+
+    let assert_live = |label: &str, attrs: &str| {
+        assert!(
+            attrs.contains(EXPECTED_PREFIX),
+            "{label} must enable `static-html-snapshot` on browser wasm32 while gating `headless` to non-browser targets: {attrs}",
+        );
+    };
+
+    let lib_lines: Vec<&str> = A11Y_LIB.lines().collect();
+    let lib_boot = preceding_attrs_compact(
+        &lib_lines,
+        line_index(&lib_lines, "register_static_html_snapshot_bootstrap("),
+    );
+    assert_live("rune-runtime-a11y::register_web_hooks", &lib_boot);
+
+    let web_lines: Vec<&str> = A11Y_WEB.lines().collect();
+    for needle in [
+        "pub mod export;",
+        "pub use super::export::snapshot::WebExportSnapshotCoreExt;",
+        "hooks::register_static_html_snapshot_bootstrap(",
+        "let snapshot_static_html: SnapshotStaticHtmlFn =",
+    ] {
+        let attrs = preceding_attrs_compact(&web_lines, line_index(&web_lines, needle));
+        assert_live(needle, &attrs);
+    }
+    let stub_attrs = preceding_attrs_compact(&web_lines, line_index(&web_lines, "pub mod export {"));
+    assert!(
+        stub_attrs.contains(EXPECTED_NOT_PREFIX),
+        "stub `pub mod export` must be the exact complement of the live exporter gate: {stub_attrs}",
+    );
+
+    let hooks_lines: Vec<&str> = RT_HOOKS.lines().collect();
+    for needle in [
+        "pub struct ExportNode {",
+        "static STATIC_HTML_SNAPSHOT_HOOK:",
+        "pub fn register_static_html_snapshot_bootstrap(",
+    ] {
+        let attrs = preceding_attrs_compact(&hooks_lines, line_index(&hooks_lines, needle));
+        assert_live(needle, &attrs);
+    }
+
+    let used_lines: Vec<&str> = EL_USED.lines().collect();
+    let used_attrs = preceding_attrs_compact(
+        &used_lines,
+        line_index(&used_lines, "pub static USED_STATIC_HTML_SNAPSHOT:"),
+    );
+    assert_live("USED_STATIC_HTML_SNAPSHOT", &used_attrs);
+}
+
+#[test]
 fn a11y_tree_snapshots_json_audits_and_actions_work() {
     use rune_a11y::Action as Ak;
 

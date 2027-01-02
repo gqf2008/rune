@@ -6,17 +6,26 @@
 //! chunks (default 6 MiB, below Chromium's 8 MB main-thread synchronous compile limit).
 //!
 //! Unlike `#[rune::split]`, `main` data segments (such as vtables) do not pull cold functions
-//! into `main`. Every cold function occupying a `Table(0)` slot or called across module
-//! boundaries gets a placeholder stub in `main` that calls a host-installed synchronous loader
-//! via `Table(0)[__rune_split_loader_slot()]` and then re-dispatches through `Table(0)[slot]`.
+//! into `main`. Cold `Table(0)` slots reachable from `main` get compact placeholder stubs in
+//! `main` (and slots reachable only from `shared` or another chunk get conditional stubs inside
+//! the referencing module) that call a host-installed synchronous loader via
+//! `Table(0)[__rune_split_loader_slot()]` and then re-dispatch through `Table(0)[slot]`.
 //! Instantiating the owning chunk overwrites `Table(0)[slot]` with the real function.
 
 mod pack;
 mod plan;
+mod slots;
+mod stubs;
 mod wasm_edit;
 
 #[cfg(test)]
+mod instrument_tests;
+#[cfg(test)]
+mod stub_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier_tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -30,13 +39,19 @@ use crate::split::dense::DenseBitSet;
 use crate::split::graph::SplitPlan;
 use crate::split::reloc::{LinkingSymbol, ParsedModule};
 
-pub use pack::{LAYOUT_HEADER, format_cold_layout, parse_cold_layout};
+pub use pack::{
+    LAYOUT_HEADER, SLOTS_HEADER, SlotMapEntry, format_cold_layout, format_slot_map,
+    parse_cold_layout, parse_slot_map,
+};
 #[cfg(test)]
 pub(crate) use pack::symbol_crate_group;
-pub use plan::{build_profile_split_plan, build_profile_split_plan_with_options};
-pub use wasm_edit::{
-    InstrumentSummary, inject_placeholder_stubs, instrument_wasm_bytes, instrument_wasm_file,
+pub use plan::{
+    build_profile_split_plan, build_profile_split_plan_with_options,
+    build_profile_split_plan_with_tiers,
 };
+pub use stubs::inject_placeholder_stubs;
+pub(super) use stubs::{inject_chunk_placeholder_stubs, inject_main_placeholder_stubs};
+pub use wasm_edit::{InstrumentSummary, instrument_wasm_bytes, instrument_wasm_file};
 
 /// 8-byte magic header for binary startup profiles written by `captureSplitProfile`.
 pub const PROFILE_MAGIC: &[u8; 8] = b"RPROF\x01\x00\x00";
@@ -69,28 +84,83 @@ pub const DEFAULT_MAX_CHUNK_BYTES: u64 = 6 * 1024 * 1024;
 /// Chromium's main-thread synchronous `new WebAssembly.Module` ceiling (used for warnings).
 pub const CHROMIUM_SYNC_COMPILE_LIMIT: u64 = 8_000_000;
 
+/// Tier label for recordings whose functions stay in `main` (the default for bare `--profile`).
+pub const FIRST_FRAME_TIER: &str = "first-frame";
+
+/// Tier label for recordings packed into `interactive` / `interactive-N` chunks fetched in
+/// parallel with `main` and instantiated as soon as `main` binds.
+pub const INTERACTIVE_TIER: &str = "interactive";
+
+/// Recording tier accepted by `rune split --profile [tier=]<path>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileTier {
+    /// Functions recorded in this tier go into `main`.
+    FirstFrame,
+    /// Functions recorded only in this tier (not in `first-frame`) go into `interactive` chunk(s).
+    Interactive,
+}
+
+/// Parses a `--profile` argument of the form `<path>`, `first-frame=<path>`, or
+/// `interactive=<path>`.
+pub fn parse_profile_arg(raw: &str) -> Result<(ProfileTier, PathBuf), CliError> {
+    if raw.is_empty() {
+        return Err(CliError::usage("--profile requires a non-empty file path"));
+    }
+    if let Some((prefix, rest)) = raw.split_once('=') {
+        match prefix {
+            FIRST_FRAME_TIER => {
+                if rest.is_empty() {
+                    return Err(CliError::usage("--profile first-frame=<path> requires a file path"));
+                }
+                return Ok((ProfileTier::FirstFrame, PathBuf::from(rest)));
+            }
+            INTERACTIVE_TIER => {
+                if rest.is_empty() {
+                    return Err(CliError::usage("--profile interactive=<path> requires a file path"));
+                }
+                return Ok((ProfileTier::Interactive, PathBuf::from(rest)));
+            }
+            _ if !prefix.contains(['/', '\\', '.']) => {
+                return Err(CliError::usage(format!(
+                    "unknown --profile tier `{prefix}`: expected `{FIRST_FRAME_TIER}` or `{INTERACTIVE_TIER}` (prefix a literal path containing `=` with `./`)"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok((ProfileTier::FirstFrame, PathBuf::from(raw)))
+}
+
 /// CLI options controlling profile-guided splitting (`rune split --profile`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileOptions {
     pub profiles: Vec<PathBuf>,
+    pub interactive_profiles: Vec<PathBuf>,
     pub keep: Vec<String>,
     pub default_keep: bool,
     pub max_chunk_bytes: u64,
     pub previous_layout: Option<PathBuf>,
     pub layout_out: Option<PathBuf>,
+    pub slots_out: Option<PathBuf>,
+}
+
+fn load_profile_files(paths: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, CliError> {
+    let mut loaded = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = fs::read(path).map_err(|err| {
+            error_fmt(format_args!("failed to read split profile {}: {err}", path.display()))
+        })?;
+        loaded.push((path.display().to_string(), bytes));
+    }
+    Ok(loaded)
 }
 
 impl ProfileOptions {
     /// Loads all configured profile files (and optional previous layout sidecar) into an in-memory
     /// [`ProfileSpec`].
     pub fn load(&self) -> Result<ProfileSpec, CliError> {
-        let mut profiles = Vec::with_capacity(self.profiles.len());
-        for path in &self.profiles {
-            let bytes = fs::read(path).map_err(|err| {
-                error_fmt(format_args!("failed to read split profile {}: {err}", path.display()))
-            })?;
-            profiles.push((path.display().to_string(), bytes));
-        }
+        let profiles = load_profile_files(&self.profiles)?;
+        let interactive_profiles = load_profile_files(&self.interactive_profiles)?;
         let previous_layout = match &self.previous_layout {
             Some(path) => {
                 let text = fs::read_to_string(path).map_err(|err| {
@@ -105,6 +175,7 @@ impl ProfileOptions {
         };
         Ok(ProfileSpec {
             profiles,
+            interactive_profiles,
             keep: self.keep.clone(),
             default_keep: self.default_keep,
             max_chunk_bytes: self.max_chunk_bytes,
@@ -116,13 +187,17 @@ impl ProfileOptions {
 /// In-memory profile-guided split configuration.
 #[derive(Debug, Clone)]
 pub struct ProfileSpec {
-    /// `(label, raw_bytes)` pairs; multiple startup recordings are unioned together.
+    /// `(label, raw_bytes)` pairs for the `first-frame` tier; unioned into `main`.
     pub profiles: Vec<(String, Vec<u8>)>,
-    /// Extra glob patterns (`*`, `?`) of function names to keep in `main`.
+    /// `(label, raw_bytes)` pairs for the `interactive` tier; functions not already in `main` are
+    /// packed into `interactive` / `interactive-N` chunk(s) marked with `"tier": "interactive"`.
+    pub interactive_profiles: Vec<(String, Vec<u8>)>,
+    /// Extra glob patterns (`*`, `?`) of function names to keep in `main` (skips functions
+    /// reachable only behind explicit `#[rune::split]` boundaries).
     pub keep: Vec<String>,
     /// Whether to apply built-in idle/cleanup keep rules (`shrink_*`, `compact_*`, `rest`, etc.).
     pub default_keep: bool,
-    /// Target maximum byte size (code + newly claimed constants) per `cold-N` chunk.
+    /// Target maximum byte size (code + newly claimed constants) per deferred chunk.
     pub max_chunk_bytes: u64,
     /// Optional previous build's `symbol -> cold-N` assignment from `--previous-layout`.
     pub previous_layout: Option<BTreeMap<String, String>>,
@@ -132,6 +207,7 @@ impl Default for ProfileSpec {
     fn default() -> Self {
         Self {
             profiles: Vec::new(),
+            interactive_profiles: Vec::new(),
             keep: Vec::new(),
             default_keep: true,
             max_chunk_bytes: DEFAULT_MAX_CHUNK_BYTES,
@@ -154,10 +230,20 @@ pub struct PlaceholderStub {
 #[derive(Debug, Clone)]
 pub struct ProfileSplitPlan {
     pub plan: SplitPlan,
+    /// Placeholder stubs installed unconditionally by `main` (only slots `main` can reach).
     pub stubs: Vec<PlaceholderStub>,
+    /// Deferred placeholder stubs installed conditionally by `shared` when `Table(0)[slot]` is null.
+    pub shared_stubs: Vec<PlaceholderStub>,
+    /// Deferred placeholder stubs per chunk (parallel to `plan.chunks`), installed conditionally
+    /// when `Table(0)[slot]` is null.
+    pub chunk_stubs: Vec<Vec<PlaceholderStub>>,
     pub loader_slot: Option<u32>,
+    /// Optional manifest tier per entry in `plan.chunks` (e.g. `Some("interactive")`).
+    pub chunk_tiers: Vec<Option<String>>,
     /// `(cold_chunk_name, sorted_symbol_names)` for optional `--layout-out` sidecar emission.
     pub cold_layout: Vec<(String, Vec<String>)>,
+    /// Sorted `(slot, chunk_name, symbol)` entries for optional `--slots-out` sidecar emission.
+    pub slot_map: Vec<SlotMapEntry>,
 }
 
 /// Computes a non-zero 64-bit BLAKE3 fingerprint of an uninstrumented input `.wasm` binary.
@@ -219,6 +305,24 @@ pub fn resolve_hot_funcs(
         }
     }
     Ok(hot)
+}
+
+/// Resolves all `interactive`-tier profile files into a set of pre-ICF WASM function indices.
+pub fn resolve_interactive_funcs(
+    module: &ParsedModule,
+    module_hash: u64,
+    spec: &ProfileSpec,
+) -> Result<DenseBitSet, CliError> {
+    let total_funcs = module.total_funcs() as usize;
+    let mut interactive = DenseBitSet::with_capacity_bits(total_funcs);
+    if spec.interactive_profiles.is_empty() {
+        return Ok(interactive);
+    }
+    let mut name_index: Option<HashMap<&str, Vec<u32>>> = None;
+    for (label, bytes) in &spec.interactive_profiles {
+        parse_profile_into(bytes, module, module_hash, label, &mut name_index, &mut interactive)?;
+    }
+    Ok(interactive)
 }
 
 /// Parses a single binary (`RPROF` v1) or UTF-8 text profile into `out`.

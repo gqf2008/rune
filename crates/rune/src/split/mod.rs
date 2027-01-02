@@ -19,6 +19,12 @@ mod call;
 pub mod error;
 #[forbid(unsafe_code)]
 pub mod hook;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[forbid(unsafe_code)]
+mod instrument;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[forbid(unsafe_code)]
+mod js_error;
 #[forbid(unsafe_code)]
 pub mod loader;
 #[forbid(unsafe_code)]
@@ -50,12 +56,12 @@ pub use loader::{
     stale_build, validate_chunk_build_id,
 };
 pub use prefetch::{
-    IdlePrefetchPolicy, IdlePrefetchQueue, chunk_state, idle_prefetch_policy, is_chunk_loaded,
-    is_chunk_loaded_sync, manifest_chunks, prefetch, prefetch_idle, prefetch_idle_cancel,
-    prefetch_idle_with, prefetch_idle_with_policy, set_idle_prefetch_policy,
-    should_skip_idle_prefetch, sync_loads,
+    IdlePrefetchPolicy, IdlePrefetchQueue, chunk_state, idle_prefetch_paused, idle_prefetch_policy,
+    is_chunk_loaded, is_chunk_loaded_sync, manifest_chunks, prefetch, prefetch_idle,
+    prefetch_idle_cancel, prefetch_idle_with, prefetch_idle_with_policy, set_idle_prefetch_paused,
+    set_idle_prefetch_policy, should_skip_idle_prefetch, suspended_loads, sync_loads,
 };
 pub use slot::{
     DEFAULT_SPLIT_MAX_RETRIES, DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot, slot_with,
 };
-pub use sync_load::SyncLoad;
+pub use sync_load::{SuspendedLoad, SyncLoad};

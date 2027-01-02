@@ -21,6 +21,9 @@ impl RuntimeCore {
         for effect in effects {
             if let AppDragEffect::Finish { id, source_path, outcome } = effect {
                 super::global::clear_global_if_owner(self.pointer.app_drag.window_id, id);
+                self.pointer.app_drag.suspended = None;
+                self.pointer.app_drag.handoff = None;
+                self.pointer.app_drag.needs_host_resume = false;
                 self.frame.queue.push(Action::AppDrag(Box::new(AppDragAction::End {
                     path: source_path,
                     outcome,

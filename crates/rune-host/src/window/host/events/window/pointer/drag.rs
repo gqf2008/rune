@@ -222,6 +222,101 @@ impl Host {
         true
     }
 
+    #[doc(hidden)] pub fn host_app_drag_resume_rect(
+        &self,
+    ) -> Option<rune_transfer::drag_out::ResumeWindowRect> {
+        if self.life.finished() {
+            return None;
+        }
+        let win = self.win.as_ref()?;
+        let click_through = self.native_handle.native.click_through.load(std::sync::atomic::Ordering::Acquire);
+        let concealed = self.native_handle.native.concealed.load(std::sync::atomic::Ordering::Acquire);
+        if !crate::window::app_drag::drag_target_visible(
+            self.life.shown(),
+            win.is_minimized_native(),
+            click_through,
+            concealed,
+        ) {
+            return None;
+        }
+        resume_rect_for(&win.window, self.app.rt())
+    }
+
+    #[doc(hidden)] pub fn host_resume_suspended_app_drag(
+        &mut self,
+    ) -> Option<crate::window::app_drag::ResumePointer> {
+        let resumed_eager = self.app.rt_mut().resume_suspended_app_drag_eager();
+        let needs_host = self.app.rt_mut().take_needs_host_resume();
+        if (!resumed_eager && !needs_host) || !self.app.rt().owns_active_app_drag() {
+            return None;
+        }
+        let Some(l) = self.win.as_ref() else {
+            return Some(crate::window::app_drag::ResumePointer {
+                screen: None,
+                button_held: false,
+                os_top: crate::window::app_drag::OsTopWindow::Unsupported,
+            });
+        };
+        #[cfg(target_os = "windows")]
+        let info = {
+            use winit::platform::windows::WindowExtWindows;
+            let button_held = l.window.win32_recapture_left_button();
+            let screen = crate::platform::win32::pointer_position();
+            let os_top = match screen.and_then(|(sx, sy)| crate::platform::win32::top_window_at(sx, sy)) {
+                Some(hwnd) => crate::window::app_drag::OsTopWindow::Window(hwnd),
+                None => crate::window::app_drag::OsTopWindow::None,
+            };
+            crate::window::app_drag::ResumePointer { screen, button_held, os_top }
+        };
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+        let info = {
+            use winit::platform::x11::WindowExtX11;
+            let (screen, button_held) = match l.window.x11_query_pointer() {
+                Some((rx, ry, held)) => (Some((rx, ry)), held),
+                None => (None, false),
+            };
+            if button_held && !self.wayland {
+                crate::window::app_drag::note_ungrabbed_x11_drag();
+            }
+            crate::window::app_drag::ResumePointer {
+                screen,
+                button_held,
+                os_top: crate::window::app_drag::OsTopWindow::Unsupported,
+            }
+        };
+        #[cfg(not(any(
+            target_os = "windows",
+            all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"),
+        )))]
+        let info = {
+            let _ = l;
+            crate::window::app_drag::ResumePointer {
+                screen: None,
+                button_held: false,
+                os_top: crate::window::app_drag::OsTopWindow::Unsupported,
+            }
+        };
+        self.reset_frame_hold();
+        if let Some(w) = self.shown_win() {
+            w.request_redraw();
+        }
+        Some(info)
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    #[doc(hidden)] pub fn host_x11_app_drag_pointer(
+        &self,
+    ) -> Option<(i32, i32, bool, winit::dpi::PhysicalPosition<f64>)> {
+        use winit::platform::x11::WindowExtX11;
+        if self.wayland || !self.app.rt().owns_active_app_drag() {
+            return None;
+        }
+        let l = self.win.as_ref()?;
+        let (rx, ry, held) = l.window.x11_query_pointer()?;
+        let (px, py) = self.app.rt().host.window_pixels.unwrap_or((0, 0));
+        let local = winit::dpi::PhysicalPosition::new(f64::from(rx - px), f64::from(ry - py));
+        Some((rx, ry, held, local))
+    }
     #[doc(hidden)] pub fn host_wake_if_app_drag_pending(&mut self) {
         if self.app.rt().has_app_drag_pending() && let Some(w) = self.shown_win() {
             w.request_redraw();
@@ -248,6 +343,11 @@ impl Host {
     let source = gpu.as_deref().map(|(gpu, renderer)| crate::overlay::runtime_hooks::shell_presenters::SnapshotSource {
         gpu, renderer, size: (l.config.width, l.config.height), scale,
     });
+    if rt.has_suspended_app_drag()
+        && let Some(rect) = resume_rect_for(&l.window, rt)
+    {
+        crate::window::app_drag::upsert_resume_window(rect);
+    }
     let handle = native_handle.clone();
     crate::overlay::runtime_hooks::shell_presenters::drag_out_begin_from(&l.window, rt, start, source, move || handle.send(WakeEvent::App));
     l.apply_cursor_core(rt, false);
@@ -264,9 +364,40 @@ fn native_window_id(window: &Window) -> Option<u64> {
     {
         crate::platform::macos::window_number(window)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    {
+        crate::platform::x11::window_ids(window).map(|(xid, _)| u64::from(xid))
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"),
+    )))]
     {
         let _ = window;
         None
     }
+}
+
+fn resume_rect_for(
+    window: &Window,
+    rt: &crate::runtime::RuntimeCore,
+) -> Option<rune_transfer::drag_out::ResumeWindowRect> {
+    let native_id = native_window_id(window)?;
+    let (px, py) = rt.host.window_pixels?;
+    let s = rt.input_scale();
+    if !s.is_finite() || s <= 0.0 {
+        return None;
+    }
+    let (vw, vh) = rt.viewport();
+    let w = (vw * s).round() as i32;
+    let h = (vh * s).round() as i32;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some(rune_transfer::drag_out::ResumeWindowRect {
+        native_id,
+        rect_px: [px, py, w, h],
+        scale: window.scale_factor() as f32,
+    })
 }

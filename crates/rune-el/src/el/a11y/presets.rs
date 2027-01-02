@@ -115,6 +115,7 @@ define_presets! {
     DisabledPressable => flags: A11yMoreFlags::DISABLED_PRESSABLE,
     ReadOnly => flags: A11yMoreFlags::READ_ONLY,
     HitBox => flags: A11yMoreFlags::HIT_BOX,
+    StaticInteractive => flags: A11yMoreFlags::STATIC_INTERACTIVE,
     SortedAsc => sorted: Some(true),
     SortedDesc => sorted: Some(false),
     HasPopupMenu => has_popup: Some(HasPopup::Menu),
@@ -210,4 +211,4 @@ pub(super) fn shared(id: PresetId) -> A11yMoreBox {
         .unwrap_or_else(|_| A11yMoreBox::new(A11yPayload::Preset(id)))
 }
 
-const _: () = assert!(PresetId::COUNT == 29);
+const _: () = assert!(PresetId::COUNT == 30);

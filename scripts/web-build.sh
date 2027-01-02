@@ -2,7 +2,7 @@
 # Run from the app's Cargo workspace. Produces a static, HTTPS-hostable folder.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--opt-level z|s|3|none] [--opt-by brotli|raw] [--size] [--strip-panics] [--strip-debug-fmt] [--build-std] [--split] [--fast] [--instrument] [--profile FILE] [--keep GLOB] [--no-default-keep] [--max-chunk-bytes N] [--keep-chunks N] [--immutable] [--keep-releases N] [--precompress[=br,gz]] [--sw] [--size-report|--report] [--report-json] [--dev] [--watch] [--no-html] [--names] [--dual-gpu] [--webgl-feature FEATURE] [--webgl-lto fat|thin]"
+usage="usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--opt-level z|s|3|none] [--opt-by brotli|raw] [--size] [--strip-panics] [--strip-debug-fmt] [--build-std] [--split] [--fast] [--instrument] [--profile FILE] [--keep GLOB] [--no-default-keep] [--max-chunk-bytes N] [--slots-out FILE] [--stable-names] [--keep-chunks N] [--immutable] [--keep-releases N] [--precompress[=br,gz]] [--sw] [--size-report|--report] [--report-json] [--dev] [--watch] [--no-html] [--names] [--dual-gpu] [--webgl-feature FEATURE] [--webgl-lto fat|thin]"
 print_help() {
     cat <<EOF
 $usage
@@ -47,11 +47,14 @@ Options:
   --instrument           With --split, emit a servable single-module instrumented build using
                          the same relocs Cargo build as --split --profile; generated index.html
                          exposes window.__runeSplitProfile() returning RPROF v1 bytes
-  --profile FILE         With --split, pass a recorded startup profile to rune split (repeatable;
+  --profile [TIER=]FILE  With --split, pass a recorded profile (first-frame|interactive) to rune split (repeatable;
                          RPROF v1 binary or text; unions multiple runs)
-  --keep GLOB            With --split --profile, keep matching function names in main (repeatable)
+  --keep GLOB            With --split --profile, keep matching function names in main (repeatable; skips #[rune::split]-only funcs)
   --no-default-keep      With --split --profile, disable built-in idle/cleanup keep rules
   --max-chunk-bytes N    With --split --profile, target max bytes per cold chunk (positive int)
+  --slots-out FILE       With --split --profile, write build-only placeholder-stub slot map sidecar
+                         (<slot>\t<chunk>\t<symbol>) for stripped sync-load reporting (under
+                         --dual-gpu, the WebGL build writes <name>-webgl.<ext> or <path>-webgl)
   --stable-names         Pass --stable-names to rune split (symbol-hashed bridge exports for less
                          chunk churn across redeploys; split builds only)
   --keep-chunks N        Keep up to N previous split builds' content-addressed chunks on disk
@@ -115,6 +118,8 @@ split_keeps=()
 split_no_default_keep=false
 split_max_chunk_bytes=
 split_max_chunk_bytes_explicit=false
+split_slots_out=
+split_slots_out_explicit=false
 stable_names=false
 keep_chunks=0
 immutable=false
@@ -161,6 +166,8 @@ while (($#)); do
         --no-default-keep) split_no_default_keep=true; shift ;;
         --max-chunk-bytes) split_max_chunk_bytes=${2:?--max-chunk-bytes needs a positive integer}; split_max_chunk_bytes_explicit=true; shift 2 ;;
         --max-chunk-bytes=*) split_max_chunk_bytes=${1#--max-chunk-bytes=}; split_max_chunk_bytes_explicit=true; shift ;;
+        --slots-out) split_slots_out=${2:?--slots-out needs a file path}; split_slots_out_explicit=true; shift 2 ;;
+        --slots-out=*) split_slots_out=${1#--slots-out=}; split_slots_out_explicit=true; shift ;;
         --stable-names) stable_names=true; shift ;;
         --keep-chunks) keep_chunks=${2:?--keep-chunks needs a non-negative integer}; shift 2 ;;
         --keep-chunks=*) keep_chunks=${1#--keep-chunks=}; shift ;;
@@ -253,7 +260,7 @@ if $split_fast && $dev; then
     exit 2
 fi
 has_profile_opts=false
-if (( ${#split_profiles[@]} > 0 || ${#split_keeps[@]} > 0 )) || $split_no_default_keep || $split_max_chunk_bytes_explicit; then
+if (( ${#split_profiles[@]} > 0 || ${#split_keeps[@]} > 0 )) || $split_no_default_keep || $split_max_chunk_bytes_explicit || $split_slots_out_explicit; then
     has_profile_opts=true
 fi
 if $split_instrument && ! $split; then
@@ -261,11 +268,11 @@ if $split_instrument && ! $split; then
     exit 2
 fi
 if $has_profile_opts && ! $split; then
-    echo "--profile, --keep, --no-default-keep, and --max-chunk-bytes require --split" >&2
+    echo "--profile, --keep, --no-default-keep, --max-chunk-bytes, and --slots-out require --split" >&2
     exit 2
 fi
 if $split_instrument && $has_profile_opts; then
-    echo "--instrument cannot be combined with --profile, --keep, --no-default-keep, or --max-chunk-bytes" >&2
+    echo "--instrument cannot be combined with --profile, --keep, --no-default-keep, --max-chunk-bytes, or --slots-out" >&2
     exit 2
 fi
 if $split_instrument && $dual_gpu; then
@@ -273,7 +280,11 @@ if $split_instrument && $dual_gpu; then
     exit 2
 fi
 if (( ${#split_profiles[@]} == 0 )) && $has_profile_opts; then
-    echo "--keep, --no-default-keep, and --max-chunk-bytes require --profile <file>" >&2
+    echo "--keep, --no-default-keep, --max-chunk-bytes, and --slots-out require --profile <file>" >&2
+    exit 2
+fi
+if $split_slots_out_explicit && [[ -z $split_slots_out ]]; then
+    echo "--slots-out needs a non-empty file path" >&2
     exit 2
 fi
 if $split_max_chunk_bytes_explicit && [[ ! $split_max_chunk_bytes =~ ^[1-9][0-9]*$ ]]; then
@@ -286,7 +297,18 @@ for keep_pat in ${split_keeps[@]+"${split_keeps[@]}"}; do
         exit 2
     fi
 done
-for prof_path in ${split_profiles[@]+"${split_profiles[@]}"}; do
+for prof_spec in ${split_profiles[@]+"${split_profiles[@]}"}; do
+    prof_path=$prof_spec
+    case "$prof_spec" in
+        first-frame=*|interactive=*) prof_path=${prof_spec#*=} ;;
+        *=*)
+            prof_prefix=${prof_spec%%=*}
+            if [[ $prof_prefix != */* && $prof_prefix != *\\* && $prof_prefix != *.* ]]; then
+                echo "unknown --profile tier: $prof_prefix (expected first-frame or interactive)" >&2
+                exit 2
+            fi
+            ;;
+    esac
     if [[ -z $prof_path || ! -f $prof_path ]]; then
         echo "split profile not found: $prof_path" >&2
         exit 2
@@ -583,7 +605,7 @@ ${preload_script}"
     elif $split && $split_instrument; then
         if $watch; then
             reload='<script src="reload.js"></script>'
-            load="const v = Date.now(); const [{ default: init }, { captureSplitProfile }] = await Promise.all([import('./app.js?v=' + v), import('./chunk-loader.js?v=' + v)]); let resolveMain; const mainReady = new Promise((r) => { resolveMain = r; }); window.__runeSplitChunks ??= () => []; window.__runeSplitPrefetch ??= () => Promise.resolve(); window.__runeSplitLoad ??= async () => ({ exports: await mainReady, buildId: '0000000000000000' }); const mainExports = await init({ module_or_path: './app_bg.wasm?v=' + v }); resolveMain(mainExports); window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
+            load="const v = Date.now(); const [{ default: init }, { captureSplitProfile }] = await Promise.all([import('./app.js?v=' + v), import('./chunk-loader.js?v=' + v)]); const mainExports = await init({ module_or_path: './app_bg.wasm?v=' + v }); window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
         else
             local js_hash wasm_hash chunk_loader_hash
             local js_url wasm_url chunk_loader_url
@@ -598,13 +620,7 @@ ${preload_script}"
 <link rel=\"preload\" as=\"fetch\" href=\"${wasm_url}\" crossorigin>"
             import="import init from '${js_url}';
 import { captureSplitProfile } from '${chunk_loader_url}';"
-            load="let resolveMain;
-    const mainReady = new Promise((r) => { resolveMain = r; });
-    window.__runeSplitChunks ??= () => [];
-    window.__runeSplitPrefetch ??= () => Promise.resolve();
-    window.__runeSplitLoad ??= async () => ({ exports: await mainReady, buildId: '${wasm_hash}' });
-    const mainExports = await init({ module_or_path: '${wasm_url}' });
-    resolveMain(mainExports);
+            load="const mainExports = await init({ module_or_path: '${wasm_url}' });
     window.__runeSplitProfile = () => captureSplitProfile(mainExports);"
         fi
     elif $split; then
@@ -1396,7 +1412,10 @@ validate_dual_gpu_features() {
 # panicked or torn-down instance in place can drop the old module's references (`wasm`,
 # `wasmInstance`, `wasmModule`, and cached linear-memory typed-array views) via `releaseInstance()`
 # and turn `FinalizationRegistry` callbacks (`CLOSURE_DTORS` and wrapper finalizers) into no-ops
-# once `wasm` is cleared.
+# once `wasm` is cleared. On `--split` builds, also wires `globalThis.__runeSplitBindMain(wasm, module)`
+# inside `__wbg_finalize_init` before `wasm.__wbindgen_start()` so profile-split cold functions
+# reached during `start` can load their chunks synchronously instead of trapping on an empty
+# loader slot.
 patch_wasm_bindgen_release() {
     local js_path=$1 dts_path=$2 bg_dts_path=${3:-} pre_split_wasm=${4:-} main_split_wasm=${5:-}
     [[ -f $js_path ]] || return 0
@@ -1677,6 +1696,201 @@ def discover_release_bindings(code: str) -> list[str]:
     return declared
 
 
+FINALIZE_INIT_RE = re.compile(
+    r"\bfunction\s+__wbg_finalize_init\s*\(([^)]*)\)\s*\{"
+)
+
+
+def strip_js_comments_and_strings(line: str, in_block_comment: bool):
+    out = []
+    delta = 0
+    quote = None
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_block_comment:
+            if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                in_block_comment = False
+                out.append("  ")
+                i += 2
+                continue
+            out.append(" ")
+        elif quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            out.append(" ")
+        else:
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                break
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                in_block_comment = True
+                out.append("  ")
+                i += 2
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                out.append(" ")
+            else:
+                if ch == "{":
+                    delta += 1
+                elif ch == "}":
+                    delta -= 1
+                out.append(ch)
+        i += 1
+    return "".join(out), delta, in_block_comment
+
+
+def find_matching_brace(code: str, open_idx: int) -> int:
+    depth = 1
+    i = open_idx + 1
+    n = len(code)
+    quote = None
+    escaped = False
+    in_line_comment = False
+    in_block_comment = False
+    while i < n and depth > 0:
+        ch = code[i]
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+        elif in_block_comment:
+            if ch == "*" and i + 1 < n and code[i + 1] == "/":
+                in_block_comment = False
+                i += 2
+                continue
+        elif quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch == "/" and i + 1 < n and code[i + 1] == "/":
+                in_line_comment = True
+                i += 2
+                continue
+            if ch == "/" and i + 1 < n and code[i + 1] == "*":
+                in_block_comment = True
+                i += 2
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+        i += 1
+    return i - 1 if depth == 0 else -1
+
+
+def build_split_bind_hook(wasm_var: str, mod_arg: str, indent: str, inline: bool) -> str:
+    resolve_expr = (
+        "(typeof globalThis.window === 'object' && globalThis.window !== null "
+        "&& typeof globalThis.window.__runeSplitBindMain === 'function' "
+        "? globalThis.window.__runeSplitBindMain : undefined) "
+        "?? globalThis.__runeSplitBindMain"
+    )
+    if inline:
+        return (
+            "{ const __runeBindMain = typeof globalThis !== 'undefined' "
+            f"? ({resolve_expr}) : undefined; "
+            f"if (typeof __runeBindMain === 'function') __runeBindMain({wasm_var}, {mod_arg}); }} "
+        )
+    return (
+        f"{indent}if (typeof globalThis !== 'undefined') {{\n"
+        f"{indent}    const __runeBindMain = {resolve_expr};\n"
+        f"{indent}    if (typeof __runeBindMain === 'function') __runeBindMain({wasm_var}, {mod_arg});\n"
+        f"{indent}}}\n"
+    )
+
+
+def inject_split_bind_before_start(code: str) -> str:
+    if "__runeSplitBindMain" in code:
+        return code
+
+    m = FINALIZE_INIT_RE.search(code)
+    if m is not None:
+        open_idx = m.end() - 1
+        close_idx = find_matching_brace(code, open_idx)
+        if close_idx != -1:
+            params = []
+            for item in split_top_level_commas(m.group(1)):
+                ident = re.match(r"^\s*([A-Za-z_$][\w$]*)", item)
+                if ident:
+                    params.append(ident.group(1))
+            inst_param = params[0] if len(params) >= 1 else "instance"
+            mod_arg = params[1] if len(params) >= 2 else "undefined"
+            body = code[open_idx + 1 : close_idx]
+            wasm_match = re.search(
+                r"\b([A-Za-z_$][\w$]*)\s*=\s*" + re.escape(inst_param) + r"\.exports\b",
+                body,
+            )
+            wasm_var = wasm_match.group(1) if wasm_match else "wasm"
+            start_re = re.compile(
+                r"\b" + re.escape(wasm_var) + r"(?:\?\.)?\.__wbindgen_start\s*(?:\?\.)?\("
+            )
+            return_re = re.compile(r"\breturn\s+" + re.escape(wasm_var) + r"\b")
+
+            lines = body.splitlines(keepends=True)
+            depth = 0
+            in_block = False
+            start_hit = None
+            return_hit = None
+            for idx, line in enumerate(lines):
+                clean, delta, in_block = strip_js_comments_and_strings(line, in_block)
+                if start_hit is None:
+                    sm = start_re.search(clean)
+                    if sm is not None:
+                        start_hit = (idx, sm.start(), clean)
+                if depth == 0 and return_hit is None:
+                    rm = return_re.search(clean)
+                    if rm is not None:
+                        return_hit = (idx, rm.start(), clean)
+                depth = max(0, depth + delta)
+
+            hit = start_hit if start_hit is not None else return_hit
+            if hit is not None:
+                target_idx, col, clean = hit
+                target_line = lines[target_idx]
+                clean_prefix = clean[:col]
+                last_sep = max(clean_prefix.rfind(";"), clean_prefix.rfind("{"))
+                if last_sep != -1:
+                    split_col = col if not clean_prefix[last_sep + 1 :].strip() else last_sep + 1
+                    inline_hook = build_split_bind_hook(wasm_var, mod_arg, "", inline=True)
+                    left = target_line[:split_col]
+                    right = target_line[split_col:]
+                    sep_space = " " if left and not left[-1].isspace() else ""
+                    lines[target_idx] = left + sep_space + inline_hook + right
+                else:
+                    indent = target_line[: len(target_line) - len(target_line.lstrip(" \t"))]
+                    lines.insert(
+                        target_idx,
+                        build_split_bind_hook(wasm_var, mod_arg, indent, inline=False),
+                    )
+                return code[: open_idx + 1] + "".join(lines) + code[close_idx:]
+
+    fallback_re = re.compile(r"(?m)^([ \t]*)(wasm(?:\?\.)?\.__wbindgen_start\s*(?:\?\.)?\()")
+    fm = fallback_re.search(code)
+    if fm is not None:
+        indent = fm.group(1)
+        hook = build_split_bind_hook(
+            "wasm",
+            "typeof wasmModule !== 'undefined' ? wasmModule : undefined",
+            indent,
+            inline=False,
+        )
+        return code[: fm.start()] + hook + code[fm.start() :]
+    return code
+
+
+orig_src = src
 if "export function releaseInstance(" not in src:
     src = guard_finalization_registries(src)
 
@@ -1696,6 +1910,11 @@ if "export function releaseInstance(" not in src:
     if src and not src.endswith("\n"):
         src += "\n"
     src += snippet
+
+if strip_split:
+    src = inject_split_bind_before_start(src)
+
+if src != orig_src:
     js_path.write_text(src, encoding="utf-8")
 
 bridge_names = set()
@@ -2722,6 +2941,21 @@ build_split_wasm() {
     if [[ -n $split_max_chunk_bytes ]]; then
         profile_args+=(--max-chunk-bytes "$split_max_chunk_bytes")
     fi
+    if [[ -n $split_slots_out ]]; then
+        local slots_target="$split_slots_out"
+        if [[ -n $chunk_tag ]]; then
+            local slots_dir slots_base
+            slots_dir=$(dirname -- "$split_slots_out")
+            slots_base=$(basename -- "$split_slots_out")
+            if [[ $slots_base == *.* && $slots_base != .* ]]; then
+                slots_target="${slots_dir}/${slots_base%.*}-${chunk_tag}.${slots_base##*.}"
+            else
+                slots_target="${split_slots_out}-${chunk_tag}"
+            fi
+            [[ $slots_dir == . && $split_slots_out != ./* ]] && slots_target=${slots_target#./}
+        fi
+        profile_args+=(--slots-out "$slots_target")
+    fi
     local -a split_extra_args=()
     if [[ "$stable_names" == true ]]; then split_extra_args+=(--stable-names); fi
     run_rune_split "$artifact" --out-dir "$split_stage" --pre-opt ${split_extra_args[@]+"${split_extra_args[@]}"} ${tag_args[@]+"${tag_args[@]}"} ${profile_args[@]+"${profile_args[@]}"} || { rm -rf "$split_stage"; return 1; }
@@ -3366,6 +3600,8 @@ if isinstance(manifest.get("shared"), dict):
     entries.append((manifest["shared"].get("name", "shared"), manifest["shared"]))
 for chunk in manifest.get("chunks") or []:
     entries.append((chunk.get("name", chunk.get("file", "chunk")), chunk))
+interactive_stats = []
+cold_stats = []
 for label, entry in entries:
     fname = entry.get("file")
     if not fname:
@@ -3376,6 +3612,20 @@ for label, entry in entries:
     br = entry.get("brotli_bytes")
     br_s = f", {br:,} bytes brotli" if isinstance(br, int) else ""
     print(f"{label:<12} {p}: {len(b):,} bytes raw, {gz:,} bytes gzip{br_s}")
+    if entry.get("tier") == "interactive":
+        interactive_stats.append((len(b), gz, br))
+    elif label.startswith("cold-"):
+        cold_stats.append((len(b), gz, br))
+if interactive_stats:
+    def fmt_tier(name, stats):
+        raw = sum(x[0] for x in stats)
+        gz = sum(x[1] for x in stats)
+        br_s = f", {sum(x[2] for x in stats):,} bytes brotli" if all(isinstance(x[2], int) for x in stats) else ""
+        noun = "chunk" if len(stats) == 1 else "chunks"
+        print(f"tier:{name:<7} ({len(stats)} {noun}): {raw:,} bytes raw, {gz:,} bytes gzip{br_s}")
+    fmt_tier("interactive", interactive_stats)
+    if cold_stats:
+        fmt_tier("cold", cold_stats)
 PY
     else
         py_lf -c 'import gzip,pathlib,sys; p=pathlib.Path(sys.argv[1]); b=p.read_bytes(); print(f"{p}: {len(b):,} bytes raw, {len(gzip.compress(b,mtime=0)):,} bytes gzip")' "$out/app_bg.wasm"

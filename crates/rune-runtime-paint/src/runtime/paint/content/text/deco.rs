@@ -554,6 +554,7 @@ impl PaintContentTextDecoCoreExt for RuntimeCore {
         }
         true
     }
+    #[cold] #[inline(never)]
     fn paint_block_and_line_fills(&mut self, leaf: &TextLeaf) {
         let &TextLeaf {
             i, s, srgb, o, color, tk, raster, scale_motion, x0, x1, rest_origin, still_origin, glide, clip, fade, ..
@@ -578,6 +579,7 @@ impl PaintContentTextDecoCoreExt for RuntimeCore {
         }
     }
 
+    #[inline(never)]
     fn prepare_text_decorations(&mut self, leaf: &TextLeaf, link_fx: &links::LinkFx, opening: bool) -> Option<[f32; 2]> {
         let TextLeaf { i, s, color, tk, raster, scale_motion, rest_origin: base_rest, glide, .. } = *leaf;
         // Decorations at `raster != 1.0` (inside a still zoomed ancestor) scale from `[0, 0]`
@@ -636,6 +638,7 @@ impl PaintContentTextDecoCoreExt for RuntimeCore {
         Some(base_d_origin)
     }
 
+    #[inline(never)]
     fn paint_text_decorations(&mut self, leaf: &mut TextLeaf, base_d_origin: [f32; 2], opening: Option<&Opening>) {
         let TextLeaf {
             i, s, srgb, now, o, color, tk, raster, resting_image, rest_origin: base_rest, glide, clip, fade, shown, shown_x, ..

@@ -702,10 +702,54 @@ fn static_html_snapshot_feature_manifest_hygiene() {
             .get("headless")
             .unwrap_or_else(|| panic!("{rel}: missing feature `headless`"));
         assert!(
-            headless.iter().any(|entry| entry == "static-html-snapshot"),
-            "{rel}: `headless` must imply `static-html-snapshot`, got {headless:?}"
+            !headless.iter().any(|entry| entry == "static-html-snapshot"),
+            "{rel}: `headless` must not imply `static-html-snapshot` (keep browser wasm32 opt-in), got {headless:?}"
+        );
+        let default = parsed
+            .get("default")
+            .unwrap_or_else(|| panic!("{rel}: missing feature `default`"));
+        assert!(
+            !default.iter().any(|entry| entry == "static-html-snapshot"),
+            "{rel}: `default` must not imply `static-html-snapshot`, got {default:?}"
         );
         tables.insert(krate, parsed);
+    }
+
+    // Ensure `default` and `tooling` never transitively pull in `static-html-snapshot` so default
+    // browser `wasm32-unknown-unknown` builds keep the exporter compiled out.
+    for root in ["default", "tooling"] {
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut work = vec![("rune".to_string(), root.to_string())];
+        seen.insert(work[0].clone());
+        while let Some((krate, feat)) = work.pop() {
+            let Some(entries) = tables.get(krate.as_str()).and_then(|t| t.get(&feat)) else {
+                continue;
+            };
+            for entry in entries {
+                if let Some((target, target_feat)) = entry.split_once('/') {
+                    let target_crate = target.trim_end_matches('?');
+                    assert_ne!(
+                        target_feat, "static-html-snapshot",
+                        "`rune/{root}` transitively implies `{entry}` via `{krate}/{feat}`"
+                    );
+                    if tables.contains_key(target_crate) {
+                        let key = (target_crate.to_string(), target_feat.to_string());
+                        if seen.insert(key.clone()) {
+                            work.push(key);
+                        }
+                    }
+                } else if !entry.starts_with("dep:") {
+                    assert_ne!(
+                        entry, "static-html-snapshot",
+                        "`rune/{root}` transitively implies `{krate}/{entry}` via `{krate}/{feat}`"
+                    );
+                    let key = (krate.clone(), entry.clone());
+                    if seen.insert(key.clone()) {
+                        work.push(key);
+                    }
+                }
+            }
+        }
     }
 
     let forbidden = [

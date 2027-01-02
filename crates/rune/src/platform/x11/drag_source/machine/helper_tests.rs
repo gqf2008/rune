@@ -151,4 +151,21 @@ fn cancel_active_releases_the_grab_and_the_hovered_target_first() {
         ]
     );
     assert!(state.is_idle());
+
+    let mut resumed = State::Dragging(DraggingSession {
+        data: session_data(DragOperations::COPY),
+        hover: Some(hover()),
+    });
+    let mut resumed_out = Vec::new();
+    cancel_active(&mut resumed, DragOutcome::Resumed, true, &mut resumed_out);
+    assert_eq!(
+        resumed_out,
+        vec![
+            Effect::UngrabAndHideIcon,
+            Effect::SendLeave { target: target(7), source_window: 2 },
+            Effect::Complete { drag_id: 11, outcome: DragOutcome::Resumed },
+            Effect::Flush,
+        ]
+    );
+    assert!(resumed.is_idle());
 }

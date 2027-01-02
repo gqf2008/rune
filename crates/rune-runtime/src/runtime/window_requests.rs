@@ -150,9 +150,9 @@ use presentation::FitHold;
     #[doc(hidden)] pub window_aspect_ratio: Option<Option<(f32, f32)>>,
     /// Active keep-awake request for this window (`App::keep_awake`, `Tx::set_keep_awake`,
     /// `WindowHandle::set_keep_awake`), reported by [`Cx::keep_awake`].
-    #[doc(hidden)] pub keep_awake: bool,
+    #[doc(hidden)] pub keep_awake: bool, #[doc(hidden)] pub draw_while_covered: bool,
     /// Per-window keep-awake update requested via `Tx::set_keep_awake`, taken by the host.
-    #[doc(hidden)] pub window_keep_awake: Option<bool>,
+    #[doc(hidden)] pub window_keep_awake: Option<bool>, #[doc(hidden)] pub window_draw_while_covered: Option<bool>,
     /// Active system shortcut inhibition request for this window (default `false`).
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     /// Per-window shortcut inhibition toggle requested via `Tx::set_inhibit_shortcuts`, taken by the host.
@@ -238,7 +238,7 @@ use presentation::FitHold;
     /// Pop-up menus asked for (`Tx::popup_menu`) and not yet answered, oldest first.
     #[doc(hidden)] pub popups: popup_dispatch::Popups,
     /// Opt-in (`App::in_window_popup_menus`) routing pop-up and field menus to `on_popup_menu` / `on_field_menu` on macOS and Windows too.
-    #[doc(hidden)] pub in_window_popup_menus: bool,
+    #[doc(hidden)] pub in_window_popup_menus: bool, #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
     /// Lifecycle state of the in-window fallback pop-up menu delivered to `App::on_popup_menu`.
     #[doc(hidden)] pub popup_fallback: popup_fallback::PopupFallbackState,
     /// Monotonic token tagging each opened fallback pop-up menu.
@@ -478,8 +478,8 @@ impl HostState {
             committed_resize_anchor: crate::ResizeAnchor::TopLeft,
             window_size_limits: None,
             window_aspect_ratio: None,
-            keep_awake: false,
-            window_keep_awake: None,
+            keep_awake: false, draw_while_covered: false,
+            window_keep_awake: None, window_draw_while_covered: None,
             inhibit_shortcuts: false,
             window_inhibit_shortcuts: None,
             has_on_frame_landed: false,
@@ -520,7 +520,7 @@ impl HostState {
             offscreen_url_refusals: Vec::new(),
             offscreen_file_dialog_refusals: Vec::new(),
             popups: Default::default(),
-            in_window_popup_menus: false,
+            in_window_popup_menus: false, resources: Default::default(),
             popup_fallback: Default::default(),
             popup_fallback_seq: 0,
             popup_fallback_open: Rc::new(std::cell::Cell::new(false)),

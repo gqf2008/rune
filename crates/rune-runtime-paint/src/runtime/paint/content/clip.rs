@@ -60,6 +60,7 @@ impl PaintContentClipCoreExt for RuntimeCore {
     /// The horizontal clip for a truncated or line-clamped text whose laid-out content still runs
     /// past its content box (for instance when the box is narrower than the ellipsis or first
     /// grapheme). `None` when the cut fits. Leaves vertical bounds on the inherited `clip`.
+    #[inline(never)]
     fn truncate_clip(&self, i: usize, (r, r_exact): ([f32; 4], [f32; 4]), sc: f32, clip: [f32; 4]) -> Option<[f32; 4]> {
         let s = self.env.scale;
         let n = self.tree.node(i);
@@ -84,6 +85,7 @@ impl PaintContentClipCoreExt for RuntimeCore {
     /// overflows its fixed box height or the box height itself is zero. This prevents shaving
     /// ascenders, descenders, or AA skirts whose rounded baseline sits past a tight or
     /// pixel-snapped line box at fractional DPI scales.
+    #[inline(never)]
     fn text_clip(&self, i: usize, (r, r_exact): ([f32; 4], [f32; 4]), sc: f32, clip: [f32; 4]) -> Option<([f32; 4], [f32; 4], bool)> {
         let s = self.env.scale;
         let n = self.tree.node(i);

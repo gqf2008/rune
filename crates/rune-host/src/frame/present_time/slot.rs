@@ -47,6 +47,12 @@ impl PresentedTimeSlot {
         self.0.store(bits, Ordering::Release);
     }
 
+    /// Returns true when Metal reported that this drawable was skipped/discarded.
+    #[inline]
+    pub(crate) fn is_discarded(&self) -> bool {
+        self.0.load(Ordering::Acquire) == DISCARDED_BITS
+    }
+
     /// Reads the slot using an injected `(now, media_now)` clock (only queried once presented).
     #[inline]
     pub(crate) fn read_with(&self, clock: impl FnOnce() -> (Instant, f64)) -> SlotState {

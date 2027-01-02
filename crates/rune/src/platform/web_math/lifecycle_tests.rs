@@ -149,7 +149,7 @@ fn shared_island_runtime_runs_on_quit_with_scoped_quitting_and_clears_after() {
         fonts: spec_fonts,
         families: ("", ""),
         srgb_blend: false,
-        test_id_attribute: None,
+        test_id_attribute: None, resources: Default::default(),
         web_automation: false,
         keep_awake: false, inhibit_shortcuts: false,
         cpu_first: crate::CpuFirst::Auto,

@@ -2,6 +2,8 @@
 //! Inter faces on demand once shaped text uses the bundled cut-Inter faces or explicitly names
 //! Inter, and `App::font_url_later`'s fonts.
 
+mod inter_split;
+
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,6 +75,7 @@ pub(super) fn install_on_demand(
         return;
     }
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+    inter_split::install(Arc::clone(&wake));
     crate::text::on_demand::set_fetcher(Arc::new(move |url: &str| {
         load_on_demand(url.to_owned(), share, window_key.clone(), Arc::clone(&wake));
     }));

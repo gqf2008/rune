@@ -423,6 +423,7 @@ impl Missed {
 /// Like `acquire`, also returning the attributed [`TimeoutCause`] on macOS so the window host
 /// can distinguish expected Metal GPU-slot backpressure (`SlotBusy`) from `nextDrawable` nil.
 #[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
 #[doc(hidden)] pub fn acquire_with_cause(
     surface: &rune_gpu::Surface,
     gpu: &Gpu,
@@ -430,10 +431,11 @@ impl Missed {
     configured: bool,
     reconfigures: u32,
     meter: &mut SurfaceMeter,
+    ignore_occlusion: bool,
     timeout_cause: &mut Option<TimeoutCause>,
 ) -> Result<rune_gpu::SurfaceTexture, Missed> {
     *timeout_cause = None;
-    acquire_checked_inner(surface, gpu, config, configured, reconfigures, meter, true, Some(timeout_cause))
+    acquire_checked_inner(surface, gpu, config, configured, reconfigures, meter, !ignore_occlusion, ignore_occlusion, Some(timeout_cause))
 }
 
 /// Bridge into the vendored `wgpu-hal` Vulkan one-shot acquire-timeout cap
@@ -501,7 +503,7 @@ mod vulkan_acquire_timeout {
 #[doc(hidden)] pub fn acquire_checked(surface: &rune_gpu::Surface, gpu: &Gpu, config: &rune_gpu::SurfaceConfiguration, configured: bool, reconfigures: u32,
     meter: &mut SurfaceMeter, check_occlusion: bool) -> Result<rune_gpu::SurfaceTexture, Missed> {
     #[cfg(target_os = "macos")]
-    return acquire_checked_inner(surface, gpu, config, configured, reconfigures, meter, check_occlusion, None);
+    return acquire_checked_inner(surface, gpu, config, configured, reconfigures, meter, check_occlusion, false, None);
     #[cfg(not(target_os = "macos"))]
     acquire_checked_with_timeout_cause(
         gpu.is_lost(),
@@ -528,6 +530,7 @@ fn acquire_checked_inner(
     reconfigures: u32,
     meter: &mut SurfaceMeter,
     check_occlusion: bool,
+    ignore_occlusion: bool,
     timeout_cause: Option<&mut Option<TimeoutCause>>,
 ) -> Result<rune_gpu::SurfaceTexture, Missed> {
     // Native Metal checks `occluded(&self.layer)` inside `MetalSurface::get_current_texture`
@@ -548,7 +551,14 @@ fn acquire_checked_inner(
         occluded,
         skip_occluded_failure,
         timeout_cause,
-        || Missed::of(surface.get_current_texture()),
+        || {
+            #[cfg(feature = "metal-backend")]
+            if ignore_occlusion && native_metal {
+                return Missed::of(rune_gpu::metal::get_current_texture_ignoring_occlusion(surface));
+            }
+            let _ = ignore_occlusion;
+            Missed::of(surface.get_current_texture())
+        },
         || {
             if !native_metal {
                 return TimeoutCause::Other;

@@ -41,6 +41,7 @@ pub struct ChunkArtifact {
     pub brotli_bytes: Option<u64>,
     pub imports: Vec<String>,
     pub split_points: Vec<String>,
+    pub tier: Option<String>,
 }
 
 /// Validates an optional variant chunk tag (lowercase ASCII `[a-z0-9][a-z0-9_-]*`).
@@ -478,12 +479,13 @@ pub fn finalize_manifest_dir_with_tag(
         }
         None => None,
     };
+    // Preserve `prev.chunks` order: profile-guided placeholder stubs in `main.wasm` bake each
+    // chunk's 0-based manifest position as an `i32` index.
     let mut chunks_loaded = Vec::with_capacity(prev.chunks.len());
     for (c, (bytes, hash)) in prev.chunks.iter().zip(loaded_iter) {
         let new_file = format_chunk_filename(&c.name, &hash, chunk_tag);
         chunks_loaded.push((c.clone(), bytes, hash, new_file));
     }
-    rune_core::sort::small_sort_unstable_by(&mut chunks_loaded, |a, b| a.0.name < b.0.name);
 
     // 3. Compute unified post-opt 16-hex-char `build_id`.
     let mut hash_entries: Vec<(&str, &str)> = Vec::new();
@@ -538,6 +540,7 @@ pub fn finalize_manifest_dir_with_tag(
         brotli_bytes: brotli_iter.next().flatten(),
         imports: old_meta.imports,
         split_points: old_meta.split_points,
+        tier: old_meta.tier,
     });
 
     let mut chunk_artifacts = Vec::with_capacity(chunks_loaded.len());
@@ -550,6 +553,7 @@ pub fn finalize_manifest_dir_with_tag(
             brotli_bytes: brotli_iter.next().flatten(),
             imports: old_meta.imports,
             split_points: old_meta.split_points,
+            tier: old_meta.tier,
         });
     }
 
@@ -684,15 +688,19 @@ fn write_wasm_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 fn chunk_to_json(c: &ChunkArtifact) -> Value {
-    json!({
-        "name": c.name,
-        "file": c.file,
-        "hash": c.hash,
-        "raw_bytes": c.raw_bytes,
-        "brotli_bytes": c.brotli_bytes,
-        "imports": c.imports,
-        "split_points": c.split_points,
-    })
+    let mut fields = vec![
+        ("name".to_string(), json!(c.name)),
+        ("file".to_string(), json!(c.file)),
+        ("hash".to_string(), json!(c.hash)),
+        ("raw_bytes".to_string(), json!(c.raw_bytes)),
+        ("brotli_bytes".to_string(), json!(c.brotli_bytes)),
+        ("imports".to_string(), json!(c.imports)),
+        ("split_points".to_string(), json!(c.split_points)),
+    ];
+    if let Some(tier) = &c.tier {
+        fields.push(("tier".to_string(), json!(tier)));
+    }
+    sorted_object(fields)
 }
 
 fn parse_chunk_value(obj: Node<'_>) -> Result<ChunkArtifact, CliError> {
@@ -711,7 +719,21 @@ fn parse_chunk_value(obj: Node<'_>) -> Result<ChunkArtifact, CliError> {
     let brotli_bytes = optional_u64(obj, "brotli_bytes")?;
     let imports = require_str_array(obj, "imports")?;
     let split_points = require_str_array(obj, "split_points")?;
-    Ok(ChunkArtifact { name, file, hash, raw_bytes, brotli_bytes, imports, split_points })
+    let tier = match obj.get("tier").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| {
+                CliError::new("split manifest chunk field `tier` must be a string or null")
+            })?;
+            if s != crate::split::profile::INTERACTIVE_TIER {
+                return Err(error_fmt(format_args!(
+                    "invalid chunk `{name}` tier `{s}` in split manifest: expected `interactive`"
+                )));
+            }
+            Some(s.to_string())
+        }
+    };
+    Ok(ChunkArtifact { name, file, hash, raw_bytes, brotli_bytes, imports, split_points, tier })
 }
 
 fn require_str<'a>(obj: Node<'a>, key: &str) -> Result<&'a str, CliError> {

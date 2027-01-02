@@ -144,6 +144,7 @@ impl RuntimeCore {
             capture_panic_location,
             strict_keys,
             on_window_pointer,
+            resources,
         } = core;
         self.commit.panic.set_enabled(recover_panics);
         self.commit.panic.set_capture_location(capture_panic_location);
@@ -195,6 +196,7 @@ impl RuntimeCore {
             self.frame.merge_scene_setup(setup);
         }
         self.set_window_pointer_hook(on_window_pointer);
+        self.set_resources(resources);
     }
 
     /// Effective HTML attribute name for `El::test_id` (`App::test_id_attribute`, default `"data-testid"`).

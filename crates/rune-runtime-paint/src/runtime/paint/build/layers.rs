@@ -269,6 +269,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
         self.close_layers_slow(to_parent, layers, active_cache, glyph_count);
     }
 
+    #[inline(never)]
     fn open_node_layers(&mut self, node: NodeLayers<'_>) -> LayerScope {
         if self.paint.is_snapshot() { return self.snapshot_open_node_layers(node); }
         let NodeLayers {

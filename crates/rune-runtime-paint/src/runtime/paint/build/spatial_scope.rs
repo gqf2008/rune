@@ -114,7 +114,7 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
         if !retry { self.paint.spatial.sync_live_resize_x(self.frame.live_size_springs, self.frame.live_layout_gen); rigid::sync_rigid_frame(self); }
     }
 
-    #[inline]
+    #[inline(never)]
     fn close_spatial_scopes_for_node(&mut self, node_parent: Option<usize>, lifted: bool) {
         if lifted {
             // Check all emitted entries (not just `active_stack`) so Pass-1 lifted/raised nodes

@@ -14,6 +14,7 @@ use crate::a11y::roles;
 use super::ext::*;
 use crate::runtime::web_a11y::anchor_id;
 
+mod controls;
 #[doc(hidden)] pub mod css;
 #[doc(hidden)] pub mod deco;
 #[doc(hidden)] pub mod page;
@@ -24,7 +25,7 @@ use crate::runtime::web_a11y::anchor_id;
 #[doc(hidden)] pub use page::page_with_count;
 #[doc(hidden)] pub use page::page_with_limit;
 pub use super::hooks::{
-    DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+    DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
 };
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)] pub use snapshot::{BODY_MARK, CSS_MARK};
@@ -91,7 +92,7 @@ impl WebExportCoreExt for RuntimeCore {
             let n = self.tree.node(i);
             if !self.allowed(i) || n.hidden() || self.subtree_exiting(i) || n.vis.opacity <= 0.01 { return false; }
             if n.is_secure() { secure += 1; return false; }
-            if n.input.is_some() { inputs += 1; return false; }
+            if n.input.is_some() { if !n.a11y.static_interactive() { inputs += 1; } return false; }
             true
         };
         if self.tree.topo_is_synced() {
@@ -170,7 +171,7 @@ trait WebExportHelpers {
         &self,
         i: usize,
         depth: usize,
-        inline: bool,
+        inline: bool, in_interactive: bool,
         root_box: css::RootBox,
         writer: &mut page::BoundedWriter,
     ) -> Result<ExportNode, usize>;
@@ -298,7 +299,8 @@ impl WebExportHelpers for RuntimeCore {
             let n = self.tree.node(i);
             while stack.last().is_some_and(|&(a, _)| !self.tree.contains_descendant(a, i)) { stack.pop(); }
             if !self.modal_member(i) || n.hidden() || self.subtree_exiting(i) || n.vis.opacity <= 0.01 { return Ok(false); }
-            let inline = stack.iter().any(|&(_, t)| matches!(t, "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "span" | "p"));
+            let inline = stack.iter().any(|&(_, t)| matches!(t, "a" | "button" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "span" | "p"));
+            let in_interactive = stack.iter().any(|&(_, t)| matches!(t, "a" | "button"));
             let node_root = if i == root { root_box } else { css::RootBox::Child };
             // Minimum UTF-8 bytes any emitted node adds (`<img>` = 5; root adds ` data-rune-static` = 17).
             let min_node = if stack.is_empty() { 22 } else { 5 };
@@ -329,15 +331,20 @@ impl WebExportHelpers for RuntimeCore {
                 out.push(node);
                 return Ok(true);
             }
-            if n.input.is_some() {
+            if let Some(inp) = n.input.as_deref() {
                 writer.would_fit(min_node)?;
-                let node = self.export_input_placeholder(i, stack.len(), inline, node_root);
-                writer.reserve(export_node_min_bytes(&node))?;
+                let node = if n.a11y.static_interactive() && !inp.edit.is_secure() {
+                    controls::export_input(self, i, inp, stack.len(), node_root, &self.export_style(i), &mut writer)?
+                } else {
+                    let node = self.export_input_placeholder(i, stack.len(), inline, node_root);
+                    writer.reserve(export_node_min_bytes(&node))?;
+                    node
+                };
                 out.push(node);
                 return Ok(false);
             }
             writer.would_fit(min_node)?;
-            let mut node = self.export_node(i, stack.len(), inline, node_root, &mut writer)?;
+            let mut node = self.export_node(i, stack.len(), inline, in_interactive, node_root, &mut writer)?;
             // A page's text selects as the live mirror's will, once the wasm takes over: not
             // inside a control, unless it's `El::selectable`.
             if let Some(&on) = selects.get(i) {
@@ -422,7 +429,7 @@ impl WebExportHelpers for RuntimeCore {
         &self,
         i: usize,
         depth: usize,
-        inline: bool,
+        inline: bool, in_interactive: bool,
         root_box: css::RootBox,
         writer: &mut page::BoundedWriter,
     ) -> Result<ExportNode, usize> {
@@ -451,6 +458,8 @@ impl WebExportHelpers for RuntimeCore {
             ["h1", "h2", "h3", "h4", "h5", "h6"][n.a11y.level.unwrap_or(2).clamp(1, 6) as usize - 1]
         } else if pixels_url.is_some() {
             "img"
+        } else if controls::is_button(n, in_interactive) {
+            "button"
         } else if n.text().is_some() {
             if inline { "span" } else { "p" }
         } else if inline {
@@ -470,7 +479,7 @@ impl WebExportHelpers for RuntimeCore {
             css::write_u64(&mut attrs, start);
             attrs.push('"');
         }
-        let mut has_aria_role = false;
+        let mut has_aria_role = tag == "button" && controls::write_button_attrs(self, i, &mut attrs);
         if let Some(role) = roles::container_aria(n.role()) {
             attrs.push_str(" role=\"");
             attrs.push_str(role);
@@ -626,19 +635,19 @@ impl WebExportHelpers for RuntimeCore {
 
 /// Strict lower bound on the UTF-8 byte length of `tag`'s opening/closing tags and attributes
 /// (excluding `inner`, classes, and CSS).
-fn export_shell_min_bytes(tag: &'static str, depth: usize, attrs_len: usize) -> usize {
+pub(super) fn export_shell_min_bytes(tag: &'static str, depth: usize, attrs_len: usize) -> usize {
     let open = 2
         + tag.len()
         + if depth == 0 { " data-rune-static".len() } else { 0 }
         + attrs_len;
-    if tag == "img" { open } else { open + 3 + tag.len() }
+    if controls::is_void_tag(tag) { open } else { open + 3 + tag.len() }
 }
 
 /// Strict lower bound on the UTF-8 byte length `node` contributes to single-width static HTML
 /// `body` (tags, root `data-rune-static`, attributes, and inner HTML; omits classes and CSS).
 fn export_node_min_bytes(node: &ExportNode) -> usize {
     let shell = export_shell_min_bytes(node.tag, node.depth, node.attrs.len());
-    if node.tag == "img" { shell } else { shell + node.inner.len() }
+    if controls::is_void_tag(node.tag) { shell } else { shell + node.inner.len() }
 }
 
 fn sanitize_srcset(raw: &str) -> Option<String> {
@@ -722,7 +731,7 @@ fn fixed_px(raw: CompactLength) -> Option<f32> {
 
 /// Box dimension derived strictly from authored fixed lengths so `css::paint` (radial
 /// gradients, `slant`) never reflects content-measured input width or height.
-fn public_box_dim(size: CompactLength, min_size: CompactLength, max_size: CompactLength) -> f32 {
+pub(super) fn public_box_dim(size: CompactLength, min_size: CompactLength, max_size: CompactLength) -> f32 {
     let mut v = fixed_px(size).unwrap_or(0.0);
     if let Some(cap) = fixed_px(max_size) {
         v = v.min(cap);
@@ -733,7 +742,7 @@ fn public_box_dim(size: CompactLength, min_size: CompactLength, max_size: Compac
 /// Single-line public fallback `min-height` for auto-sized non-secure text fields whose exported
 /// placeholder carries no inner text. Uses only `TextStyle::line_px()` and authored vertical
 /// padding/border lengths — never model text, preedit, or measured layout size.
-fn input_fallback_min_height(style: &Style, spec: Option<&crate::el::TextSpec>) -> Option<(f32, Cow<'static, str>)> {
+pub(super) fn input_fallback_min_height(style: &Style, spec: Option<&crate::el::TextSpec>) -> Option<(f32, Cow<'static, str>)> {
     if matches!(style.display, Display::None) || style.aspect_ratio.is_some() {
         return None;
     }

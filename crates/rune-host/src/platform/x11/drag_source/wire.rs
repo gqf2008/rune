@@ -23,7 +23,7 @@ use rune_x11::{
 };
 
 mod effects;
-use effects::execute_effects;
+use effects::{execute_effects, motion_allows_resume, should_resume_motion};
 use super::icon::{PreparedX11Icon, window::DragIconWindow};
 use super::machine::{self, DragId, Effect, Event};
 use super::protocol::{decode_finished, decode_status, x11_offers_from_item};
@@ -34,7 +34,7 @@ use super::x11_ops::{
     cleanup_setup, find_xdnd_target, is_conn_dead, mods_from_mask, run_drag_loop, setup_session,
 };
 use rune_transfer::drag_out::{
-    DragImage, DragOperation, DragOutStart, DragOutcome, OnDragAction, report_action,
+    DragImage, DragOperation, DragOutStart, DragOutcome, OnDragAction, ResumeGate, report_action,
 };
 use crate::platform::wayland::pipe::timeout_ms;
 use crate::platform::wayland::pipe::unix::{
@@ -219,12 +219,14 @@ pub(super) fn cancel_for_window(xid: u32) {
 
 /// Like [`begin_drag`], also reporting target-chosen XDND action changes to `on_action`.
 #[doc(hidden)] pub fn begin_drag_with_action(
-    window: &winit::window::Window,
-    start: DragOutStart,
-    picture: Option<DragImage>,
-    wake: Wake,
-    on_action: Option<OnDragAction>,
-    done: Done,
+    window: &winit::window::Window, start: DragOutStart, picture: Option<DragImage>,
+    wake: Wake, on_action: Option<OnDragAction>, done: Done,
+) { begin_drag_with_hooks(window, start, picture, wake, on_action, None, done); }
+
+/// Like [`begin_drag_with_action`], optionally cancelling with `DragOutcome::Resumed` on re-entry.
+#[doc(hidden)] pub fn begin_drag_with_hooks(
+    window: &winit::window::Window, start: DragOutStart, picture: Option<DragImage>,
+    wake: Wake, on_action: Option<OnDragAction>, resume_gate: Option<ResumeGate>, done: Done,
 ) {
     // Tear down any prior drag cleanly before starting a new one.
     let mut replaced: Vec<Done> = Vec::new();
@@ -312,6 +314,7 @@ pub(super) fn cancel_for_window(xid: u32) {
             origin_window,
             offered_ops,
             within_app,
+            resume_gate,
             promised_hover,
             setup,
             worker_stop,
@@ -372,6 +375,7 @@ struct Worker {
     origin_window: u32,
     cancel_reason: Arc<AtomicU8>,
     last_pointer: (i16, i16),
+    resume_gate: Option<ResumeGate>,
     pending_icon: Arc<Mutex<Option<PreparedX11Icon>>>,
     actions: Arc<Mutex<Vec<(DragId, Option<DragOperation>)>>>,
     wake: Wake,
@@ -410,11 +414,7 @@ impl Worker {
     }
 
     fn dispatch_motion_raw(
-        &mut self,
-        root_x: i16,
-        root_y: i16,
-        timestamp: u32,
-        mods: crate::Mods,
+        &mut self, root_x: i16, root_y: i16, timestamp: u32, mods: crate::Mods, allow_resume: bool,
     ) -> StepControl {
         if !self.is_dragging() {
             return StepControl::Continue;
@@ -432,6 +432,10 @@ impl Worker {
             return StepControl::Disconnected;
         };
         let is_own = target.is_some_and(|t| is_own_window(t.window));
+        if should_resume_motion(&mut self.resume_gate, root_x, root_y, target, is_own, allow_resume) {
+            let fx = machine::step(&mut self.state, &self.setup.atoms, Event::ResumeInApp);
+            return self.apply_effects(fx);
+        }
         let fx = machine::step(
             &mut self.state,
             &self.setup.atoms,
@@ -470,7 +474,7 @@ impl DragDriver for Worker {
     }
 
     fn on_motion(&mut self, m: MotionNotifyEvent) -> StepControl {
-        self.dispatch_motion_raw(m.root_x, m.root_y, m.time, mods_from_mask(m.state))
+        self.dispatch_motion_raw(m.root_x, m.root_y, m.time, mods_from_mask(m.state), motion_allows_resume(&m))
     }
 
     fn on_event(&mut self, ev: XEvent) -> StepControl {
@@ -583,6 +587,7 @@ fn run_worker(
     origin_window: u32,
     offered_ops: rune_transfer::drag_out::DragOperations,
     within_app: bool,
+    resume_gate: Option<ResumeGate>,
     promised_hover: Option<Arc<[PathBuf]>>,
     setup: SessionSetup,
     stop: Arc<StopSignal>,
@@ -619,6 +624,7 @@ fn run_worker(
         origin_window,
         cancel_reason,
         last_pointer,
+        resume_gate,
         pending_icon,
         actions,
         wake: Arc::clone(&wake),
@@ -646,7 +652,7 @@ fn run_worker(
     if !worker.is_finished() && !worker.display_lost {
         let (rx, ry, mods) = worker.setup.initial_pointer;
         let ts = worker.setup.timestamp;
-        if matches!(worker.dispatch_motion_raw(rx, ry, ts, mods), StepControl::Disconnected) {
+        if matches!(worker.dispatch_motion_raw(rx, ry, ts, mods, true), StepControl::Disconnected) {
             worker.on_display_lost();
         }
     }

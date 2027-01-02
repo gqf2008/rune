@@ -57,8 +57,8 @@ use super::ole_com::{
     create_shell_data_object, ffi_guard_hr,
 };
 use super::{
-    DragImage, DragItem, DragOperation, DragOutStart, DragOutcome, OnDragAction, path_text,
-    report_action,
+    DragImage, DragItem, DragOperation, DragOutStart, DragOutcome, OnDragAction, ShouldResume,
+    path_text, report_action,
 };
 
 type Done = Box<dyn FnOnce(DragOutcome)>;
@@ -70,6 +70,7 @@ struct Pending {
     start: DragOutStart,
     picture: Option<DragImage>,
     on_action: Option<OnDragAction>,
+    should_resume: Option<ShouldResume>,
     done: Done,
     scale: f32,
     set_drop_target_muted: fn(bool),
@@ -137,10 +138,26 @@ pub fn begin_with_action(
     on_action: Option<OnDragAction>,
     done: Done,
 ) {
+    begin_with_hooks(hwnd, scale, start, picture, set_drop_target_muted, post_deferred, on_action, None, done);
+}
+
+#[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
+pub fn begin_with_hooks(
+    hwnd: usize,
+    scale: f32,
+    start: DragOutStart,
+    picture: Option<DragImage>,
+    set_drop_target_muted: fn(bool),
+    post_deferred: impl FnOnce(Box<dyn FnOnce(bool)>) -> bool,
+    on_action: Option<OnDragAction>,
+    should_resume: Option<ShouldResume>,
+    done: Done,
+) {
     // Refuse re-entrant drag loops while `DoDragDrop` is already on the stack.
     if DRAGGING.with(Cell::get) { return done(DragOutcome::Cancelled); }
     let id = NEXT_DRAG.fetch_add(1, Ordering::Relaxed);
-    let pending = Pending { hwnd, id, start, picture, on_action, done, scale, set_drop_target_muted };
+    let pending = Pending { hwnd, id, start, picture, on_action, should_resume, done, scale, set_drop_target_muted };
     // One drag at a time: replace and cancel any earlier pending session.
     if let Some(old) = PENDING.with(|p| p.borrow_mut().replace(pending)) {
         (old.done)(DragOutcome::Cancelled);
@@ -237,7 +254,7 @@ fn session(p: &mut Pending) -> Option<DragOutcome> {
         let within_app = item.drops_within_app();
         if !within_app { (p.set_drop_target_muted)(true); }
         let end = Arc::new(AtomicU8::new(SourceEnd::None as u8));
-        let source = DropSourceCom::create_with_action(Arc::clone(&end), p.on_action.take());
+        let source = DropSourceCom::create_with_hooks(Arc::clone(&end), p.on_action.take(), p.should_resume.take());
         let mut effect = DROPEFFECT_NONE;
         let result = HResult(DoDragDrop(data.as_raw(), source.as_raw(), effects(item), &mut effect));
         if !within_app { (p.set_drop_target_muted)(false); }
@@ -591,6 +608,8 @@ enum SourceEnd {
     Escaped = 1,
     /// `QueryContinueDrag` saw left-button release and returned `DRAGDROP_S_DROP`.
     Released = 2,
+    /// `QueryContinueDrag` saw in-app re-entry while `MK_LBUTTON` stayed held.
+    Resumed = 3,
 }
 
 impl SourceEnd {
@@ -598,6 +617,7 @@ impl SourceEnd {
         match raw {
             1 => Self::Escaped,
             2 => Self::Released,
+            3 => Self::Resumed,
             _ => Self::None,
         }
     }
@@ -613,6 +633,7 @@ fn outcome(result: HResult, effect: DROPEFFECT, end: SourceEnd) -> DragOutcome {
         match end {
             SourceEnd::Escaped => DragOutcome::Escaped,
             SourceEnd::Released => DragOutcome::NotAccepted,
+            SourceEnd::Resumed => DragOutcome::Resumed,
             SourceEnd::None => DragOutcome::Cancelled,
         }
     } else {
@@ -653,6 +674,7 @@ struct DropSourceCom {
     end: Arc<AtomicU8>,
     last_action: Cell<Option<DragOperation>>,
     on_action: Option<OnDragAction>,
+    should_resume: Option<ShouldResume>,
 }
 
 const _: () = {
@@ -683,9 +705,15 @@ impl DropSourceCom {
         Self::create_with_action(end, None)
     }
 
-    fn create_with_action(
+    #[cfg(test)]
+    fn create_with_action(end: Arc<AtomicU8>, on_action: Option<OnDragAction>) -> ComPtr<IDropSource> {
+        Self::create_with_hooks(end, on_action, None)
+    }
+
+    fn create_with_hooks(
         end: Arc<AtomicU8>,
         on_action: Option<OnDragAction>,
+        should_resume: Option<ShouldResume>,
     ) -> ComPtr<IDropSource> {
         let raw = Box::into_raw(Box::new(Self {
             vtbl: &Self::VTBL,
@@ -693,6 +721,7 @@ impl DropSourceCom {
             end,
             last_action: Cell::new(None),
             on_action,
+            should_resume,
         }))
         .cast::<c_void>();
         // SAFETY: `raw` is a non-null `DropSourceCom` with `IDropSourceVtbl` at offset 0 and refcount 1.
@@ -717,6 +746,12 @@ impl DropSourceCom {
             if keys & MK_LBUTTON == 0 {
                 base.end.store(SourceEnd::Released as u8, Ordering::Release);
                 return HResult(DRAGDROP_S_DROP);
+            }
+            if let Some(check) = &base.should_resume
+                && check()
+            {
+                base.end.store(SourceEnd::Resumed as u8, Ordering::Release);
+                return HResult(DRAGDROP_S_CANCEL);
             }
             HResult::S_OK
         })

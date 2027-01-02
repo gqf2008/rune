@@ -883,3 +883,39 @@ fn companion_wgsl_gen_files_match_sources() {
         assert_wgsl_gen_entry(rel, &gen_src, "pub(crate)", "GLASS_PYRAMID", Some(&glass_pyr), Some(&glass_pyr));
     }
 }
+
+#[test]
+fn fx_wgsl_accessors_match_embedded_and_stay_outlined() {
+    use crate::fx_wgsl;
+    assert_eq!(fx_wgsl::layer_blur(), fx_wgsl::LAYER_BLUR);
+    assert_eq!(fx_wgsl::backdrop_blur(), fx_wgsl::BACKDROP_BLUR);
+    assert_eq!(fx_wgsl::backdrop_composite(), fx_wgsl::BACKDROP_COMPOSITE);
+    assert_eq!(fx_wgsl::blur_atlas(), fx_wgsl::BLUR_ATLAS);
+    assert_eq!(
+        fx_wgsl::blur_atlas_composite(),
+        format!("{}\n{}", crate::CLIP_WGSL, fx_wgsl::BLUR_ATLAS_COMPOSITE)
+    );
+    assert_eq!(
+        crate::backdrop_blur::composite_wgsl(),
+        format!("{}\n{}", crate::CLIP_WGSL, fx_wgsl::BACKDROP_COMPOSITE)
+    );
+
+    let src = include_str!("fx_wgsl.rs").replace("\r\n", "\n");
+    for sig in [
+        "pub(crate) fn clip_with(body: &str) -> String",
+        "pub(crate) fn layer_blur() -> &'static str",
+        "pub(crate) fn backdrop_blur() -> &'static str",
+        "pub(crate) fn backdrop_composite() -> &'static str",
+        "pub fn blur_atlas() -> &'static str",
+        "fn blur_atlas_composite_body() -> &'static str",
+        "pub fn blur_atlas_composite() -> &'static str",
+    ] {
+        assert!(
+            src.contains(&format!("#[cold]\n#[inline(never)]\n{sig}")),
+            "fx_wgsl `{sig}` must stay #[cold] #[inline(never)] for wasm code splitting"
+        );
+    }
+    assert!(src.contains("core::hint::black_box(LAYER_BLUR)"));
+    assert!(src.contains("core::hint::black_box(BACKDROP_BLUR)"));
+    assert!(src.contains("core::hint::black_box(BLUR_ATLAS)"));
+}

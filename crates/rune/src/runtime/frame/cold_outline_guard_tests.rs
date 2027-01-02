@@ -301,3 +301,148 @@ fn frame_step_and_step_motion_cold_boundaries_stay_outlined() {
         }
     }
 }
+
+#[test]
+fn launch_time_runtime_and_text_cold_arms_stay_outlined() {
+    let build_step = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/step.rs");
+    let turn = include_str!("../../../../rune-runtime/src/runtime/turn.rs");
+    let primitives = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/primitives.rs");
+    let layers = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/layers.rs");
+    let finish = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/finish.rs");
+    let pose = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/pose.rs");
+    let spatial = include_str!("../../../../rune-runtime-paint/src/runtime/paint/build/spatial_scope.rs");
+    let keep = include_str!("../../../../rune-runtime-paint/src/runtime/paint/keep.rs");
+    let keep_close = include_str!("../../../../rune-runtime-paint/src/runtime/paint/keep/close.rs");
+    let keep_copy = include_str!("../../../../rune-runtime-paint/src/runtime/paint/keep/copy.rs");
+
+    let text_mod = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/mod.rs");
+    let text_cold = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/cold.rs");
+    let text_deco = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/deco.rs");
+    let text_path = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/path.rs");
+    let text_caret = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/caret_shape.rs");
+    let text_field = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/field.rs");
+    let text_glyphs = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/text/glyphs.rs");
+    let content_clip = include_str!("../../../../rune-runtime-paint/src/runtime/paint/content/clip.rs");
+
+    let apply_present = include_str!("../../../../rune-runtime/src/runtime/commit/apply/present.rs");
+    let apply_growth = include_str!("../../../../rune-runtime/src/runtime/commit/apply/growth.rs");
+    let apply_nested = include_str!("../../../../rune-runtime/src/runtime/commit/apply/growth/nested.rs");
+    let apply_unkeyed = include_str!("../../../../rune-runtime/src/runtime/commit/apply/unkeyed.rs");
+    let apply_scan = include_str!("../../../../rune-runtime/src/runtime/commit/apply/scan.rs");
+    let apply_finalize = include_str!("../../../../rune-runtime/src/runtime/commit/apply/finalize.rs");
+    let apply_channels = include_str!("../../../../rune-runtime/src/runtime/commit/apply/channels.rs");
+    let apply_cold = include_str!("../../../../rune-runtime/src/runtime/commit/apply/cold.rs");
+    let apply_reflow = include_str!("../../../../rune-runtime/src/runtime/commit/apply/reflow.rs");
+    let apply_handoff = include_str!("../../../../rune-runtime/src/runtime/commit/apply/exits/handoff.rs");
+    let pointer_drag = include_str!("../../../../rune-runtime/src/runtime/input/pointer/drag.rs");
+    let paint_tracks = include_str!("../../../../rune-runtime/src/runtime/paint/tracks.rs");
+    let layout_seed = include_str!("../../../../rune-runtime/src/runtime/layout_seed.rs");
+    let unseen_lazy = include_str!("../../../../rune-runtime/src/runtime/motion/unseen_presence/lazy.rs");
+
+    let shape_cold = include_str!("../../../../rune-text/src/layout/shape/cold.rs");
+    let shape_ascii = include_str!("../../../../rune-text/src/layout/shape/cold_ascii.rs");
+    let shape_incr = include_str!("../../../../rune-text/src/layout/shape/incremental.rs");
+    let shape_append = include_str!("../../../../rune-text/src/layout/shape/append/mod.rs");
+    let shape_pre_trak = include_str!("../../../../rune-text/src/layout/shape/pre_trak.rs");
+    let shape_prepare = include_str!("../../../../rune-text/src/layout/shape/prepare.rs");
+    let shape_styles = include_str!("../../../../rune-text/src/layout/shape_styles.rs");
+    let shape_spans = include_str!("../../../../rune-text/src/layout/shape_styles/spans.rs");
+    let line_balance = include_str!("../../../../rune-text/src/layout/line_break/balance.rs");
+    let line_metrics = include_str!("../../../../rune-text/src/layout/line_metrics.rs");
+    let inline_fit = include_str!("../../../../rune-text/src/layout/inline_fit.rs");
+    let rich_tabs = include_str!("../../../../rune-text/src/layout/rich/tabs.rs");
+    let lazy_pua = include_str!("../../../../rune-text-fonts/src/fonts/lazy_pua.rs");
+    let script_fonts = include_str!("../../../../rune-text-fonts/src/fonts/script_fonts.rs");
+
+    for (label, src, fns) in [
+        ("build/primitives.rs", &primitives[primitives.find("impl PaintNodeBoxInner for RuntimeCore").unwrap()..], &["fn paint_node_box_inner("][..]),
+        ("build/step.rs", &build_step[build_step.find("impl BuildStepExt for RuntimeCore").unwrap()..], &["fn resolve_node_style_scale(", "fn emit_and_finish_node("][..]),
+        ("runtime/turn.rs", turn, &["fn gpu_presence_scale_tree("][..]),
+        ("build/layers.rs", layers, &["fn open_node_layers("][..]),
+        ("build/finish.rs", finish, &["fn finish_node_paint(", "fn skip_hidden_paint_node("][..]),
+        ("build/pose.rs", pose, &["fn apply_sticky_inh("][..]),
+        ("build/spatial_scope.rs", spatial, &["fn close_spatial_scopes_for_node("][..]),
+        ("paint/keep.rs", keep, &["fn keep_open("][..]),
+        ("paint/keep/close.rs", keep_close, &["fn keep_close("][..]),
+        ("paint/keep/copy.rs", keep_copy, &["fn keep_or_paint("][..]),
+        ("content/text/mod.rs", &text_mod[text_mod.find("impl PaintLeafTextInner for RuntimeCore").unwrap()..], &["fn paint_leaf_text_inner("][..]),
+        (
+            "content/text/cold.rs",
+            text_cold,
+            &[
+                "fn resolve_reflow_opening_cold(",
+                "fn resolve_single_line_scroll_cold(",
+                "fn paint_opening_decorations_underlay_cold(",
+            ][..],
+        ),
+        (
+            "content/text/deco.rs",
+            text_deco,
+            &["fn paint_block_and_line_fills(", "fn prepare_text_decorations(", "fn paint_text_decorations("][..],
+        ),
+        ("content/text/path.rs", text_path, &["fn paint_text_path_glyphs("][..]),
+        ("content/text/caret_shape.rs", text_caret, &["fn paint_block_caret_underlay("][..]),
+        ("content/text/field.rs", text_field, &["fn paint_highlight_carets(", "fn paint_text_carets("][..]),
+        ("content/text/glyphs.rs", text_glyphs, &["fn paint_text_glyphs("][..]),
+        ("content/clip.rs", content_clip, &["fn truncate_clip(", "fn text_clip("][..]),
+        (
+            "commit/apply/present.rs",
+            apply_present,
+            &[
+                "fn sync_scene_slots_for_delta_cold(",
+                "fn commit_virtual_lists_cold(",
+                "fn unpark_scene_node_cold(",
+                "fn try_keep_implicit_static(",
+                "fn apply_present_node(",
+            ][..],
+        ),
+        ("commit/apply/growth.rs", apply_growth, &["fn apply_growth_stacks("][..]),
+        ("commit/apply/growth/nested.rs", apply_nested, &["fn mark_growth_shifted_siblings("][..]),
+        ("commit/apply/unkeyed.rs", apply_unkeyed, &["fn check_unkeyed_shifts_with_summary("][..]),
+        ("commit/apply/scan.rs", apply_scan, &["fn scan_new_tree(", "fn sync_scroll_viewports("][..]),
+        ("commit/apply/finalize.rs", apply_finalize, &["fn finalize_apply("][..]),
+        ("commit/apply/channels.rs", apply_channels, &["fn apply_visual_channels("][..]),
+        ("commit/apply/cold.rs", apply_cold, &["fn apply_node_offset_at(", "fn prepare_launch_text_layouts_tree("][..]),
+        ("commit/apply/reflow.rs", apply_reflow, &["fn join_reflow_edge(", "fn track_reflow_text("][..]),
+        ("commit/apply/exits/handoff.rs", apply_handoff, &["fn cancel_origin_springs("][..]),
+        ("input/pointer/drag.rs", pointer_drag, &["fn rebound_press_path("][..]),
+        ("paint/tracks.rs", paint_tracks, &["fn unchanged_node_resting("][..]),
+        ("layout_seed.rs", layout_seed, &["fn layout_seed("][..]),
+        ("motion/unseen_presence/lazy.rs", unseen_lazy, &["fn unseen_state("][..]),
+        (
+            "layout/shape/cold.rs",
+            shape_cold,
+            &["fn layout_with_scratch(", "fn layout_with_scratch_general(", "fn finish_cold_layout(", "fn route_emoji_stacks("][..],
+        ),
+        ("layout/shape/cold_ascii.rs", shape_ascii, &["fn try_layout_plain_ascii("][..]),
+        ("layout/shape/incremental.rs", shape_incr, &["fn try_layout_incremental(", "fn record_incremental_slot("][..]),
+        ("layout/shape/append/mod.rs", shape_append, &["fn try_layout_stream_append(", "fn record_stream_append_slot("][..]),
+        ("layout/shape/pre_trak.rs", shape_pre_trak, &["fn prepare_pre_trak("][..]),
+        (
+            "layout/shape/prepare.rs",
+            shape_prepare,
+            &[
+                "fn resolve_paragraph_languages(",
+                "fn plain_ascii_single_face_clean(",
+                "fn predict_spacing(",
+                "fn prepare_inline(",
+                "fn route_stacks(",
+                "fn resolve_tab_widening(",
+                "fn populate_non_ascii_routes(",
+                "fn resolve_route_families(",
+            ][..],
+        ),
+        ("layout/shape_styles.rs", shape_styles, &["fn populate_inline_extras(", "fn resolve_base_family_stacks("][..]),
+        ("layout/shape_styles/spans.rs", shape_spans, &["fn load_span_and_script_families(", "fn resolve_span_and_script_styles_into("][..]),
+        ("layout/line_break/balance.rs", line_balance, &["fn apply_balance("][..]),
+        ("layout/line_metrics.rs", line_metrics, &["fn seed_empty_trim_metrics(", "fn apply_text_box_trim("][..]),
+        ("layout/inline_fit.rs", inline_fit, &["fn predict_mono_fits("][..]),
+        ("layout/rich/tabs.rs", rich_tabs, &["fn replace_tabs_with_spaces("][..]),
+        ("fonts/lazy_pua.rs", lazy_pua, &["fn build_pua_stacks<"][..]),
+        ("fonts/script_fonts.rs", script_fonts, &["fn script_runs("][..]),
+    ] {
+        for f in fns {
+            assert_outlined_never(label, src, f);
+        }
+    }
+}

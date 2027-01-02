@@ -566,6 +566,7 @@ impl Browser {
             size: physical,
             on_ready,
             first_ready: web_math::ready::WebFirstReady::default(),
+            first_frame: super::frame::new_first_frame(),
             ready_alive: std::rc::Rc::new(std::cell::Cell::new(true)),
             initial_covered_polled: false,
             frame_reports,

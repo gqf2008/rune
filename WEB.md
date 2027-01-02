@@ -357,6 +357,15 @@ text proxies, and focus in `main`. Leave `web-a11y-split` off for `App::web_docu
 need synchronous first-frame mirroring (if enabled anyway, document mode starts loading the chunk
 on mount and holds `[data-rune-static]` until the first flush).
 
+When an app registers its own UI sans font while keeping `embedded-fonts` (or `embedded-sans`) as a
+fallback, Rune defers registering the three bundled cut-Inter faces (~147 KB Brotli) until a run
+actually falls back to Inter or names it (default and mono-only apps still register Inter before
+the first frame). In `rune split --profile` builds, an app whose own font covers startup keeps
+those bytes out of `main` automatically. For explicit `--split` builds (without `--profile`),
+enable the opt-in `web-inter-split` feature on `rune` to place the cut-Inter faces in a lazy
+`rune-inter-fallback` chunk loaded on first fallback; leave it off for Inter-primary apps that
+need synchronous first-frame Inter.
+
 ### Wiring a split entrypoint with `rune::split::slot`
 
 Pair `#[rune::split("inspector")]` with `rune::split::slot` so deadlines, bounded retries,
@@ -401,8 +410,12 @@ fn poll(s: &mut AppState, _now: f64, tx: &mut rune::Tx) -> bool {
   If the user opens the feature while prefetch is in flight, the foreground call coalesces onto the
   same fetch; once loaded, first open serves from cache.
 - `rune::split::prefetch_idle()` reads `window.__runeSplitChunks()` and drains manifest chunks one
-  per browser idle slice (`requestIdleCallback`, falling back to `setTimeout(..., 50)`), skipping
-  any chunk already loading or loaded.
+  at a time across browser idle slices (`requestIdleCallback`, falling back to
+  `setTimeout(..., 50)`), waiting for each fetch and compile to settle before arming the next slice,
+  pausing automatically while any foreground chunk load is in flight, and skipping any chunk already
+  loading or loaded. Call `rune::split::set_idle_prefetch_paused(true)` / `(false)` (queried via
+  `rune::split::idle_prefetch_paused()`) to hold queued prefetches until the app is interactive or
+  while user-initiated requests are in flight.
 - `rune::split::manifest_chunks()`, `rune::split::chunk_state(name)`, and
   `rune::split::is_chunk_loaded(name)` expose current chunk readiness; on native targets, prefetch
   calls are safe no-ops and non-empty chunks report loaded immediately.
@@ -456,10 +469,14 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   pre-`wasm-bindgen` `--emit-relocs --no-merge-data-segments` module, then runs `wasm-bindgen`
   with `--keep-lld-exports` so `__rune_profile_len`, `__rune_profile_word`,
   `__rune_profile_hash_lo`, and `__rune_profile_hash_hi` stay exported (no new imports and no
-  linear-memory changes; compile-time `wasm-bindgen` descriptors are skipped, and every function
-  is keyed by its exact pre-`wasm-bindgen` defined-function index). The generated `index.html`
-  exposes `window.__runeSplitProfile()`, returning `captureSplitProfile(mainExports)` (`RPROF` v1
-  bytes) from `chunk-loader.js`. Default `wasm-opt` and `esbuild` passes are skipped; pass
+  linear-memory changes; compile-time `wasm-bindgen` descriptors are skipped, adjacent active data
+  segments are coalesced so modules with more than 100,000 segments validate while still stamping
+  the original input module's hash, and every function is keyed by its exact pre-`wasm-bindgen`
+  defined-function index). Because the runtime detects `__rune_profile_len` on the module's
+  exports, `#[rune::split]` calls resolve in-module without a `window.__runeSplitLoad` hook on
+  custom host pages. The generated `index.html` exposes `window.__runeSplitProfile()`, returning
+  `captureSplitProfile(mainExports)` (`RPROF` v1 bytes) from `chunk-loader.js`. Default `wasm-opt`
+  and `esbuild` passes are skipped; pass
   `--fast` to both step 1 and step 3 if you want a quick test run with matching module hashes.
 - **Record (`scripts/record-split-profile.mjs`):** Serves `<dir>` on `127.0.0.1`, launches headless
   Chromium using the same `chromiumArgs()` / `PLAYWRIGHT_MODULE` / `CHROMIUM_PATH` setup as
@@ -468,35 +485,80 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   browser contexts and bitwise-OR them into one union (failing if any module hash differs).
   Text profiles are also accepted by `--profile` (one `idx:<n>`, `def:<n>`, or `sym:<name>` per
   line, plus optional `hash=<16hex>`; `sym:` keeps every defined function sharing that name).
-- **Split (`--split --profile <file>`):** Repeatable; unions multiple recordings and forwards
-  `--keep <glob>` (repeatable), `--no-default-keep`, and `--max-chunk-bytes <n>` directly to
-  `rune split`. Stale binary profiles whose 64-bit module hash or function count does not match
-  the uninstrumented module are rejected. (You can also call `rune split --instrument app.wasm -o
-  app.inst.wasm` and `rune split app.wasm --out-dir out --profile start.prof --pre-opt` directly.)
+- **Split (`--split --profile [tier=]<file>`):** Repeatable; unions multiple recordings per tier
+  and forwards `--keep <glob>` (repeatable), `--no-default-keep`, and `--max-chunk-bytes <n>`
+  directly to `rune split`. Bare paths and `first-frame=<file>` go into `main`;
+  `interactive=<file>` places functions recorded only in the interactive tier (excluding functions
+  behind explicit `#[rune::split]` boundaries) into `interactive` (or size-bounded `interactive-N`)
+  chunk(s) marked `"tier": "interactive"` in `split-manifest.json`, and prints tier byte totals
+  alongside `main` (prefix a literal path containing `=` with `./`). As soon as the manifest
+  resolves, `chunk-loader.js` starts fetching and compiling `interactive` chunks in parallel with
+  `main` using `{ priority: 'low' }` (opt out with `prefetchInteractive: false`), synchronously
+  instantiates any already-compiled `interactive` chunks inside `bindMain()` without blocking the
+  first frame on still-downloading ones, and exposes `splitLoader.interactiveReady()` to await
+  them. Stale binary profiles whose 64-bit module hash or function count does not match the
+  uninstrumented module are rejected. (You can also call `rune split --instrument app.wasm -o
+  app.inst.wasm` and `rune split app.wasm --out-dir out --profile first-frame=start.prof --profile
+  interactive=input.prof --pre-opt` directly.)
 
 - **Keep rules:** By default `--profile` also keeps idle/between-frame cleanup functions
   (`shrink_*`, `compact_*`, `rest`, `on_rest`, `trim_unused`, `give_back`) that a single
   recording can miss. Add extra glob patterns with repeatable `--keep <glob>`, or pass
-  `--no-default-keep` to opt out of the built-in rules.
+  `--no-default-keep` to opt out of the built-in rules. Neither `--keep` nor the built-in keep
+  rules pull functions reachable only behind explicit `#[rune::split]` chunks into `main`.
 - **Chunk sizing and early calls:** Cold functions and their owned constants are packed into
   `cold-0`, `cold-1`, … up to `--max-chunk-bytes` (default `6291456`, 6 MiB, leaving headroom
   below Chromium's 8 MB main-thread synchronous `new WebAssembly.Module` limit); constants shared
-  by two or more chunks move to `shared`. `main` keeps vtables and fills each cold `Table(0)` slot
-  with a placeholder stub that calls `Table(0)[__rune_split_loader_slot()]` (wired automatically by
-  `bindMain()` in `chunk-loader.js` to synchronous `loadSync`, using synchronous XHR +
-  `new WebAssembly.Module` so early calls also work inside non-JSPI frame and event callbacks) and
-  then re-dispatches to the real function once the chunk overwrites its slot. Warm `cold-*` chunks
-  asynchronously after the first frame with `rune::split::prefetch_idle()`.
+  by two or more chunks move to `shared`. `main` keeps vtables and fills only `main`-reachable cold
+  `Table(0)` slots with compact placeholder stubs sharing per-chunk loader helpers (slots referenced
+  only by `shared` or another chunk install their stubs conditionally in that module's `start`
+  function, and self-only cold slots need no stub); each stub calls
+  `Table(0)[__rune_split_loader_slot()]` (wired automatically before `wasm.__wbindgen_start()` via
+  `window.__runeSplitBindMain` / `globalThis.__runeSplitBindMain` and `bindMain()` in
+  `chunk-loader.js`) and then re-dispatches to the real function once the chunk overwrites its slot.
+  When Rune's default `jspi` feature is
+  enabled (non-`atomics`) and the browser exposes both `WebAssembly.Suspending` and
+  `WebAssembly.promising`, `bindMain()` installs a dual-path loader bridge and wraps
+  `__rune_split_promising_entry` with `WebAssembly.promising`: `rune-window` enters input and frame
+  turns through it (running synchronously on the hot path with no cold stub hit), so a cold stub
+  suspends on the async `load()` (reusing any in-flight prefetch) while keeping the browser
+  responsive and holding subsequent Rune events/frames in the queue until the turn resumes.
+  Synchronous `bridge.js` `preventDefault` probes stay non-suspending; handlers must decide
+  `preventDefault` (and any transient user-activation work) before the first cold-stub suspension
+  point. When JSPI is unavailable, disabled (`createSplitLoader({ jspi: false })` or `jspi` feature
+  off), called outside a `WebAssembly.promising` stack, or while a `requestAnimationFrame`-scoped
+  WebGPU swapchain texture is acquired, the bridge falls back to synchronous `loadSync` (synchronous
+  XHR + `new WebAssembly.Module`). Custom hosts can wrap their own raw Wasm exports with
+  `splitLoader.wrapPromising(fn)`. Suspended loads are recorded separately from blocking sync XHRs
+  in `window.__runeSplitSuspendedLoads()` and `rune::split::suspended_loads()`
+  (`{ chunk, bytes, waitMs, slot, function, reusedInflight }`, plus a
+  `rune:split:suspended-load:<chunk>[:<function>]` `performance.measure` entry) so
+  `--no-sync-loads` continues to gate blocking synchronous XHRs strictly while missed profile paths
+  stay visible. Warm `cold-*` chunks asynchronously after the first frame with
+  `rune::split::prefetch_idle()`.
 - **Reporting and gating synchronous early calls:** Each placeholder stub passes
   `(chunk_idx, table_slot)` to `loadSync`, which records `{ chunk, bytes, fetchMs, compileMs, slot, function }`
-  (resolving `function` from the chunk's `name` section when present, or `null` on stripped builds)
+  (resolving `function` from the chunk's `name` section when present, or from an optional
+  `slotMap` / `slotMapUrl` passed to `createSplitLoader`, else `null` on stripped builds)
   and emits a `performance.measure` entry named `rune:split:sync-load:<chunk>[:<function>]`. Read the
   list from `window.__runeSplitSyncLoads()` or `rune::split::sync_loads()`; `chunk_state` and
   `is_chunk_loaded` automatically reconcile sync-loaded chunks as `ChunkState::Loaded`, and
   `rune::split::is_chunk_loaded_sync(name)` reports whether a chunk took the synchronous fallback.
-  In CI, pass `--no-sync-loads` (or `WEB_NO_SYNC_LOADS=1`) to `scripts/web-smoke.mjs`, or run
-  `node scripts/check-web-split.mjs --check-sync-loads sync-loads.json [--names-dir named-out]` to
-  fail on unexpected synchronous loads (resolving stripped `slot` entries against a `--names` build).
+  Pass `--slots-out <path>` to `rune split --profile` (or `scripts/web-build.sh --split --profile`;
+  under `--dual-gpu`, the WebGL build writes `<name>-webgl.<ext>` or `<path>-webgl`)
+  to write a build-only `<slot>\t<chunk>\t<symbol>` sidecar (`# rune-split-slots-v1`) for every
+  placeholder stub without shipping symbols in deployed builds unless an app passes `slotMap` or
+  `slotMapUrl` to `createSplitLoader` (relative URLs resolve against `baseUrl` or `import.meta.url`
+  like chunk assets; `slotMapUrl` is prefetched asynchronously alongside `getManifest()`, and if a
+  stripped sync load fires before that prefetch lands, `loadSync` fetches the map synchronously
+  once after `loadEnd` so reported chunk timings stay unaffected). In dual-GPU builds using
+  `bootRune` (`scripts/web-loader.mjs`), pass per-variant `{ webgpu, webgl }` maps/URLs or a single
+  `slotMapUrl` (which derives `<name>-webgl.<ext>` / `<path>-webgl` for the WebGL variant; an
+  untagged inline `slotMap` object applies only to the WebGPU variant). In CI, pass `--no-sync-loads`
+  (or `WEB_NO_SYNC_LOADS=1`) to `scripts/web-smoke.mjs`, pass `{ slotMap }` to
+  `formatSyncLoadReport` / `assertNoSyncLoads`, or run
+  `node scripts/check-web-split.mjs --check-sync-loads sync-loads.json [--slots slots.tsv] [--names-dir named-out]`
+  to fail on unexpected synchronous loads and resolve stripped `slot` entries with no unstripped copy.
 - **Keeping unchanged chunks stable across redeploys:** Pass `--stable-names` to `rune split` (or
   `scripts/web-build.sh --split --stable-names`) to name cross-module bridge exports from a short
   BLAKE3 base-62 hash of each symbol (lengthened on collision; unnamed defined functions hash their
@@ -512,7 +574,8 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   string literals, panic locations, or vtables) still change relocated constants in chunks that
   reference those shifted addresses.
 - **Composition:** When `.rune_split_points` is also present, explicit `#[rune::split]` chunks
-  keep their own names and async-only boundaries while the remaining cold code goes into `cold-*`.
+  keep their own names, async-only boundaries, and exclusive code/data even when a recording
+  exercises them, while the remaining cold code goes into `cold-*`.
 
 ## Pre-compression and offline caching (`--precompress` and `--sw`)
 
@@ -719,6 +782,75 @@ const canvas = page.locator('canvas[data-rune-canvas]'); // not `canvas`: strict
 await canvas.click();
 ```
 
+### First-frame timing and budget
+
+For the first 3 drawn frames by default, Rune emits User Timing `performance.measure` entries from
+its existing frame-stage and frame-profile scopes (no `frame-profile` Cargo feature required).
+Each entry records `detail: { frame }` (zero-based drawn frame index); skipped, covered, or
+unchanged frames do not consume the budget, and once the budget reaches zero steady-state frames
+make no timing calls:
+
+| Measure name | Phase |
+| --- | --- |
+| `rune:frame:poll` | `AppSpec.poll` and follow-up poll rounds |
+| `rune:frame:commit` | Tree commit (inclusive of nested `view`, `layout`, and `apply`) |
+| `rune:frame:view` | App `view` build |
+| `rune:frame:layout` | Layout and nested text measurement |
+| `rune:frame:apply` | Applying committed layout, scroll, focus, and motion state |
+| `rune:frame:paint-build` | Building draw instances from the committed tree |
+| `rune:frame:cpu-paint` | CPU-first rasterization (inclusive of nested `present` on CPU frames) |
+| `rune:frame:gpu-encode` | GPU command encoding once drawing on WebGPU |
+| `rune:frame:present` | CPU canvas `putImageData` / WebGL2 blit, or GPU `queue.present` |
+
+Because phases nest (`view`, `layout`, and `apply` inside `commit`; `present` inside `cpu-paint` on
+CPU frames), inspect them as a flamechart in DevTools or subtract child spans instead of summing
+every entry. Override the frame count before startup with `globalThis.__runeFrameMeasures`: `false`
+or `0` disables measures, `true` traces every drawn frame, and a positive number `N` traces the
+first `Math.floor(N)` drawn frames.
+
+```js
+performance.getEntriesByType('measure')
+  .filter((e) => e.name.startsWith('rune:frame:'))
+  .map(({ name, startTime, duration, detail }) => ({ frame: detail?.frame, name, startTime, duration }));
+```
+
+**Deferred first-frame work.** Before the first frame presents, Rune keeps non-visual work off the
+critical path:
+
+- **Boot-capped HiDPI glyph masks:** When `CpuFirst` paints a temporary boot frame below native DPR
+  (`<= 1.25x`, `<= 2.0M` px), the CPU painter fills only the glyph masks referenced by that scaled
+  frame. Native-scale glyph masks stay queued for WebGPU's `FillPass` or a later native-scale CPU
+  frame.
+- **App-mode accessibility and font-family sync:** Outside `App::web_document()`, the initial
+  accessibility mirror cache scan, live-region digest, font-family DOM sync, and focus-mirror update
+  wait until a zero-delay task after the first present (and flush immediately before the first
+  post-present input event or assistive-tech demand). `App::web_document()` stays synchronous so
+  static-snapshot hand-off sees the mirror at once.
+- **Custom-shader prewarming:** `App::prewarm_shaders` and `Tx::prewarm_shader` requests are queued
+  during Frame 0 and compiled after the first present.
+- **Already lazy or post-present:** Hit-test grids and packed hit lists build lazily on first query;
+  `Tx::prepare_text`, `App::font_url_later`, page font sharing, and input-path warmup run after the
+  first present.
+
+**Budget and settings that lower it.** Aim to keep the first frame's main-thread CPU time below the
+browser's 50 ms long-task threshold (and well inside a 100 ms cold-interaction target on your
+target hardware); measure your own app's split with `rune:frame:*` and adjust:
+
+- `App::cpu_first(CpuFirst::Auto)` (default): paints Frame 0 on the capped CPU canvas instead of
+  blocking on WebGPU adapter/device/pipeline startup.
+- `App::on_ready`: start network fetches, indexing, and secondary state after Frame 0 presents, and
+  land early updates with `tx.instant()`.
+- `App::layout_seed`: persist first-frame layout reads across launches so Frame 0 builds the view
+  once instead of re-committing after measurement.
+- `App::font_url_later`, `App::font_url_on_demand`, and `App::font_url_for`: keep fonts that Frame 0
+  does not draw off startup download and parsing.
+- `App::prewarm_effects` and `App::prewarm_shaders`: keep optional GPU pipeline prewarming scoped to
+  effects and shaders the app actually uses.
+- `App::srgb_blend(true)`: avoids linear-light degradation/conversion overhead when matching CSS
+  gamma-space blending on the CPU canvas.
+- `virtual_rows`, `memo`, and `El::viewport_text_fill`: mount only visible rows and keep long
+  multi-line text inputs bounded to the viewport on Frame 0.
+
 ## Panics on `wasm32` (`runepanic`)
 
 During startup (`App::run`, `App::try_run`, and `rune::web::mount_island`), Rune installs a
@@ -890,18 +1022,35 @@ sees a gap between the static export and the live mirror.
 For user-specific repeat-visit first frames (a signed-in dashboard or the last open document),
 capture the current laid-out frame at run time without perturbing layout, scroll, or animations
 using `Runtime::snapshot_static_html`, `Tx::snapshot_static_html` (including synchronously
-inside `App::on_quit` on web `pagehide`), or `AppHandle::snapshot_static_html`. Under
-`default-features = false`, enable the `static-html-snapshot` feature on `rune` to compile only
-the static HTML/CSS exporter (without the headless stepper, frame-snapshot recorder, or
-`uber-shaders`); it works with or without `a11y-tree`, and is already implied by `headless`,
-`default`, `devtools`, and `tooling`. When none of those features are enabled, snapshot calls
-still compile and return `Err(StaticHtmlError::FeatureDisabled)`. Each snapshot
+inside `App::on_quit` on web `pagehide`), or `AppHandle::snapshot_static_html`. On browser
+`wasm32-unknown-unknown` (and under `default-features = false` on any target), enable the opt-in
+`static-html-snapshot` feature on `rune` to compile only the static HTML/CSS exporter (without the
+headless stepper, frame-snapshot recorder, or `uber-shaders`); it works with or without
+`a11y-tree`, and stays off by default so browser builds that do not capture snapshots omit the
+exporter. On native and WASI targets, `headless` (and therefore `default`, `devtools`, and
+`tooling`) enables the exporter automatically. When disabled, snapshot calls still compile and
+return `Err(StaticHtmlError::FeatureDisabled)`. Each snapshot
 enforces HTML/CSS escaping, a byte cap (`StaticHtmlOptions::max_bytes`, default 512 KiB), and
 unconditional redaction of `El::secure` content (never writing passwords or masks into cached
 HTML), and records positive document scroll offsets as `data-rune-scroll-y`. On `wasm32`,
 `rune::web::store_static_html`, `load_static_html`, and `clear_static_html` persist the
 self-contained `StaticHtmlSnapshot::to_fragment` string in `localStorage`. An image is exported as `<img>` when its
 pixels came from `ImageCache::url` or `ImageCache::file`; shapes become inline SVG.
+
+To let users click controls and type before the wasm arrives, opt individual elements in with
+`El::static_interactive()`. Opted-in buttons and pressable controls export as native
+`<button type="button">`, and non-secure text fields export as `<input>` or `<textarea>` with
+their placeholder, value, and accessible label, each carrying `data-rune-key` set to its element
+path (controls without `El::static_interactive()` stay inert, and `El::secure` subtrees stay
+unconditionally excluded). `--html` and `StaticHtmlSnapshot::into_template` automatically include
+the small, wasm-free `STATIC_INPUT_QUEUE_JS` capture script (at `<!-- rune:static-queue -->` or
+after the static stylesheet) when a snapshot has interactive controls; under a strict CSP or when
+injecting `StaticHtmlSnapshot::to_fragment` via `innerHTML`, serve `STATIC_INPUT_QUEUE_JS` as an
+external `<script src="…" data-rune-static-queue>` to suppress the inline tag. At hand-over, the
+web bridge replays queued presses, key presses, typed text, and selection in order, and moves
+focus to the matching live control (ignoring targets that are no longer `static_interactive` or
+are secure). Handlers can call `Tx::from_static_replay()` to drop or defer replayed input they
+cannot honour yet.
 
 For grid layout, the exporter emits `display: grid`, `grid-template-columns` (single tracks and
 `repeat()` with a fixed count, `auto-fill`, or `auto-fit`, using `px`, `%`, `fr`, `auto`,

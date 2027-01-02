@@ -157,6 +157,7 @@ use super::*;
                 *drawable = Some(seq);
             }
         }
+        if shown_frame { host.stall_present.attach_main_present_slot(&frame); }
         let native = &mut l.native;
         let caret_was_failed = native.carets.setup_failed();
         native

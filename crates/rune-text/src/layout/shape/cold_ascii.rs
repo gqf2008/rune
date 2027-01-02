@@ -480,7 +480,7 @@ impl TextSystem {
     /// keeping `apply_plain_pretty`, incremental-edit slot recording, and `single_line_advance`
     /// gated on `!has_newline`. Falls back to the full path if `plain_ascii_single_face_clean` or
     /// the Windows face guard detects a fallback face requiring post-shaping adjustments.
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn try_layout_plain_ascii(
         &mut self,
         spec: &TextInput<'_>,

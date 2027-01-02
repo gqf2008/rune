@@ -376,6 +376,11 @@ fn position_redundant(
                 cancel_active(state, DragOutcome::Escaped, true, &mut out);
             }
         }
+        Event::ResumeInApp => {
+            if matches!(state, State::Dragging(_)) {
+                cancel_active(state, DragOutcome::Resumed, true, &mut out);
+            }
+        }
         Event::SelectionRequest { requestor, selection, target_atom, property, time } => {
             out = transfer::serve_request(state, atoms, requestor, selection, target_atom, property, time);
         }

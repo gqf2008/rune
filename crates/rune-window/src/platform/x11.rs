@@ -255,6 +255,11 @@ pub trait WindowExtX11 {
     fn x11_screen_id(&self) -> Option<usize>;
     fn x11_connection_handle(&self) -> Option<X11ConnectionHandle>;
     fn x11_ungrab_pointer(&self);
+    /// Queries the default root pointer `(root_x, root_y, button1_held)` on this window's X11
+    /// connection, returning `None` off X11 or when the pointer is on another screen.
+    fn x11_query_pointer(&self) -> Option<(i32, i32, bool)> {
+        None
+    }
     /// Returns the latest non-zero monotonic `(serial, kind)` for a pointer, touch, or key press
     /// delivered to this X11 window, or `None` if no press has been observed yet.
     fn x11_last_press_serial(&self) -> Option<(u32, X11PressKind)> {
@@ -324,6 +329,9 @@ impl WindowExtX11 for Window {
     }
     fn x11_ungrab_pointer(&self) {
         if_x11!(if let Some(w) = as_x11_window(self) { x11_ops::ungrab_pointer(&w.inner); }, else ())
+    }
+    fn x11_query_pointer(&self) -> Option<(i32, i32, bool)> {
+        if_x11!(as_x11_window(self).and_then(|w| x11_ops::query_pointer(&w.inner)), else None)
     }
     fn x11_last_press_serial(&self) -> Option<(u32, X11PressKind)> {
         if_x11!(

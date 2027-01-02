@@ -107,8 +107,14 @@ fn begin_from_impl(
         action_sink.borrow_mut().push((action_path.clone(), op));
         wake_action();
     });
+    let resume_gate = rt
+        .suspended_app_drag_started_outside()
+        .and_then(crate::window::app_drag::build_resume_gate);
     let wake_done = wake.clone();
-    super::begin_with_action(window, start, image, wake, Some(on_action), Box::new(move |outcome| {
+    super::begin_with_hooks(window, start, image, wake, Some(on_action), resume_gate, Box::new(move |outcome| {
+        if outcome == super::DragOutcome::Resumed {
+            crate::window::app_drag::note_pending_resume();
+        }
         sink.borrow_mut().push((path, outcome));
         wake_done();
     }));

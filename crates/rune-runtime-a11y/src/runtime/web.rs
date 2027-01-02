@@ -4,27 +4,24 @@ use super::*;
 #[doc(hidden)]
 pub mod a11y;
 #[cfg(any(
-    all(
-        not(all(target_arch = "wasm32", target_os = "unknown")),
-        feature = "static-html-snapshot",
-    ),
+    feature = "static-html-snapshot",
+    all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
     test,
     feature = "test-helpers",
 ))]
 #[doc(hidden)]
 pub mod export;
 #[cfg(not(any(
-    all(
-        not(all(target_arch = "wasm32", target_os = "unknown")),
-        feature = "static-html-snapshot",
-    ),
+    feature = "static-html-snapshot",
+    all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
     test,
     feature = "test-helpers",
 )))]
 #[doc(hidden)]
 pub mod export {
     // Inline the type/dispatch-only snapshot stub instead of loading `web/export/snapshot.rs` so
-    // browser `wasm32-unknown-unknown` builds compiled with `static-html-snapshot` do not pull in
+    // builds without the exporter (including default browser `wasm32-unknown-unknown` builds with
+    // `headless`/`devtools` and no `static-html-snapshot`) do not pull in
     // `super::{css, page_with_limit}` from the omitted exporter module.
     #[doc(hidden)]
     pub mod snapshot {
@@ -33,7 +30,7 @@ pub mod export {
         pub use crate::runtime::web::hooks::dispatch_static_html_snapshot;
     }
     pub use super::hooks::{
-        DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+        DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
     };
     #[doc(hidden)]
     pub use super::hooks::ExportNode;
@@ -248,10 +245,8 @@ pub mod ext {
     #[doc(hidden)]
     pub use super::export::WebExportCoreExt;
     #[cfg(any(
-        all(
-            not(all(target_arch = "wasm32", target_os = "unknown")),
-            feature = "static-html-snapshot",
-        ),
+        feature = "static-html-snapshot",
+        all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
         test,
         feature = "test-helpers",
     ))]
@@ -272,10 +267,8 @@ pub(crate) fn install_web_hooks() {
     ) -> Result<hooks::StaticHtmlSnapshot, hooks::StaticHtmlError>;
 
     #[cfg(any(
-        all(
-            not(all(target_arch = "wasm32", target_os = "unknown")),
-            feature = "static-html-snapshot",
-        ),
+        feature = "static-html-snapshot",
+        all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
         test,
         feature = "test-helpers",
     ))]
@@ -284,20 +277,16 @@ pub(crate) fn install_web_hooks() {
     );
 
     #[cfg(any(
-        all(
-            not(all(target_arch = "wasm32", target_os = "unknown")),
-            feature = "static-html-snapshot",
-        ),
+        feature = "static-html-snapshot",
+        all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
         test,
         feature = "test-helpers",
     ))]
     let snapshot_static_html: SnapshotStaticHtmlFn =
         <crate::runtime::RuntimeCore as export::snapshot::WebExportSnapshotCoreExt>::snapshot_static_html;
     #[cfg(not(any(
-        all(
-            not(all(target_arch = "wasm32", target_os = "unknown")),
-            feature = "static-html-snapshot",
-        ),
+        feature = "static-html-snapshot",
+        all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
         test,
         feature = "test-helpers",
     )))]

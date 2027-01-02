@@ -472,6 +472,87 @@ impl<S: 'static> crate::App<S> {
         self.runtime.capture_panic_location = enabled;
         self
     }
+
+    /// Registers an app-scoped resource of type `T` accessible from views via
+    /// [`Cx::resource`](crate::Cx::resource) / [`Cx::try_resource`](crate::Cx::try_resource)
+    /// (read-only), from handlers, `poll`, and updates via
+    /// [`Tx::resource`](crate::Tx::resource), [`Tx::try_resource`](crate::Tx::try_resource),
+    /// [`Tx::resource_mut`](crate::Tx::resource_mut), and
+    /// [`Tx::try_resource_mut`](crate::Tx::try_resource_mut), and from custom compositors or
+    /// runtime inspection via [`Runtime::resource`](crate::Runtime::resource),
+    /// [`Runtime::try_resource`](crate::Runtime::try_resource),
+    /// [`Runtime::resource_mut`](crate::Runtime::resource_mut), and
+    /// [`Runtime::try_resource_mut`](crate::Runtime::try_resource_mut).
+    ///
+    /// Resources live on the UI thread (only `T: 'static` is required, so `!Send` and `!Sync`
+    /// handles such as rendering engines work directly) and each type lives in its own `RefCell`,
+    /// allowing simultaneous borrows of distinct types. Registering `T` again replaces the
+    /// previous value. Apps that register no resources pay zero allocation.
+    ///
+    /// The same resource store is shared with [`Self::shared_window`],
+    /// [`Tx::open_shared_window`](crate::Tx::open_shared_window), [`Self::overlay`],
+    /// [`Self::web_island`], and shared popups registered with `App::popup_host`. Independent
+    /// [`Self::window`] windows inherit parent resources they have not registered themselves,
+    /// regardless of whether `with_resource` is called before or after `window`.
+    ///
+    /// Resource mutations are non-reactive for `memo`; for immutable, memo-tracked subtree values,
+    /// use [`Cx::provide`](crate::Cx::provide).
+    pub fn with_resource<T: 'static>(mut self, value: T) -> Self {
+        self.runtime.resources.insert(value);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+        inherit_overlays_resources(&mut self.overlays, &self.runtime.resources);
+        #[cfg(target_arch = "wasm32")]
+        inherit_web_overlays_resources(&mut self.web_overlays, &self.runtime.resources);
+        inherit_windows_resources(&mut self.windows, &self.runtime.resources);
+        self
+    }
+
+    /// Inherits any app-scoped resources from `parent` not already registered on this app,
+    /// propagating them to attached overlays and child windows.
+    #[doc(hidden)]
+    pub fn inherit_resources(&mut self, parent: &rune_el::runtime::cx::resources::Resources) {
+        if parent.is_empty() {
+            return;
+        }
+        self.runtime.resources.inherit_from(parent);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+        inherit_overlays_resources(&mut self.overlays, &self.runtime.resources);
+        #[cfg(target_arch = "wasm32")]
+        inherit_web_overlays_resources(&mut self.web_overlays, &self.runtime.resources);
+        inherit_windows_resources(&mut self.windows, &self.runtime.resources);
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+#[inline(never)]
+fn inherit_overlays_resources(
+    overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for overlay in overlays {
+        overlay.set_resources(resources.clone());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn inherit_web_overlays_resources(
+    overlays: &mut [crate::platform::target_hooks::PendingWebOverlay],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for overlay in overlays {
+        overlay.set_resources(resources.clone());
+    }
+}
+
+#[inline(never)]
+fn inherit_windows_resources(
+    windows: &mut [crate::AnyWindowSpec],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for window in windows {
+        window.inherit_resources(resources);
+    }
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]

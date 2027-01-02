@@ -184,6 +184,11 @@ pub(super) fn fill_with<E: super::raster::Exec>(
     fill_with_scratch(atlas, exec, &mut FillScratch::default())
 }
 
+#[inline]
+const fn pack_glyph_origin(page: u32, x: u32, y: u32) -> u64 {
+    ((page as u64) << 32) | (((x & 0xffff) as u64) << 16) | ((y & 0xffff) as u64)
+}
+
 /// `fill_masks` on `exec`'s threads, reusing `scratch` across batches.
 pub(super) fn fill_with_scratch<E: super::raster::Exec>(
     atlas: &mut Atlas,
@@ -191,6 +196,49 @@ pub(super) fn fill_with_scratch<E: super::raster::Exec>(
     scratch: &mut FillScratch,
 ) -> FillReport {
     let pages = atlas.take_cpu_fills();
+    fill_pages_with_scratch(atlas, pages, exec, scratch)
+}
+
+/// Like [`fill_with_scratch`], but fills only pending masks referenced by atlas-backed
+/// `Kind::Glyph` entries in `instances`, leaving unreferenced masks (such as native-scale glyphs
+/// queued before a boot-capped `paint_at_scale` pass) pending for GPU `FillPass` or a later frame.
+pub(super) fn fill_for_instances_with_scratch<E: super::raster::Exec>(
+    atlas: &mut Atlas,
+    instances: &[rune_paint::Instance],
+    exec: &dyn Fn(usize) -> E,
+    scratch: &mut FillScratch,
+) -> FillReport {
+    let mut needed = rune_core::HashSet::default();
+    for inst in instances {
+        if inst.kind() != Some(rune_paint::Kind::Glyph) || inst.radii[3] > 0.0 {
+            continue;
+        }
+        if inst.params[2] < 0.0 || inst.uv[0] < 0.0 || inst.uv[1] < 0.0 {
+            continue;
+        }
+        needed.insert(pack_glyph_origin(
+            inst.params[2] as u32,
+            inst.uv[0] as u32,
+            inst.uv[1] as u32,
+        ));
+    }
+    if needed.is_empty() {
+        return FillReport { threads: exec(1).threads(), ..FillReport::default() };
+    }
+    let pages = atlas.take_cpu_fills_matching(|page, rect| {
+        let p = page as u32;
+        needed.contains(&pack_glyph_origin(p, rect[0], rect[1]))
+            || needed.contains(&pack_glyph_origin(p, rect[0].saturating_add(1), rect[1].saturating_add(1)))
+    });
+    fill_pages_with_scratch(atlas, pages, exec, scratch)
+}
+
+fn fill_pages_with_scratch<E: super::raster::Exec>(
+    atlas: &mut Atlas,
+    pages: Vec<(usize, Vec<QueuedFill>)>,
+    exec: &dyn Fn(usize) -> E,
+    scratch: &mut FillScratch,
+) -> FillReport {
     if pages.is_empty() {
         return FillReport { threads: exec(1).threads(), ..FillReport::default() };
     }

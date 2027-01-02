@@ -196,12 +196,113 @@ pub const WINDFOIL_BLAKE3: &str = "";
 #[doc(hidden)]
 pub static UBER_NATIVE_METALLIB_BYTES: &[u8] = &[];
 
+// Per-shader `#[cold] #[inline(never)]` accessors keep each WGSL literal's relocation inside its
+// own function so `rune split --profile` can move unused shaders into cold chunks. `black_box`
+// stops LLVM IPSCCP from folding the constant `&'static str` back into callers under fat LTO.
+
+/// Shared clipping helper WGSL (`clip.wgsl`).
+#[cold]
+#[inline(never)]
+pub fn clip() -> &'static str {
+    core::hint::black_box(CLIP)
+}
+
+#[cfg(all(target_arch = "wasm32", any(feature = "uber-shaders", test)))]
+#[cold]
+#[inline(never)]
+fn spatial_preamble() -> &'static str {
+    core::hint::black_box(SPATIAL_PREAMBLE)
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[allow(dead_code, reason = "called only when lean_native_select! picks the full WGSL arm")]
+#[cold]
+#[inline(never)]
+fn shader() -> &'static str {
+    lean_native_select!(lean => "", full => core::hint::black_box(SHADER))
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[allow(dead_code, reason = "called only when lean_native_select! picks the full WGSL arm")]
+#[cold]
+#[inline(never)]
+fn outline() -> &'static str {
+    lean_native_select!(lean => "", full => core::hint::black_box(OUTLINE))
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[allow(dead_code, reason = "called only when lean_native_select! picks the full WGSL arm")]
+#[cold]
+#[inline(never)]
+fn glyph_branch() -> &'static str {
+    lean_native_select!(lean => "", full => core::hint::black_box(GLYPH_BRANCH))
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[allow(dead_code, reason = "called only when lean_native_select! picks the full WGSL arm")]
+#[cold]
+#[inline(never)]
+fn outline_branch() -> &'static str {
+    lean_native_select!(lean => "", full => core::hint::black_box(OUTLINE_BRANCH))
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
+fn glyph_compact_body() -> &'static str {
+    core::hint::black_box(GLYPH_COMPACT)
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
+fn glyph_compact_lcd_body() -> &'static str {
+    core::hint::black_box(GLYPH_COMPACT_LCD)
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
+fn glyph_compact_lcd_unfaded_body() -> &'static str {
+    core::hint::black_box(GLYPH_COMPACT_LCD_UNFADED)
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
+fn glyph_lcd_atlas_body() -> &'static str {
+    core::hint::black_box(GLYPH_LCD_ATLAS)
+}
+
+/// Straight-alpha conversion pass WGSL (`surface_alpha.wgsl`), or its `"b3:<hex>"` sentinel.
+#[cold]
+#[inline(never)]
+pub(crate) fn surface_alpha() -> &'static str {
+    core::hint::black_box(SURFACE_ALPHA)
+}
+
 /// Fast solid and circular-rounded `Kind::Rect` shader source (or `"b3:<hex>"` sentinel on
-/// WGSL-compiler-free native builds) used when `Uber::FlatCore` boots without `uber-shaders`.
-#[cfg(not(any(feature = "uber-shaders", test)))]
-#[inline]
-pub(crate) const fn rect_fast() -> &'static str {
-    RECT_FAST
+/// WGSL-compiler-free native builds).
+#[cold]
+#[inline(never)]
+pub(crate) fn rect_fast() -> &'static str {
+    core::hint::black_box(RECT_FAST)
+}
+
+/// Write-only flat opaque `Kind::Rect` shader source (or `"b3:<hex>"` sentinel).
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", test, feature = "test-hooks"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn rect_opaque() -> &'static str {
+    core::hint::black_box(RECT_OPAQUE)
+}
+
+/// Specialized fast-path `Kind::Image` shader source (or `"b3:<hex>"` sentinel).
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", test, feature = "test-hooks"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn image_fast() -> &'static str {
+    core::hint::black_box(IMAGE_FAST)
 }
 
 /// Live BLAKE3 hex digest of Classic uber WGSL (`clip.wgsl` + `shader.wgsl`, LF-normalized),
@@ -305,6 +406,8 @@ pub fn windfoil_blake3() -> &'static str {
 pub fn classic() -> &'static str { "" }
 
 #[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
 pub fn classic() -> &'static str {
     rune_gpu::register_uber_shader_library();
     lean_native_select!(
@@ -314,9 +417,9 @@ pub fn classic() -> &'static str {
             CLASSIC
                 .get_or_init(|| {
                     #[cfg(target_arch = "wasm32")]
-                    { [CLIP, "\n", SPATIAL_PREAMBLE, "\n", SHADER].concat() }
+                    { [clip(), "\n", spatial_preamble(), "\n", shader()].concat() }
                     #[cfg(not(target_arch = "wasm32"))]
-                    { [CLIP, "\n", SHADER].concat() }
+                    { [clip(), "\n", shader()].concat() }
                 })
                 .as_str()
         },
@@ -329,6 +432,8 @@ pub fn classic() -> &'static str {
 pub fn windfoil() -> &'static str { "" }
 
 #[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
 pub fn windfoil() -> &'static str {
     rune_gpu::register_uber_shader_library();
     lean_native_select!(
@@ -337,11 +442,11 @@ pub fn windfoil() -> &'static str {
             static WINDFOIL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
             WINDFOIL
                 .get_or_init(|| {
-                    let body = SHADER.replacen(GLYPH_BRANCH, OUTLINE_BRANCH, 1);
+                    let body = shader().replacen(glyph_branch(), outline_branch(), 1);
                     #[cfg(target_arch = "wasm32")]
-                    { [CLIP, "\n", SPATIAL_PREAMBLE, "\n", body.as_str(), "\n", OUTLINE].concat() }
+                    { [clip(), "\n", spatial_preamble(), "\n", body.as_str(), "\n", outline()].concat() }
                     #[cfg(not(target_arch = "wasm32"))]
-                    { [CLIP, "\n", body.as_str(), "\n", OUTLINE].concat() }
+                    { [clip(), "\n", body.as_str(), "\n", outline()].concat() }
                 })
                 .as_str()
         },
@@ -388,6 +493,8 @@ pub fn pinned_windfoil_sentinel(kind: u32) -> Option<&'static str> {
 }
 
 /// Specialized 24 B compact gray-glyph WGSL (`clip.wgsl` + `glyph_compact.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn glyph_compact() -> &'static str {
     #[cfg(not(any(feature = "uber-shaders", test)))]
     { "" }
@@ -395,15 +502,15 @@ pub fn glyph_compact() -> &'static str {
     {
         rune_gpu::register_uber_shader_library();
         lean_native_select!(
-            lean => GLYPH_COMPACT,
+            lean => glyph_compact_body(),
             full => {
                 static COMPACT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 COMPACT
                     .get_or_init(|| {
                         #[cfg(target_arch = "wasm32")]
-                        { [CLIP, "\n", SPATIAL_PREAMBLE, "\n", GLYPH_COMPACT].concat() }
+                        { [clip(), "\n", spatial_preamble(), "\n", glyph_compact_body()].concat() }
                         #[cfg(not(target_arch = "wasm32"))]
-                        { [CLIP, "\n", GLYPH_COMPACT].concat() }
+                        { [clip(), "\n", glyph_compact_body()].concat() }
                     })
                     .as_str()
             },
@@ -412,12 +519,16 @@ pub fn glyph_compact() -> &'static str {
 }
 
 /// Standalone SIMD32 unfaded 24 B compact gray-glyph WGSL (`glyph_compact_unfaded.wgsl`, no `clip.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn glyph_compact_unfaded() -> &'static str {
-    GLYPH_COMPACT_UNFADED
+    core::hint::black_box(GLYPH_COMPACT_UNFADED)
 }
 
 /// Specialized 24 B compact dual-source LCD-glyph WGSL (`enable dual_source_blending;` +
 /// `clip.wgsl` + `glyph_compact_lcd.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn glyph_compact_lcd() -> &'static str {
     #[cfg(not(any(feature = "uber-shaders", test)))]
     { "" }
@@ -425,15 +536,15 @@ pub fn glyph_compact_lcd() -> &'static str {
     {
         rune_gpu::register_uber_shader_library();
         lean_native_select!(
-            lean => GLYPH_COMPACT_LCD,
+            lean => glyph_compact_lcd_body(),
             full => {
                 static COMPACT_LCD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 COMPACT_LCD
                     .get_or_init(|| {
                         #[cfg(target_arch = "wasm32")]
-                        { ["enable dual_source_blending;\n", CLIP, "\n", SPATIAL_PREAMBLE, "\n", GLYPH_COMPACT_LCD].concat() }
+                        { ["enable dual_source_blending;\n", clip(), "\n", spatial_preamble(), "\n", glyph_compact_lcd_body()].concat() }
                         #[cfg(not(target_arch = "wasm32"))]
-                        { ["enable dual_source_blending;\n", CLIP, "\n", GLYPH_COMPACT_LCD].concat() }
+                        { ["enable dual_source_blending;\n", clip(), "\n", glyph_compact_lcd_body()].concat() }
                     })
                     .as_str()
             },
@@ -443,6 +554,8 @@ pub fn glyph_compact_lcd() -> &'static str {
 
 /// Standalone SIMD32 unfaded 24 B compact dual-source LCD-glyph WGSL (`enable dual_source_blending;`
 /// + `glyph_compact_lcd_unfaded.wgsl`, no `clip.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn glyph_compact_lcd_unfaded() -> &'static str {
     #[cfg(not(any(feature = "uber-shaders", test)))]
     { "" }
@@ -450,11 +563,11 @@ pub fn glyph_compact_lcd_unfaded() -> &'static str {
     {
         rune_gpu::register_uber_shader_library();
         lean_native_select!(
-            lean => GLYPH_COMPACT_LCD_UNFADED,
+            lean => glyph_compact_lcd_unfaded_body(),
             full => {
                 static COMPACT_LCD_UNFADED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 COMPACT_LCD_UNFADED
-                    .get_or_init(|| ["enable dual_source_blending;\n", GLYPH_COMPACT_LCD_UNFADED].concat())
+                    .get_or_init(|| ["enable dual_source_blending;\n", glyph_compact_lcd_unfaded_body()].concat())
                     .as_str()
             },
         )
@@ -463,6 +576,8 @@ pub fn glyph_compact_lcd_unfaded() -> &'static str {
 
 /// Specialized outline-free dual-source LCD atlas glyph WGSL (`enable dual_source_blending;` +
 /// `clip.wgsl` + `glyph_lcd_atlas.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn glyph_lcd_atlas() -> &'static str {
     #[cfg(not(any(feature = "uber-shaders", test)))]
     { "" }
@@ -470,15 +585,15 @@ pub fn glyph_lcd_atlas() -> &'static str {
     {
         rune_gpu::register_uber_shader_library();
         lean_native_select!(
-            lean => GLYPH_LCD_ATLAS,
+            lean => glyph_lcd_atlas_body(),
             full => {
                 static LCD_ATLAS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 LCD_ATLAS
                     .get_or_init(|| {
                         #[cfg(target_arch = "wasm32")]
-                        { ["enable dual_source_blending;\n", CLIP, "\n", SPATIAL_PREAMBLE, "\n", GLYPH_LCD_ATLAS].concat() }
+                        { ["enable dual_source_blending;\n", clip(), "\n", spatial_preamble(), "\n", glyph_lcd_atlas_body()].concat() }
                         #[cfg(not(target_arch = "wasm32"))]
-                        { ["enable dual_source_blending;\n", CLIP, "\n", GLYPH_LCD_ATLAS].concat() }
+                        { ["enable dual_source_blending;\n", clip(), "\n", glyph_lcd_atlas_body()].concat() }
                     })
                     .as_str()
             },

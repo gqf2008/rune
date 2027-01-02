@@ -241,6 +241,7 @@ pub(super) fn push_no_wrap_props(
 
 /// Resolves the paragraph's default language and (for multi-paragraph text that may contain CJK
 /// scripts) fills `scratch.lang_overrides` in place without per-call heap allocations.
+#[cold] #[inline(never)]
 pub(super) fn resolve_paragraph_languages(
     text: &str,
     chosen: Option<crate::fonts::locale::Language>,
@@ -263,6 +264,7 @@ pub(super) fn resolve_paragraph_languages(
 impl TextSystem {
     /// Single-pass check that a plain-ASCII, span-free layout uses one face with no `trak`,
     /// optical-scale correction, or family feature override (skipping pre-`align` post-passes).
+    #[inline(never)]
     pub(super) fn plain_ascii_single_face_clean(
         &mut self,
         layout: &BrokenParagraph,
@@ -387,7 +389,7 @@ impl TextSystem {
             ensure_zero_spacing(text, scan, ranges, ready);
         }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn predict_spacing(
         &mut self,
         style: TextStyle,
@@ -438,6 +440,7 @@ impl TextSystem {
 
         (base_trak, base_spacing)
     }
+    #[inline(never)]
     pub(super) fn prepare_inline(
         &mut self,
         spec: &TextInput<'_>,
@@ -528,7 +531,7 @@ impl TextSystem {
             }));
         }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[cold] #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn route_stacks(
         &self,
         scratch: &mut ShapeScratch,
@@ -668,7 +671,7 @@ impl TextSystem {
 
 impl TextSystem {
     /// Computes monospace tab widening overrides for `text` when `first_tab.is_some()`.
-    #[allow(clippy::too_many_arguments)]
+    #[cold] #[inline(never)] #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_tab_widening(
         &mut self,
         text: &str,
@@ -698,6 +701,7 @@ impl TextSystem {
 
     /// Populates fallback routes (`Math`/`Emoji`/`Keyboard`) for non-ASCII `text`, stripping
     /// keyboard routes where disallowed or overridden by named span families.
+    #[cold] #[inline(never)]
     pub(super) fn populate_non_ascii_routes(
         text: &str,
         family: Family,
@@ -727,6 +731,7 @@ impl TextSystem {
             fallback::strip_keyboard_routes(&mut scratch.routes, &scratch.named_excluded);
         }
     }
+    #[cold] #[inline(never)]
     pub(super) fn resolve_route_families(
         &mut self,
         scratch: &ShapeScratch,

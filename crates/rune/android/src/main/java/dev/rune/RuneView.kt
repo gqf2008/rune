@@ -67,7 +67,6 @@ import java.io.InputStream
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.Locale
-import java.util.function.Consumer
 import org.json.JSONObject
 
 /**
@@ -124,6 +123,14 @@ open class RuneView @JvmOverloads constructor(
     private var pointerCaptured = false
     private var votedRefreshHz: Float = 0f
     private var imeEnabled = false
+    /** Whether the soft keyboard was last reported visible (API 30+ `WindowInsets.isVisible`). */
+    private var imeVisible = false
+    /**
+     * Whether the user dismissed the soft keyboard while a field kept focus, so a plain
+     * `InputConnection` restart refreshes input without reopening it until an explicit tap or
+     * fresh focus.
+     */
+    private var imeDismissedByUser = false
     private var imeInputType: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
     private var imeOptions: Int = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
     private var imeAutofillHint: String? = null
@@ -145,7 +152,7 @@ open class RuneView @JvmOverloads constructor(
     private val wakeRunnable = Runnable { if (!detached) nativeWake() }
     private val timerWakeRunnable = Runnable { if (!detached) nativeWake() }
     private val showSoftInputRunnable = Runnable {
-        if (!detached && imeEnabled && windowToken != null) {
+        if (!detached && imeEnabled && !imeDismissedByUser && windowToken != null) {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 ?: return@Runnable
             if (!hasFocus()) {
@@ -176,7 +183,6 @@ open class RuneView @JvmOverloads constructor(
     private var destroyed = false
     private var componentCallbacks: ComponentCallbacks2? = null
     private var clockReceiver: BroadcastReceiver? = null
-    private var crossWindowBlurListener: Any? = null
     private var accessibilitySettingsObserver: ContentObserver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetwork: Network? = null
@@ -532,7 +538,6 @@ open class RuneView @JvmOverloads constructor(
             applyExcludeFromCapture()
         }
         colorSchemeApplied = applySystemBarAppearance()
-        registerCrossWindowBlurListener()
         registerAccessibilityObservers()
         registerNetworkCallback()
         registerTimeFormatReceiver()
@@ -554,7 +559,6 @@ open class RuneView @JvmOverloads constructor(
         unregisterNetworkCallback()
         unregisterTimeFormatReceiver()
         unregisterAccessibilityObservers()
-        unregisterCrossWindowBlurListener()
         exitAutofillSession()
         selectionOverlay?.dismissAll()
         spellChecker?.releaseSession()
@@ -857,6 +861,7 @@ open class RuneView @JvmOverloads constructor(
      * disables, switches editor kind or autofill hint, resets composition (including paragraph
      * changes), or re-shows after a tap on a focused field.
      */
+    @JvmOverloads
     fun setImeState(
         enabled: Boolean,
         restart: Boolean,
@@ -869,10 +874,17 @@ open class RuneView @JvmOverloads constructor(
         fieldRight: Int,
         fieldBottom: Int,
         acceptsContent: Boolean,
+        fieldTap: Boolean = false,
     ) {
         if (detached) return
         val wasEnabled = imeEnabled
         val prevHint = imeAutofillHint
+        // Keep a user-dismissed keyboard closed across a plain InputConnection restart; fresh
+        // focus, a non-restarting re-show, or an explicit tap on an editable field opens it.
+        val show = enabled && (!wasEnabled || !restart || fieldTap || !imeDismissedByUser)
+        if (!enabled || show) {
+            imeDismissedByUser = false
+        }
         imeEnabled = enabled
         if (enabled) {
             imeInputType = inputType
@@ -892,7 +904,7 @@ open class RuneView @JvmOverloads constructor(
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             ?: return
         if (enabled) {
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (show && Build.VERSION.SDK_INT >= 30) {
                 (imeDismissController as? RuneImeDismissController)?.cancel()
             }
             if (!hasFocus()) {
@@ -901,7 +913,7 @@ open class RuneView @JvmOverloads constructor(
             if (!wasEnabled || restart) {
                 imm.restartInput(this)
             }
-            if (!imm.showSoftInput(this, 0)) {
+            if (show && !imm.showSoftInput(this, 0)) {
                 post(showSoftInputRunnable)
             }
         } else if (wasEnabled) {
@@ -920,6 +932,9 @@ open class RuneView @JvmOverloads constructor(
 
     private fun hideSoftInputNow() {
         if (detached) return
+        if (imeEnabled) {
+            imeDismissedByUser = true
+        }
         removeCallbacks(showSoftInputRunnable)
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         windowToken?.let { token ->
@@ -1193,57 +1208,20 @@ open class RuneView @JvmOverloads constructor(
         }
     }
 
-    private fun readCrossWindowBlurEnabled(): Boolean? {
-        if (Build.VERSION.SDK_INT < 31) return null
-        val wm = context.getSystemService(WindowManager::class.java) ?: return null
-        return try {
-            wm.isCrossWindowBlurEnabled
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun syncSystemAppearance(blurEnabledOverride: Boolean? = null) {
+    private fun syncSystemAppearance() {
         if (detached) return
         val accent = resolveThemeColor(android.R.attr.colorAccent)
         val selection = resolveThemeColor(android.R.attr.textColorHighlight)
-        val blur = blurEnabledOverride ?: readCrossWindowBlurEnabled()
+        // Cross-window blur only governs blurring behind the window (e.g. disabled in battery
+        // saver), so do not report it as reduced transparency for in-window backdrop blur.
         nativeSystemAppearance(
             accent != null,
             accent ?: 0,
             selection != null,
             selection ?: 0,
-            blur != null,
-            blur ?: true,
+            false,
+            true,
         )
-    }
-
-    private fun registerCrossWindowBlurListener() {
-        if (Build.VERSION.SDK_INT < 31 || crossWindowBlurListener != null) return
-        val wm = context.getSystemService(WindowManager::class.java) ?: return
-        val listener = Consumer<Boolean> { enabled ->
-            syncSystemAppearance(blurEnabledOverride = enabled)
-        }
-        try {
-            wm.addCrossWindowBlurEnabledListener(listener)
-            crossWindowBlurListener = listener
-        } catch (_: Throwable) {
-            // Ignore WindowManager environments that refuse blur listeners.
-        }
-    }
-
-    private fun unregisterCrossWindowBlurListener() {
-        val listener = crossWindowBlurListener ?: return
-        crossWindowBlurListener = null
-        if (Build.VERSION.SDK_INT < 31) return
-        val wm = context.getSystemService(WindowManager::class.java) ?: return
-        @Suppress("UNCHECKED_CAST")
-        val consumer = listener as? Consumer<Boolean> ?: return
-        try {
-            wm.removeCrossWindowBlurEnabledListener(consumer)
-        } catch (_: Throwable) {
-            // Ignore teardown races.
-        }
     }
 
     private fun readAnimatorDurationScale(): Float? {
@@ -1788,6 +1766,14 @@ open class RuneView @JvmOverloads constructor(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
             )
             val ime = insets.getInsets(WindowInsets.Type.ime())
+            val visible = insets.isVisible(WindowInsets.Type.ime())
+            if (imeVisible && !visible && imeEnabled && hasWindowFocus()) {
+                imeDismissedByUser = true
+                removeCallbacks(showSoftInputRunnable)
+            } else if (visible) {
+                imeDismissedByUser = false
+            }
+            imeVisible = visible
             nativeInsets(bars.top, bars.right, bars.bottom, bars.left, ime.bottom, scale)
             return WindowInsets.CONSUMED
         }
@@ -3686,6 +3672,8 @@ open class RuneView @JvmOverloads constructor(
         mousePrimaryPressed = false
         releasePointerCaptureIfNeeded()
         imeEnabled = false
+        imeVisible = false
+        imeDismissedByUser = false
         imeAutofillHint = null
         imeAutofillOff = false
         imeAcceptsContent = false
@@ -3716,7 +3704,6 @@ open class RuneView @JvmOverloads constructor(
         unregisterNetworkCallback()
         unregisterTimeFormatReceiver()
         unregisterAccessibilityObservers()
-        unregisterCrossWindowBlurListener()
         exitAutofillSession()
         selectionOverlay?.dismissAll()
         spellChecker?.close()
