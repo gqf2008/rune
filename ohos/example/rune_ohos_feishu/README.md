@@ -174,6 +174,7 @@ rune_ohos_feishu/
 ├─ Cargo.toml
 ├─ src/
 │  ├─ lib.rs          # App 状态（State）、Tab/Page/Panel、轮询、演示定时器、返回处理、App 装配
+│  ├─ boot.rs         # 初始状态：已保存 bot、编译期 / 环境变量凭证、演示起始界面
 │  ├─ session.rs      # 账号会话：Bot / 设备流登录、切换已保存 bot、退出登录、登录页与主界面切换
 │  ├─ events.rs       # 把后台线程事件（Evt）应用到 State
 │  ├─ errors.rs       # 开放平台错误的用户可读文案
