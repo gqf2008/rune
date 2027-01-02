@@ -49,7 +49,7 @@ fn gate_rejects_every_unsafe_condition() {
     assert!(!StallGate { minimized: true, ..eligible_gate() }.eligible());
     assert!(!StallGate { uncovered: false, ..eligible_gate() }.eligible());
     assert!(!StallGate { has_native_overlays: true, ..eligible_gate() }.eligible());
-    assert!(!StallGate { has_compositor: true, ..eligible_gate() }.eligible());
+    assert!(!StallGate { compositor_active: true, ..eligible_gate() }.eligible());
     assert!(!StallGate { gpu_lost: true, ..eligible_gate() }.eligible());
     assert!(!StallGate { needs_commit: true, ..eligible_gate() }.eligible());
 }

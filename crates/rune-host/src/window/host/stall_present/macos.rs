@@ -352,7 +352,7 @@ impl Host {
             surface_ok: l.surface_ok,
             cpu_draws: l.native.mode.cpu_draws(),
             gpu_lost: gpu.is_lost(),
-            has_compositor: self.app.has_compositor(),
+            compositor_active: super::compositor_blocks_stall_present(self.app.as_ref()),
             has_offscreen_pass: l.has_offscreen_pass(),
             has_corners: corners > 0.0 && l.corners.as_ref().is_some_and(|c| c.is_prepared()),
             has_native_overlays,

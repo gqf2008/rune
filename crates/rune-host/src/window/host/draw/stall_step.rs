@@ -24,7 +24,7 @@ pub(crate) struct StallPrestepGate {
     pub frame_moving: bool,
     pub native_blocking: bool,
     pub virtual_clock: bool,
-    pub has_compositor: bool,
+    pub compositor_active: bool,
     pub live_visible: bool,
     pub surface_matches: bool,
     pub pose_only: bool,
@@ -43,7 +43,7 @@ impl StallPrestepGate {
             && !self.frame_moving
             && !self.native_blocking
             && !self.virtual_clock
-            && !self.has_compositor
+            && !self.compositor_active
             && self.live_visible
             && self.surface_matches
             && !self.pose_only
@@ -87,11 +87,11 @@ pub(crate) fn stall_resample_target(
 #[inline]
 pub(crate) const fn drain_keeps_stall_present(
     poll_only: bool,
-    has_compositor: bool,
+    compositor_active: bool,
     has_pending_captures: bool,
     has_pending_after_presented: bool,
 ) -> bool {
-    poll_only && !has_compositor && !has_pending_captures && !has_pending_after_presented
+    poll_only && !compositor_active && !has_pending_captures && !has_pending_after_presented
 }
 
 #[cfg(target_os = "macos")]
@@ -119,7 +119,9 @@ impl WindowFrame<'_> {
             frame_moving,
             native_blocking,
             virtual_clock: self.host.virtual_clock_enabled(),
-            has_compositor: self.host.app.has_compositor(),
+            compositor_active: crate::window::host::stall_present::compositor_blocks_stall_present(
+                self.host.app.as_ref(),
+            ),
             live_visible: self.host.app.rt().live_visible(),
             surface_matches: self.quiet_surface_matches_window(l),
             pose_only: self.state.frame_decision == crate::window::surface::FrameDecision::PoseOnly,
@@ -238,7 +240,7 @@ mod tests {
         assert!(!StallPrestepGate { frame_moving: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { native_blocking: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { virtual_clock: true, ..eligible_gate() }.eligible());
-        assert!(!StallPrestepGate { has_compositor: true, ..eligible_gate() }.eligible());
+        assert!(!StallPrestepGate { compositor_active: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { live_visible: false, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { surface_matches: false, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { pose_only: true, ..eligible_gate() }.eligible());
@@ -350,6 +352,95 @@ mod tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn idle_compositor_does_not_block_stall_present() {
+        use crate::compose::{Compositor, Frame};
+        use crate::window::host::WindowApp;
+        use crate::window::host::app::TypedWindowApp;
+        use crate::window::host::stall_present::{StallGate, compositor_blocks_stall_present};
+        use crate::{App, AppSpec};
+
+        struct ToggleComp {
+            draws_own: Arc<AtomicBool>,
+            animating: Arc<AtomicBool>,
+        }
+
+        impl Compositor<()> for ToggleComp {
+            fn draws_own(&self) -> bool {
+                self.draws_own.load(Ordering::Relaxed)
+            }
+
+            fn animating(&self) -> bool {
+                self.animating.load(Ordering::Relaxed)
+            }
+
+            fn render(&mut self, f: &mut Frame<'_, ()>) {
+                f.draw_ui();
+            }
+        }
+
+        let plain = TypedWindowApp::from_app(
+            App::new(AppSpec::new("Plain", (64.0, 64.0), || (), |_, _| crate::el::el())),
+            Arc::new(|| {}),
+        );
+        assert!(!compositor_blocks_stall_present(&plain));
+
+        let draws_own = Arc::new(AtomicBool::new(false));
+        let animating = Arc::new(AtomicBool::new(false));
+        let mut app = TypedWindowApp::from_app(
+            App::new(AppSpec::new("Comp", (64.0, 64.0), || (), |_, _| crate::el::el()))
+                .compositor(ToggleComp {
+                    draws_own: Arc::clone(&draws_own),
+                    animating: Arc::clone(&animating),
+                }),
+            Arc::new(|| {}),
+        );
+        assert!(app.has_compositor());
+        assert!(!compositor_blocks_stall_present(&app));
+        assert!(
+            StallGate {
+                enabled: true,
+                shown: true,
+                uncovered: true,
+                surface_ok: true,
+                compositor_active: compositor_blocks_stall_present(&app),
+                ..StallGate::default()
+            }
+            .eligible()
+        );
+        assert!(
+            StallPrestepGate {
+                compositor_active: compositor_blocks_stall_present(&app),
+                ..eligible_gate()
+            }
+            .eligible()
+        );
+        assert!(drain_keeps_stall_present(
+            true,
+            compositor_blocks_stall_present(&app),
+            false,
+            false,
+        ));
+
+        draws_own.store(true, Ordering::Relaxed);
+        assert!(compositor_blocks_stall_present(&app));
+        draws_own.store(false, Ordering::Relaxed);
+
+        app.rt_mut().paint.has_compositor_markers = true;
+        assert!(compositor_blocks_stall_present(&app));
+        app.rt_mut().paint.has_compositor_markers = false;
+
+        animating.store(true, Ordering::Relaxed);
+        assert!(compositor_blocks_stall_present(&app));
+        animating.store(false, Ordering::Relaxed);
+
+        app.rt_mut().frame.request_compositor_redraw();
+        assert!(compositor_blocks_stall_present(&app));
+        assert!(app.rt_mut().frame.take_compositor_redraw());
+
+        assert!(!compositor_blocks_stall_present(&app));
     }
 
     #[test]
