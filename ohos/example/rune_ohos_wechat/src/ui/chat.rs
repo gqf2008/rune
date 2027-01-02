@@ -2,7 +2,7 @@
 
 use std::f32::consts::FRAC_PI_4;
 
-use rune::{Align, Color, El, ScrollSpec, TextStyle, col, el, icon, row, text, text_input, EnterKeyHint};
+use rune::{Align, Color, El, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input, EnterKeyHint};
 
 use crate::backend::{MessageInfo, MsgKind};
 use crate::icons;
@@ -85,16 +85,24 @@ pub fn view(s: &State, p: &Palette, kb: f32, w: f32, thread_id: &str) -> El {
     let mut bar = row().w_full().px(8.0).pt(8.0).pb(bottom).fill(p.composer_bg).center_y().gap(6.0)
         .border_sides([0.5, 0.0, 0.0, 0.0], p.border)
         .child(
-            icon_button(&icons::MIC, 24.0, p.text, p).key("composer-mic")
-                .on_press(|st: &mut State, tx: &mut rune::Tx| {
-                    if st.demo {
-                        st.send_mock(MsgKind::Voice, "3″", tx);
-                    } else {
-                        st.show_toast("按住 说话", tx);
-                    }
-                }),
+            icon_button(&icons::MIC, 24.0, if s.voice_recording() { hx("#FA5151") } else { p.text }, p).key("composer-mic")
+                .on_drag(|st: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| st.mic_drag(d, tx)),
         )
-        .child(
+        .child(if s.voice_recording() {
+            let secs = s.voice_elapsed() as u32;
+            let meter = s.voice_level().clamp(0.0, 1.0);
+            row().grow(1.0).min_w(0.0).h(38.0).radius(6.0).fill(p.input_bg).px(10.0).center_y().gap(8.0).key("composer-box")
+                .child(el().size(9.0, 9.0).radius(4.5).fill(hx("#FA5151")))
+                .child(text(format!(
+                    "录音中 {secs}″ · {}",
+                    if s.voice_auto_stop.is_some() { "点语音输入或麦克风发送" } else { "松开发送，上滑取消" }
+                )).font(TextStyle::new(13.0, 500.0)).color(p.text))
+                .child(el().grow(1.0))
+                .child(
+                    el().w(46.0).h(6.0).radius(3.0).fill(mix(0, 0, 0, 0.08))
+                        .child(el().w((46.0 * meter.max(0.06)).min(46.0)).h(6.0).radius(3.0).fill(p.accent)),
+                )
+        } else {
             row().grow(1.0).min_w(0.0).h(38.0).radius(6.0).fill(p.input_bg).px(10.0).center_y().key("composer-box")
                 .child(
                     text_input(&s.draft, TextStyle::new(16.0, 400.0)).key("composer-input").label("消息输入框")
@@ -102,8 +110,8 @@ pub fn view(s: &State, p: &Palette, kb: f32, w: f32, thread_id: &str) -> El {
                         .enter_key_hint(EnterKeyHint::Send)
                         .on_edit(|st: &mut State| &mut st.draft)
                         .on_submit(|st: &mut State, tx: &mut rune::Tx| st.send_draft(tx)),
-                ),
-        );
+                )
+        });
     if has_draft {
         bar = bar.child(
             el().h(32.0).px(12.0).radius(5.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center()
@@ -133,30 +141,34 @@ pub fn view(s: &State, p: &Palette, kb: f32, w: f32, thread_id: &str) -> El {
 }
 
 fn plus_panel(p: &Palette) -> El {
-    let items: [(&'static rune::Icon, &str); 8] = [
+    let items: [(&'static rune::Icon, &str); 10] = [
         (&icons::IMAGE, "相册"),
         (&icons::CAMERA, "拍摄"),
+        (&icons::VIDEO, "录像"),
         (&icons::VIDEO, "视频通话"),
+        (&icons::MIC, "语音通话"),
         (&icons::LOCATION, "位置"),
         (&icons::RED_PACKET, "红包"),
         (&icons::TRANSFER, "转账"),
         (&icons::MIC, "语音输入"),
         (&icons::STAR, "收藏"),
     ];
-    let mut grid = col().w_full().h(228.0).fill(p.panel_bg).px(12.0).pt(20.0).gap(14.0).key("plus-panel");
+    let mut grid = col().w_full().h(292.0).fill(p.panel_bg).px(12.0).pt(20.0).gap(14.0).key("plus-panel");
     for chunk in items.chunks(4) {
         let mut r = row().w_full();
         for &(ic, label) in chunk {
             r = r.child(
                 col().grow(1.0).items_center().gap(6.0).key(format!("plus-panel-{label}"))
                     .on_press(move |st: &mut State, tx: &mut rune::Tx| match label {
-                "相册" => st.send_mock(MsgKind::Image, "相册照片.jpg", tx),
-                "拍摄" => st.send_mock(MsgKind::Image, "刚拍的照片.jpg", tx),
+                "相册" => st.pick_album_photo(tx),
+                "拍摄" => st.capture_photo(tx),
+                "录像" => st.capture_video(tx),
                 "视频通话" => st.start_call(tx),
+                "语音通话" => st.start_voice_call(tx),
                 "位置" => st.send_mock(MsgKind::Location, "深圳市南山区科技园", tx),
                 "红包" => st.send_mock(MsgKind::RedPacket, "恭喜发财，大吉大利", tx),
                 "转账" => st.send_mock(MsgKind::Transfer, "¥ 100.00", tx),
-                "语音输入" => st.send_mock(MsgKind::Voice, "4″", tx),
+                "语音输入" => st.toggle_voice_input(tx),
                 "收藏" => st.open_favorites(),
                 _ => {}
             })
@@ -339,7 +351,12 @@ fn message_content(s: &State, m: &MessageInfo, p: &Palette, max_text: f32, outgo
     match m.kind {
         MsgKind::Image => {
             let id2 = id.clone();
-            let card = photo_card(&id, 186.0, 132.0, 5.0, false, None);
+            let card = if let Some(img) = s.images.get(&id) {
+                el().w(186.0).h(132.0).radius(5.0).clip_rounded(5.0).key(format!("msg-image-pixels-{id}"))
+                    .child(el().w_full().h_full().pixels_fit(img.pixels(), SurfaceFit::Fill))
+            } else {
+                photo_card(&id, 186.0, 132.0, 5.0, false, None)
+            };
             el().key(format!("msg-image-{id}"))
                 .on_press(move |st: &mut State, tx: &mut rune::Tx| {
                     st.view_image(&id2);
@@ -349,13 +366,14 @@ fn message_content(s: &State, m: &MessageInfo, p: &Palette, max_text: f32, outgo
         }
         MsgKind::Video => {
             let id2 = id.clone();
-            let dur = 8 + (seed_hash(&id) % 50);
+            let dur = if let Some(clip) = s.videos.get(&id) {
+                ((clip.duration_ms + 500) / 1000).max(1)
+            } else {
+                8 + (seed_hash(&id) % 50)
+            };
             let card = photo_card(&id, 190.0, 122.0, 5.0, true, Some(dur));
             el().key(format!("msg-video-{id}"))
-                .on_press(move |st: &mut State, tx: &mut rune::Tx| {
-                    st.view_image(&id2);
-                    tx.wake_after(std::time::Duration::from_millis(40));
-                })
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.open_video(&id2, tx))
                 .child(card)
         }
         MsgKind::Sticker => {
@@ -372,7 +390,7 @@ fn message_content(s: &State, m: &MessageInfo, p: &Palette, max_text: f32, outgo
                         .child(text(label.clone()).font(TextStyle::new(15.0, 500.0)).color(fg)),
                 )
                 .key(format!("msg-voice-{id}"))
-                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.show_toast(format!("正在播放语音 {label}（演示）"), tx));
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| st.play_voice(&id, &label, tx));
             with_tail(bubble, bubble_bg, outgoing, 12.5)
         }
         MsgKind::File => {

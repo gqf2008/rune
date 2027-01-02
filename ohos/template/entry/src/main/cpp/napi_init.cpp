@@ -1106,6 +1106,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("unbindSurface", NapiUnbindSurface),
         Prop("setHostServices", OhosHostBridge_NapiSetHostServices),
         Prop("completeFileDialog", OhosHostBridge_NapiCompleteFileDialog),
+        Prop("completeDevice", OhosHostBridge_NapiCompleteDevice),
         Prop("deliverOpenUrl", OhosHostBridge_NapiDeliverOpenUrl),
         Prop("notifyClipboardChanged", OhosHostBridge_NapiNotifyClipboardChanged),
         Prop("completeNotificationPermission", OhosHostBridge_NapiCompleteNotificationPermission),

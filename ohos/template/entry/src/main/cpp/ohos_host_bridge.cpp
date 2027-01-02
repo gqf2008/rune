@@ -48,6 +48,8 @@ void rune_ohos_set_open_url_callback(uintptr_t cb);
 void rune_ohos_set_file_dialog_callback(uintptr_t cb);
 int32_t rune_ohos_open_url_incoming(const uint8_t* utf8, size_t len);
 int32_t rune_ohos_file_dialog_complete(uint64_t id, const uint8_t* utf8, size_t len);
+__attribute__((weak)) void rune_ohos_set_device_request_callback(uintptr_t cb);
+__attribute__((weak)) int32_t rune_ohos_device_complete(uint64_t id, const uint8_t* utf8, size_t len);
 __attribute__((weak)) int32_t rune_ohos_clipboard_register_hooks(const RuneClipboardCbs* cbs);
 __attribute__((weak)) int32_t rune_notify_ohos_register_hooks(const RuneNotifyCbs* cbs);
 __attribute__((weak)) void rune_notify_ohos_permission_result(int32_t enabled);
@@ -192,6 +194,14 @@ bool InvokePresentDialogJs(const std::string& json) {
         return false;
     }
     return InvokeBoolService("presentFileDialog", {s});
+}
+
+bool InvokeDeviceRequestJs(const std::string& json) {
+    napi_value s = nullptr;
+    if (napi_create_string_utf8(g_servicesEnv, json.data(), json.size(), &s) != napi_ok || !s) {
+        return false;
+    }
+    return InvokeBoolService("deviceRequest", {s});
 }
 
 void RunClipTaskOnUi(const std::shared_ptr<ClipTask>& t) {
@@ -354,6 +364,15 @@ int32_t PresentDialogCCallback(const uint8_t* data, size_t len) {
     }
     std::string json(reinterpret_cast<const char*>(data), len);
     return InvokePresentDialogJs(json) ? 0 : -3;
+}
+
+int32_t DeviceRequestCCallback(const uint8_t* data, size_t len) {
+    if (data == nullptr) return -1;
+    if (std::this_thread::get_id() != g_mainThreadId || !g_servicesReady.load(std::memory_order_acquire)) {
+        return -2;
+    }
+    std::string json(reinterpret_cast<const char*>(data), len);
+    return InvokeDeviceRequestJs(json) ? 0 : -3;
 }
 
 } // extern "C"
@@ -570,6 +589,9 @@ void OhosHostBridge_InitUv(napi_env env, uv_loop_t* loop) {
     }
     rune_ohos_set_open_url_callback(reinterpret_cast<uintptr_t>(&OpenUrlCCallback));
     rune_ohos_set_file_dialog_callback(reinterpret_cast<uintptr_t>(&PresentDialogCCallback));
+    if (rune_ohos_set_device_request_callback != nullptr) {
+        rune_ohos_set_device_request_callback(reinterpret_cast<uintptr_t>(&DeviceRequestCCallback));
+    }
     if (rune_ohos_mic_set_permission_callback != nullptr) {
         rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
     }
@@ -599,6 +621,9 @@ napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info i
     g_mainThreadId = std::this_thread::get_id();
     rune_ohos_set_open_url_callback(reinterpret_cast<uintptr_t>(&OpenUrlCCallback));
     rune_ohos_set_file_dialog_callback(reinterpret_cast<uintptr_t>(&PresentDialogCCallback));
+    if (rune_ohos_set_device_request_callback != nullptr) {
+        rune_ohos_set_device_request_callback(reinterpret_cast<uintptr_t>(&DeviceRequestCCallback));
+    }
     if (rune_ohos_mic_set_permission_callback != nullptr) {
         rune_ohos_mic_set_permission_callback(reinterpret_cast<uintptr_t>(&MicRequestPermissionCCallback));
     }
@@ -611,6 +636,22 @@ napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info i
     }
     g_servicesReady.store(true, std::memory_order_release);
     OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag, "OHOS host services bridge registered");
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value OhosHostBridge_NapiCompleteDevice(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    double idVal = 0;
+    if (argc >= 2 && argv[0] && argv[1] && rune_ohos_device_complete != nullptr) {
+        napi_get_value_double(env, argv[0], &idVal);
+        std::string json = ReadJsString(env, argv[1]);
+        rune_ohos_device_complete(static_cast<uint64_t>(idVal),
+                                  reinterpret_cast<const uint8_t*>(json.data()), json.size());
+    }
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
     return undef;

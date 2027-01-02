@@ -44,6 +44,8 @@ export interface RuneNapiModule {
   setHostServices(services: object): void;
   /** Deliver async file/photo picker completion JSON to Rust. */
   completeFileDialog(id: number, resultJson: string): void;
+  /** Complete a pending device request (scan, camera capture). */
+  completeDevice(id: number, resultJson: string): void;
   /** Deliver incoming `want.uri` deep link URL to Rust; returns 0 when accepted. */
   deliverOpenUrl(uri: string): number;
   /** Notify Rust of external system clipboard changes (bumps revision counter). */

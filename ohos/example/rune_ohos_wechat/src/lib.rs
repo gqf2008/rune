@@ -6,7 +6,9 @@
 
 mod backend;
 mod demo;
+mod device;
 mod icons;
+mod media;
 mod mock_data;
 mod theme;
 mod ui;
@@ -14,10 +16,11 @@ mod ui;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx, Waker};
+use rune::{App, AppSpec, AudioClipPlayer, Camera, Cx, El, Image, ImageCache, Recorder, TextEdit, Tx, Waker};
 use theme::Palette;
 
 use backend::{AccountInfo, Backend, Cmd, ContactInfo, Evt, MessageInfo, MsgKind, ThreadInfo};
@@ -203,6 +206,35 @@ pub struct State {
     pub mock: Mock,
     /// Contact opened in the contact profile page.
     pub selected_contact: Option<String>,
+    // Real device media (see `media.rs` / `device.rs`).
+    pub media_cache: ImageCache,
+    pub media_waker: Option<Waker>,
+    /// Real photo images keyed by message id.
+    pub images: HashMap<String, Image>,
+    /// Real voice recordings keyed by message id.
+    pub voices: HashMap<String, media::VoiceClip>,
+    /// Real camera recordings keyed by message id.
+    pub videos: HashMap<String, media::VideoClip>,
+    /// Active microphone voice recording, if any.
+    pub voice_rec: Option<Recorder>,
+    /// Deadline for tap-to-record "语音输入" auto-send.
+    pub voice_auto_stop: Option<f64>,
+    /// Currently playing real voice message.
+    pub voice_playing: Option<(String, AudioClipPlayer)>,
+    /// Live call microphone capture + speaker loopback.
+    pub call_audio: Option<media::CallAudio>,
+    pub call_camera: Option<Camera>,
+    pub call_audio_error: Option<String>,
+    pub call_camera_failed: Option<String>,
+    pub call_mic_level: f32,
+    /// Next device bridge request id.
+    pub next_device_id: u64,
+    /// Chat thread that requested the pending camera capture.
+    pub media_target: Option<String>,
+    /// Scanner request in flight.
+    pub scan_requested: bool,
+    /// Launch the camera scanner once when the scan page opens.
+    pub scan_auto_pending: bool,
 }
 
 impl Default for State {
@@ -255,6 +287,23 @@ impl Default for State {
             demo_jobs: Vec::new(),
             mock: Mock::default(),
             selected_contact: None,
+            media_cache: ImageCache::new(Arc::new(|| {})),
+            media_waker: None,
+            images: HashMap::new(),
+            voices: HashMap::new(),
+            videos: HashMap::new(),
+            voice_rec: None,
+            voice_auto_stop: None,
+            voice_playing: None,
+            call_audio: None,
+            call_camera: None,
+            call_audio_error: None,
+            call_camera_failed: None,
+            call_mic_level: 0.0,
+            next_device_id: 0,
+            media_target: None,
+            scan_requested: false,
+            scan_auto_pending: false,
         };
         if start_in_demo {
             // Optional starting view for screenshots / UI testing:
@@ -424,12 +473,31 @@ impl State {
         self.op_id = None;
         self.op_state.clear();
         self.toast = None;
+        self.stop_media_sessions();
         self.mock = Mock::default();
         self.selected_contact = None;
         tx.wake_after(Duration::from_millis(200));
     }
 
+    /// Stops any active call audio/camera, voice recording/playback and scan request.
+    fn stop_media_sessions(&mut self) {
+        self.stop_call_media();
+        if let Some(rec) = self.voice_rec.take() {
+            rec.cancel();
+        }
+        self.voice_auto_stop = None;
+        self.voice_playing = None;
+        self.media_target = None;
+        self.scan_requested = false;
+        self.scan_auto_pending = false;
+    }
+
     pub fn close_thread(&mut self) {
+        if let Some(rec) = self.voice_rec.take() {
+            rec.cancel();
+        }
+        self.voice_auto_stop = None;
+        self.voice_playing = None;
         self.selected = None;
         self.messages.clear();
         self.draft.clear();
@@ -444,6 +512,10 @@ impl State {
     pub fn handle_back(&mut self, tx: &mut Tx) -> bool {
         if self.screen != Screen::Main {
             return false;
+        }
+        if self.voice_rec.is_some() {
+            self.finish_voice_record(true, tx);
+            return true;
         }
         if self.mock.call.is_some() {
             self.hangup(tx);
@@ -499,6 +571,8 @@ impl State {
             Page::Scan => {
                 self.mock.scan_state = 0;
                 self.mock.scan_result = None;
+                self.scan_requested = false;
+                self.scan_auto_pending = true;
             }
             Page::Shake => self.mock.shake_result = None,
             Page::Stickers => self.mock.sticker_pack = None,
@@ -527,28 +601,40 @@ impl State {
         self.open_page(Page::ContactProfile);
     }
 
-    /// Starts a simulated video call to the currently open chat.
+    /// Starts a call to the currently open chat using the real microphone (and camera for
+    /// video); the remote peer is mocked locally.
     pub fn start_call(&mut self, tx: &mut Tx) {
+        self.start_call_with_video(true, tx);
+    }
+
+    /// Starts a voice-only call from the currently open chat.
+    pub fn start_voice_call(&mut self, tx: &mut Tx) {
+        self.start_call_with_video(false, tx);
+    }
+
+    fn start_call_with_video(&mut self, video: bool, tx: &mut Tx) {
         let Some(thread) = self.selected.clone() else { return };
         if !self.demo {
-            self.show_toast("演示模式才支持模拟通话", tx);
+            self.show_toast("演示模式才支持通话", tx);
             return;
         }
         let name = self.thread_name(&thread);
         self.panel = Panel::None;
+        self.stop_call_media();
         self.mock.call_muted = false;
-        self.mock.call_speaker = false;
-        self.mock.call = Some(Call { thread, name, started_at: tx.clock, connected_at: None, video: true, elapsed: 0 });
+        self.mock.call_speaker = video;
+        self.mock.call = Some(Call { thread, name, started_at: tx.clock, connected_at: None, video, elapsed: 0 });
         tx.wake_after(Duration::from_millis(200));
     }
 
-    /// Starts a simulated call with a contact from the profile page.
+    /// Starts a call with a contact from the profile page.
     pub fn call_contact(&mut self, id: String, tx: &mut Tx) {
         if !self.demo {
-            self.show_toast("演示模式才支持模拟通话", tx);
+            self.show_toast("演示模式才支持通话", tx);
             return;
         }
         let name = self.thread_name(&id);
+        self.stop_call_media();
         self.mock.call_muted = false;
         self.mock.call_speaker = false;
         self.mock.call = Some(Call { thread: id, name, started_at: tx.clock, connected_at: None, video: true, elapsed: 0 });
@@ -558,6 +644,7 @@ impl State {
     /// Ends the simulated call, leaving a call-duration system note in the chat.
     pub fn hangup(&mut self, tx: &mut Tx) {
         let Some(call) = self.mock.call.take() else { return };
+        self.stop_call_media();
         let label = if let Some(c) = call.connected_at {
             let secs = (tx.clock - c).max(0.0) as u32;
             let body = format!("通话时长 {:02}:{:02}", secs / 60, secs % 60);
@@ -771,30 +858,41 @@ impl State {
     }
 
     fn push_outgoing(&mut self, kind: MsgKind, body: String, tx: &mut Tx) {
-        let Some(account) = self.account_id.clone() else { return };
-        let Some(thread) = self.selected.clone() else { return };
+        if let Some(thread) = self.selected.clone() {
+            let _ = self.push_outgoing_to(&thread, kind, body, tx);
+        }
+    }
+
+    /// Appends an outgoing message (targeting `thread` even if another chat is open) and returns
+    /// its message id.
+    pub fn push_outgoing_to(&mut self, thread: &str, kind: MsgKind, body: String, tx: &mut Tx) -> String {
+        let Some(account) = self.account_id.clone() else { return String::new() };
+        let thread = thread.to_string();
         self.pending_seq += 1;
         let tmp = format!("pending-{}", self.pending_seq);
-        self.messages.push(MessageInfo {
-            id: tmp.clone(),
-            thread: thread.clone(),
-            outgoing: true,
-            sender: None,
-            sender_name: None,
-            body: body.clone(),
-            time: backend::clock_time_now(),
-            kind: kind.clone(),
-            pending: true,
-            failed: false,
-        });
+        let viewing = self.selected.as_deref() == Some(thread.as_str());
+        if viewing {
+            self.messages.push(MessageInfo {
+                id: tmp.clone(),
+                thread: thread.clone(),
+                outgoing: true,
+                sender: None,
+                sender_name: None,
+                body: body.clone(),
+                time: backend::clock_time_now(),
+                kind: kind.clone(),
+                pending: true,
+                failed: false,
+            });
+        }
         let preview = message_preview(&kind, &body);
         self.thread_preview_set(&thread, &preview);
         if self.demo {
             let sent_at = tx.clock;
-            self.demo_jobs.push(demo::Job { thread, client_id: tmp, sent_at, marked: false, replied: false });
+            self.demo_jobs.push(demo::Job { thread, client_id: tmp.clone(), sent_at, marked: false, replied: false });
             self.toast = None;
             tx.wake_after(Duration::from_millis(300));
-            return;
+            return tmp;
         }
         if kind != MsgKind::Text {
             // Real backend currently only sends text; mark the bubble failed with a hint.
@@ -803,11 +901,12 @@ impl State {
                 m.failed = true;
             }
             self.show_toast("真实账号暂只支持发送文本消息", tx);
-            return;
+            return tmp;
         }
-        self.backend.send(Cmd::SendText { account, thread, text: body, client_id: tmp });
+        self.backend.send(Cmd::SendText { account, thread, text: body, client_id: tmp.clone() });
         self.toast = None;
         tx.wake_after(Duration::from_millis(600));
+        tmp
     }
 
     fn go_main(&mut self, account: AccountInfo, tx: &mut Tx) {
@@ -1082,6 +1181,7 @@ impl State {
         if self.demo {
             self.demo = false;
             self.demo_jobs.clear();
+            self.stop_media_sessions();
             self.mock = Mock::default();
             self.selected_contact = None;
             self.page = None;
@@ -1110,6 +1210,7 @@ impl State {
             return;
         }
         let Some(account) = self.account_id.clone() else { return };
+        self.stop_media_sessions();
         self.page = None;
         self.panel = Panel::None;
         self.chat_plus_open = false;
@@ -1160,6 +1261,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.toast = None;
             changed = true;
         }
+    }
+    if s.screen == Screen::Main {
+        changed |= s.poll_media(now, tx);
     }
     match s.screen {
         Screen::Login => {
@@ -1323,6 +1427,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     ui::view(s, cx)
 }
 
+fn setup(s: &mut State, waker: Waker) {
+    media::setup(s, waker);
+}
+
 /// System back gesture entry (Android predictive back, OpenHarmony `onBackPressed`).
 fn on_back(s: &mut State, ev: rune::BackGestureEvent, tx: &mut Tx) -> bool {
     match ev {
@@ -1334,6 +1442,7 @@ fn on_back(s: &mut State, ev: rune::BackGestureEvent, tx: &mut Tx) -> bool {
 pub fn build_app() -> App<State> {
     App::new(AppSpec {
         poll: Some(poll),
+        setup: Some(setup),
         ..AppSpec::new("微信", (412.0, 892.0), State::default, view)
     })
     .on_back_gesture(on_back)

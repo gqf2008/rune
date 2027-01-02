@@ -5,6 +5,9 @@ import { abilityAccessCtrl, common, Permissions, wantAgent } from '@kit.AbilityK
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from './NativeBridge';
+import { camera, cameraPicker } from '@kit.CameraKit';
+import { scanBarcode, scanCore, detectBarcode } from '@kit.ScanKit';
+import { media } from '@kit.MediaKit';
 
 const DOMAIN: number = 0x5200;
 const TAG: string = 'RuneHostServices';
@@ -38,6 +41,28 @@ interface DeliveredCacheItem {
 interface PickerFilterItem {
   name: string;
   exts: Array<string>;
+}
+
+interface DeviceRequest {
+  id: number;
+  op: string;
+  uri?: string;
+}
+
+interface DeviceResult {
+  ok: boolean;
+  cancelled?: boolean;
+  error?: string;
+  value?: string;
+  path?: string;
+  uri?: string;
+  size?: number;
+  durationMs?: number;
+}
+
+interface DeviceError {
+  code?: number;
+  message?: string;
 }
 
 interface PickerRequest {
@@ -636,6 +661,186 @@ export class HostServices {
     } catch (err) {
       hilog.error(DOMAIN, TAG, `requestRuntimePermission threw: ${JSON.stringify(err)}`);
       return false;
+    }
+  }
+
+  // --- Device capabilities for the demo client: real scanner, camera and system media ---
+
+  /** Runs one device request (scan, camera capture, media open); completes via `completeDevice`. */
+  deviceRequest(json: string): boolean {
+    let req: DeviceRequest;
+    try {
+      req = JSON.parse(json) as DeviceRequest;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `bad device request json: ${json}`);
+      return false;
+    }
+    if (req.op !== 'scan' && req.op !== 'scan_album' && req.op !== 'photo' &&
+        req.op !== 'video' && req.op !== 'open_media') {
+      return false;
+    }
+    this.runDeviceRequest(req).catch((err: Object) => {
+      this.finishDevice(req.id, { ok: false, error: `设备请求失败：${JSON.stringify(err)}` });
+    });
+    return true;
+  }
+
+  private finishDevice(id: number, result: DeviceResult): void {
+    hilog.info(DOMAIN, TAG, `device result id=%{public}d ok=%{public}s`, id, String(result.ok));
+    NativeBridge.completeDevice(id, JSON.stringify(result));
+  }
+
+  private async runDeviceRequest(req: DeviceRequest): Promise<void> {
+    if (req.op === 'scan') {
+      await this.scanCode(req.id, false);
+    } else if (req.op === 'scan_album') {
+      await this.scanCode(req.id, true);
+    } else if (req.op === 'photo' || req.op === 'video') {
+      await this.captureMedia(req.id, req.op === 'video');
+    } else if (req.op === 'open_media') {
+      await this.openMedia(req.id, req);
+    }
+  }
+
+  private async ensurePermission(kind: number): Promise<boolean> {
+    if (this.checkRuntimePermission(kind) === 1) {
+      return true;
+    }
+    const names = this.permissionNamesForKind(kind);
+    if (names.length === 0) {
+      return false;
+    }
+    try {
+      const res = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, names);
+      for (const r of res.authResults) {
+        if (r !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+          return false;
+        }
+      }
+      return res.authResults.length === names.length;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `ensurePermission(${kind}) failed: ${JSON.stringify(err)}`);
+      return false;
+    }
+  }
+
+  private async scanCode(id: number, fromAlbum: boolean): Promise<void> {
+    if (fromAlbum) {
+      try {
+        const opt = new photoAccessHelper.PhotoSelectOptions();
+        opt.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+        opt.maxSelectNumber = 1;
+        const picker = new photoAccessHelper.PhotoViewPicker();
+        const sel = await picker.select(opt);
+        if (sel.photoUris.length === 0) {
+          this.finishDevice(id, { ok: false, cancelled: true });
+          return;
+        }
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.ALL],
+          enableMultiMode: false
+        };
+        const found = await detectBarcode.decode({ uri: sel.photoUris[0] }, options);
+        if (found.length === 0) {
+          this.finishDevice(id, { ok: false, error: '未识别到二维码或条码' });
+          return;
+        }
+        this.finishDevice(id, { ok: true, value: found[0].originalValue });
+      } catch (err) {
+        this.finishDevice(id, { ok: false, error: `图片识别失败：${JSON.stringify(err)}` });
+      }
+      return;
+    }
+    if (!await this.ensurePermission(2)) {
+      this.finishDevice(id, { ok: false, error: '未授予相机权限，请在系统设置中开启' });
+      return;
+    }
+    try {
+      const options: scanBarcode.ScanOptions = {
+        scanTypes: [scanCore.ScanType.ALL],
+        enableMultiMode: false,
+        enableAlbum: true
+      };
+      const res = await scanBarcode.startScanForResult(this.context, options);
+      this.finishDevice(id, { ok: true, value: res.originalValue });
+    } catch (err) {
+      const code = (err as DeviceError).code;
+      if (code === 1000500002) {
+        this.finishDevice(id, { ok: false, cancelled: true });
+      } else {
+        this.finishDevice(id, { ok: false, error: `扫码失败：${JSON.stringify(err)}` });
+      }
+    }
+  }
+
+  private async captureMedia(id: number, video: boolean): Promise<void> {
+    try {
+      const profile: cameraPicker.PickerProfile = {
+        cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK
+      };
+      const types: Array<cameraPicker.PickerMediaType> = video
+        ? [cameraPicker.PickerMediaType.VIDEO]
+        : [cameraPicker.PickerMediaType.PHOTO];
+      const res = await cameraPicker.pick(this.context, types, profile);
+      if (res.resultCode !== 0 || res.resultUri.length === 0) {
+        this.finishDevice(id, { ok: false, cancelled: true });
+        return;
+      }
+      const path = this.copyUriToCache(res.resultUri, 0);
+      let size = 0;
+      try {
+        size = fs.statSync(path).size;
+      } catch (_) {
+        size = 0;
+      }
+      let durationMs = 0;
+      if (video) {
+        durationMs = await this.videoDurationMs(path, size);
+      }
+      this.finishDevice(id, { ok: true, path: path, uri: res.resultUri, size: size, durationMs: durationMs });
+    } catch (err) {
+      this.finishDevice(id, { ok: false, error: `相机启动失败：${JSON.stringify(err)}` });
+    }
+  }
+
+  private async videoDurationMs(path: string, size: number): Promise<number> {
+    let file: fs.File | undefined = undefined;
+    try {
+      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const extractor = await media.createAVMetadataExtractor();
+      try {
+        extractor.fdSrc = { fd: file.fd, offset: 0, length: size };
+        const meta = await extractor.fetchMetadata();
+        const ms = Number(meta.duration ?? '0');
+        return isNaN(ms) || ms < 0 ? 0 : ms;
+      } finally {
+        await extractor.release();
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `video duration failed: ${JSON.stringify(err)}`);
+      return 0;
+    } finally {
+      if (file !== undefined) {
+        this.closeQuiet(file);
+      }
+    }
+  }
+
+  private async openMedia(id: number, req: DeviceRequest): Promise<void> {
+    const uri = req.uri !== undefined ? req.uri : '';
+    if (uri.length === 0) {
+      this.finishDevice(id, { ok: false, error: '缺少视频地址' });
+      return;
+    }
+    try {
+      await this.context.startAbility({
+        action: 'ohos.want.action.viewData',
+        uri: uri,
+        type: 'video/*'
+      });
+      this.finishDevice(id, { ok: true });
+    } catch (err) {
+      this.finishDevice(id, { ok: false, error: `无法打开系统播放器：${JSON.stringify(err)}` });
     }
   }
 }

@@ -95,6 +95,19 @@ must finish by calling `NativeBridge.completeFileDialog(id, json)`). Incoming
 `EntryAbility` `want.uri` and notification `runeNotifyOpenUrl` parameters reach
 `App::on_open_url` through `NativeBridge.deliverOpenUrl`.
 
+`HostServices.deviceRequest(json)` is a generic host-device hook for app-specific
+operations (the template itself does not interpret the JSON). C++ calls it on the
+UI thread for requests sent from the host cdylib through the weak symbols
+`rune_ohos_set_device_request_callback(uintptr_t cb)` and
+`rune_ohos_device_complete(uint64_t id, const uint8_t* utf8, size_t len)`; ArkTS
+finishes asynchronous work by calling `NativeBridge.completeDevice(id, resultJson)`.
+The `rune` cdylib exports `rune_ohos_wake_host()` so an app-owned bridge can wake
+the host loop after queueing a completion. System back is intercepted at the ArkUI
+page level: `pages/Index.ets` implements `onBackPress()` and forwards it to
+`NativeBridge.backPressed()`, which reaches `rune_ohos_back_pressed()` and the app's
+`App::on_back_gesture` handlers (`UIAbility.onBackPressed` returning `true` does not
+stop the system from backgrounding the app).
+
 Microphone runtime permission (`ohos.permission.MICROPHONE`, declared in the
 template `module.json5`) is bridged through `HostServices.micPermissionGranted()` /
 `requestMicrophonePermission()` (ArkTS `abilityAccessCtrl.requestPermissionsFromUser`)

@@ -288,6 +288,18 @@ export class NativeBridge {
     }
   }
 
+  /** Complete a pending device request (scan, camera capture) by its request id. */
+  static completeDevice(id: number, resultJson: string): void {
+    if (!NativeBridge.isReady()) {
+      return;
+    }
+    try {
+      runeNapi.completeDevice(id, resultJson);
+    } catch (err) {
+      console.error(`[NativeBridge] completeDevice failed: ${JSON.stringify(err)}`);
+    }
+  }
+
   /** Deliver a deep-link `want.uri` to Rust `App::on_open_url`; returns 0 when accepted. */
   static deliverOpenUrl(uri: string): number {
     if (!NativeBridge.isReady() || uri.length === 0) {

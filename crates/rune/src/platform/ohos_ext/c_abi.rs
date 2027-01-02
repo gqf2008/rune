@@ -102,6 +102,13 @@ pub extern "C" fn rune_ohos_set_open_url_callback(cb: usize) {
     links::set_open_url_callback(cb);
 }
 
+/// Wakes the OpenHarmony host loop so the next frame picks up an asynchronous completion
+/// queued by the app's own native bridge.
+#[unsafe(no_mangle)]
+pub extern "C" fn rune_ohos_wake_host() {
+    wake_ohos_host_now();
+}
+
 /// Registers the C++ `extern "C" fn(*const u8, usize) -> i32` callback presenting a file/photo picker.
 #[unsafe(no_mangle)]
 pub extern "C" fn rune_ohos_set_file_dialog_callback(cb: usize) {

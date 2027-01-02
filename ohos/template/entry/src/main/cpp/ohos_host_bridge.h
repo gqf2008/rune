@@ -12,6 +12,7 @@ void OhosHostBridge_InitUv(napi_env env, uv_loop_t* loop);
 
 napi_value OhosHostBridge_NapiSetHostServices(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiCompleteFileDialog(napi_env env, napi_callback_info info);
+napi_value OhosHostBridge_NapiCompleteDevice(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiDeliverOpenUrl(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiNotifyClipboardChanged(napi_env env, napi_callback_info info);
 napi_value OhosHostBridge_NapiCompleteNotificationPermission(napi_env env, napi_callback_info info);

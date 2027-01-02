@@ -21,21 +21,29 @@ pub fn scan(s: &State, p: &Palette, w: f32, h: f32) -> El {
             .child(el().size(36.0, 36.0)),
     );
     let mut body = col().w_full().grow(1.0).items_center().pt(64.0).gap(18.0);
-    if s.mock.scan_state == 0 {
+    if s.mock.scan_state == 2 {
+        body = body
+            .child(
+                el().size(240.0, 240.0).radius(14.0).border(2.0, p.accent).center()
+                    .child(icon(&icons::SCAN, 110.0).color(mix(255, 255, 255, 0.55))),
+            )
+            .child(text("正在打开相机…".to_string()).font(TextStyle::new(15.0, 500.0)).color(Color::WHITE))
+            .child(text("请将二维码/条码放入取景框内".to_string()).font(TextStyle::new(13.0, 400.0)).color(mix(255, 255, 255, 0.7)));
+    } else if s.mock.scan_state == 0 {
         body = body
             .child(
                 el().size(240.0, 240.0).radius(14.0).border(2.0, p.accent).center()
                     .child(icon(&icons::SCAN, 110.0).color(mix(255, 255, 255, 0.35))),
             )
-            .child(text("将二维码/条码放入框内，即可自动扫描".to_string()).font(TextStyle::new(13.5, 400.0)).color(mix(255, 255, 255, 0.78)))
+            .child(text("使用相机扫描二维码/条码，或从相册选取".to_string()).font(TextStyle::new(13.5, 400.0)).color(mix(255, 255, 255, 0.78)))
             .child(
                 el().h(44.0).px(26.0).radius(8.0).fill(p.accent).hover_fill(p.accent_press).press_fill(p.accent_press).center().key("scan-run")
-                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.mock_scan(tx))
-                    .child(text("模拟扫描".to_string()).font(TextStyle::new(15.5, 600.0)).color(Color::WHITE)),
+                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.start_scan(false, tx))
+                    .child(text("开始扫描".to_string()).font(TextStyle::new(15.5, 600.0)).color(Color::WHITE)),
             )
             .child(
                 el().px(8.0).py(6.0).key("scan-album")
-                    .on_press(|st: &mut State, tx: &mut rune::Tx| { st.mock_scan(tx); st.show_toast("已从相册选取二维码", tx); })
+                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.start_scan(true, tx))
                     .child(text("从相册选取".to_string()).font(TextStyle::new(14.0, 400.0)).color(mix(255, 255, 255, 0.7))),
             );
     } else {
@@ -50,15 +58,23 @@ pub fn scan(s: &State, p: &Palette, w: f32, h: f32) -> El {
                 .child(text(url).font(TextStyle::new(13.5, 400.0)).color(p.link).wrap().max_w_frac(1.0))
                 .child(
                     el().h(38.0).px(18.0).radius(6.0).fill(p.accent).center().key("scan-open")
-                        .on_press(|st: &mut State, tx: &mut rune::Tx| st.show_toast("已在浏览器打开链接（演示）", tx))
+                        .on_press(|st: &mut State, tx: &mut rune::Tx| {
+                            let url = st.mock.scan_result.clone().unwrap_or_default();
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                if tx.open_url(&url).is_err() {
+                                    st.show_toast("无法打开链接", tx);
+                                }
+                            } else {
+                                st.show_toast(format!("扫描内容：{url}"), tx);
+                            }
+                        })
                         .child(text("打开链接".to_string()).font(TextStyle::new(14.0, 600.0)).color(Color::WHITE)),
                 )
                 .child(
                     el().h(36.0).px(16.0).radius(6.0).fill(p.input_bg).center().key("scan-again")
                         .on_press(|st: &mut State, tx: &mut rune::Tx| {
-                            st.mock.scan_state = 0;
                             st.mock.scan_result = None;
-                            tx.wake_after(std::time::Duration::from_millis(40));
+                            st.start_scan(false, tx);
                         })
                         .child(text("再扫一次".to_string()).font(TextStyle::new(14.0, 500.0)).color(p.text)),
                 ),
