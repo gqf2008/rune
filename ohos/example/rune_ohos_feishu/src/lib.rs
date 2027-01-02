@@ -199,6 +199,7 @@ pub struct State {
     pub media_target: Option<String>,
     pub scan_requested: bool,
     pub scan_auto_pending: bool,
+    ws_error_shown: bool,
 }
 
 impl Default for State {
@@ -271,6 +272,7 @@ impl Default for State {
             media_target: None,
             scan_requested: false,
             scan_auto_pending: false,
+            ws_error_shown: false,
         };
         // Built-in credentials optionally baked in at compile time (`FEISHU_APP_ID`,
         // `FEISHU_APP_SECRET`, `FEISHU_USER_TOKEN` env vars at build time; never committed).
@@ -452,6 +454,7 @@ impl State {
         self.departments.clear();
         self.mock = Mock::default();
         self.selected_contact = None;
+        self.ws_error_shown = false;
         self.toast = None;
         self.api.send(Cmd::RefreshChats);
         self.api.send(Cmd::RefreshContacts);
@@ -863,8 +866,67 @@ impl State {
                         }
                     }
                 }
+                // Keep p2p bot chats created from long-connection events; the chats API omits them.
+                for old in &self.chats {
+                    if old.from_event && !next.iter().any(|c| c.id == old.id) {
+                        next.push(old.clone());
+                    }
+                }
+                next.sort_by(|a, b| b.time_ms.cmp(&a.time_ms));
                 self.chats = next;
                 self.chats_loaded = true;
+                true
+            }
+            Evt::Incoming { chat_id, chat_type, sender_id: _, message, chat_name } => {
+                if self.demo {
+                    return false;
+                }
+                let viewing = self.selected.as_deref() == Some(chat_id.as_str()) && self.page.is_none();
+                let time_ms = if message.create_ms > 0 { message.create_ms } else { model::now_ms() };
+                let preview = model::preview_for(message.kind, &message.body);
+                if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+                    c.preview = preview;
+                    c.time = message.time.clone();
+                    c.time_ms = time_ms;
+                    if !c.muted && !viewing {
+                        c.unread += 1;
+                    }
+                } else {
+                    let is_group = chat_type != "p2p";
+                    let name = chat_name
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| if is_group { "群聊".to_string() } else { "飞书用户".to_string() });
+                    self.chats.insert(
+                        0,
+                        Chat {
+                            id: chat_id.clone(),
+                            kind: if is_group { "group".to_string() } else { "p2p".to_string() },
+                            name,
+                            description: String::new(),
+                            preview,
+                            time: message.time.clone(),
+                            time_ms,
+                            unread: if viewing || self.selected.as_deref() == Some(chat_id.as_str()) { 0 } else { 1 },
+                            pinned: false,
+                            muted: false,
+                            bot: false,
+                            members: 0,
+                            from_event: true,
+                        },
+                    );
+                    if self.messages.is_empty() && viewing {
+                        // Trigger a history load so earlier messages appear above the event.
+                        self.next_msgs_refresh = 0.0;
+                    }
+                }
+                if viewing {
+                    if !self.messages.iter().any(|m| m.id == message.id) {
+                        self.messages.push(message);
+                    }
+                    self.mark_read(&chat_id);
+                } else if !self.chats.iter().find(|c| c.id == chat_id).map(|c| c.muted).unwrap_or(false) {
+                    self.show_toast("收到一条新消息", tx);
+                }
                 true
             }
             Evt::Messages { chat_id, items } => {
@@ -916,6 +978,14 @@ impl State {
                 true
             }
             Evt::Failed { context, error } => {
+                if context == "ws" {
+                    if !self.ws_error_shown {
+                        self.ws_error_shown = true;
+                        self.show_toast(format!("实时消息连接失败：{error}"), tx);
+                        return true;
+                    }
+                    return false;
+                }
                 if context == "connect" {
                     self.login_busy = false;
                     self.login_error = Some(error);
@@ -1119,10 +1189,14 @@ fn on_back(s: &mut State, ev: rune::BackGestureEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn build_app() -> App<State> {
+    #[cfg(target_env = "ohos")]
+    let size = (412.0, 892.0);
+    #[cfg(not(target_env = "ohos"))]
+    let size = (1180.0, 760.0);
     App::new(AppSpec {
         poll: Some(poll),
         setup: Some(setup),
-        ..AppSpec::new("飞书", (412.0, 892.0), State::default, view)
+        ..AppSpec::new("飞书", size, State::default, view)
     })
     .on_back_gesture(on_back)
 }

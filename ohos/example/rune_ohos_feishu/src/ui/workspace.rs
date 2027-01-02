@@ -25,9 +25,9 @@ pub fn view(s: &State, p: &Palette, _w: f32, _h: f32) -> El {
 
     // Connection card
     let mode_label = match s.auth_mode.as_str() {
-        "user_access_token" => "个人身份 · User Access Token",
-        "tenant_access_token" => "应用身份 · Tenant Access Token",
-        "demo" => "演示模式 · 数据来自本地示例",
+        "user_access_token" => "个人身份",
+        "tenant_access_token" => "应用身份",
+        "demo" => "演示模式",
         _ => "未连接",
     };
     let who = s.account.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "未登录".to_string());
@@ -42,7 +42,7 @@ pub fn view(s: &State, p: &Palette, _w: f32, _h: f32) -> El {
                         .child(text("飞书开放平台".to_string()).font(TextStyle::new(17.0, 700.0)).color(Color::WHITE))
                         .child(el().grow(1.0))
                         .child(text(mode_label.to_string()).font(TextStyle::new(11.0, 500.0)).color(mix(255, 255, 255, 0.86))))
-                    .child(text(format!("open.feishu.cn/open-apis · {who}")).font(TextStyle::new(12.0, 400.0)).color(mix(255, 255, 255, 0.86))),
+                    .child(text(format!("open.feishu.cn/open-apis · {who}")).font(TextStyle::new(11.5, 400.0)).color(mix(255, 255, 255, 0.86)).max_lines(1)),
             ),
     );
 

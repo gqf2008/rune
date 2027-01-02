@@ -53,6 +53,7 @@ fn chat(
         muted,
         bot,
         members,
+        from_event: false,
     }
 }
 

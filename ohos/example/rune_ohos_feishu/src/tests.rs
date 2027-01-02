@@ -120,3 +120,77 @@ fn previews_and_colors() {
     assert!((c.r - s.r).abs() < 0.02 && (c.g - s.g).abs() < 0.02 && (c.b - s.b).abs() < 0.02);
     assert_eq!(crate::model::hm_from_ms(0).len(), 5);
 }
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn encodes_ping_frame_vector() {
+    let frame = crate::api::Frame::ping(7);
+    assert_eq!(hex(&crate::api::encode_frame(&frame)), "08001000180720002a0c0a0474797065120470696e6732003a004a00");
+}
+
+#[test]
+fn decodes_data_frame_and_encodes_ack_vector() {
+    let v2 = format!(
+        "{}{}",
+        "08ac021001180720012a0d0a047479706512056576656e742a100a0a6d6573736167655f696412026d31",
+        "2a080a0373756d1201312a080a037365711201302a0e0a0874726163655f69641202743142027b7d"
+    );
+    let frame = crate::api::decode_frame(&unhex(&v2)).expect("frame");
+    assert_eq!(frame.seq, 300);
+    assert_eq!(frame.log_id, 1);
+    assert_eq!(frame.service, 7);
+    assert_eq!(frame.method, 1);
+    assert_eq!(frame.header("type"), Some("event"));
+    assert_eq!(frame.header("message_id"), Some("m1"));
+    assert_eq!(frame.payload, b"{}");
+    let ack = crate::api::ack_frame(&frame, 3);
+    assert_eq!(ack.header("biz_rt"), Some("3"));
+    let v3 = format!(
+        "{}{}{}",
+        "08ac021001180720012a0d0a047479706512056576656e742a100a0a6d6573736167655f696412026d31",
+        "2a080a0373756d1201312a080a037365711201302a0e0a0874726163655f696412027431",
+        "2a0b0a0662697a5f727412013332003a0042277b22636f6465223a3230302c2268656164657273223a6e756c6c2c2264617461223a6e756c6c7d4a00"
+    );
+    assert_eq!(hex(&crate::api::encode_frame(&ack)), v3);
+}
+
+#[test]
+fn parses_long_connection_message_event() {
+    let payload = json!({
+        "schema": "2.0",
+        "header": { "event_id": "evt_1", "event_type": "im.message.receive_v1", "create_time": "1767312000000" },
+        "event": {
+            "sender": { "sender_id": { "open_id": "ou_user" }, "sender_type": "user" },
+            "message": {
+                "message_id": "om_ws_1",
+                "chat_id": "oc_p2p_bot",
+                "message_type": "text",
+                "content": "{\"text\":\"你好，机器人\"}",
+                "chat_type": "p2p",
+                "create_time": "1767312000000"
+            }
+        }
+    });
+    let evt = crate::api::parse_event_payload(payload.to_string().as_bytes(), Some("测试会话".into())).expect("event");
+    match evt {
+        crate::api::Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name } => {
+            assert_eq!(chat_id, "oc_p2p_bot");
+            assert_eq!(chat_type, "p2p");
+            assert_eq!(sender_id, "ou_user");
+            assert_eq!(message.kind, MsgKind::Text);
+            assert_eq!(message.body, "你好，机器人");
+            assert!(!message.outgoing);
+            assert_eq!(chat_name.as_deref(), Some("测试会话"));
+        }
+        _ => panic!("unexpected event variant"),
+    }
+    let other = json!({ "header": { "event_type": "im.chat.member.bot.added_v1" }, "event": {} });
+    assert!(crate::api::parse_event_payload(other.to_string().as_bytes(), None).is_none());
+}

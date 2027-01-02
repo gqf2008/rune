@@ -29,6 +29,8 @@ pub struct Chat {
     pub muted: bool,
     pub bot: bool,
     pub members: u32,
+    /// Created locally from a long-connection event (p2p bots chats are not listed by the API).
+    pub from_event: bool,
 }
 
 impl Chat {

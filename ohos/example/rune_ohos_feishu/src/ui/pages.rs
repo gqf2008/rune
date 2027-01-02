@@ -287,7 +287,7 @@ pub fn contact_profile(s: &State, p: &Palette) -> El {
                                         st.chats.insert(0, crate::model::Chat {
                                             id: new_id.clone(), kind: "p2p".to_string(), name, description: String::new(),
                                             preview: String::new(), time: String::new(), time_ms: crate::model::now_ms(),
-                                            unread: 0, pinned: false, muted: false, bot: false, members: 0,
+                                            unread: 0, pinned: false, muted: false, bot: false, members: 0, from_event: false,
                                         });
                                     }
                                     st.page = None;

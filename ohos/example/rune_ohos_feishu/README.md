@@ -11,6 +11,10 @@
 
 ## 界面
 
+- **桌面版自适应布局**：窗口宽度 ≥ 720pt（桌面宿主默认 1180×760）时切换为飞书桌面版三栏布局：左侧导航栏
+  （头像、搜索、加号、消息 / 通讯录 / 日历 / 云文档 / 多维表格 / 工作台 / 我的）、中间列表栏（随导航切换会话列表 /
+  通讯录 / 工作台 / 我的）、右侧内容栏（聊天或页面，未选中时显示占位提示）；手机端（OHOS，412pt）保持底部四标签
+  的移动版布局。
 - **登录页**：飞书 Logo；App ID、App Secret、User Access Token 三个输入框；「连接飞书开放平台」按钮
   （调用 `authen/v1/user_info` 或 `auth/v3/tenant_access_token/internal` + `bot/v3/info`）；
   「先体验演示界面（无需登录）」进入离线示例；连接错误直接显示在卡片内。
@@ -48,6 +52,7 @@
 | 群成员 | `GET /im/v1/chats/{chat_id}/members?page_size=100&member_id_type=open_id` |
 | 通讯录成员 | `GET /contact/v3/users?department_id=0&department_id_type=open_department_id&page_size=50&user_id_type=open_id` |
 | 部门列表 | `GET /contact/v3/departments?parent_department_id=0&department_id_type=open_department_id&page_size=50` |
+| 事件长连接 | `POST /callback/ws/endpoint`（`{"AppID","AppSecret"}`）→ `wss://…`；`pbbp2.Frame` protobuf 二进制帧（ping / event / ack），接收 `im.message.receive_v1` |
 
 - **User Access Token**（`u-...`）：在飞书开放平台开发者后台通过 OAuth 授权（`authen/v1/authorize` →
   `authen/v2/oauth/token`）获取，代表个人身份；需要 `im:chat:read`、`im:message`、`im:message:readonly`、
@@ -57,6 +62,10 @@
   只能看到机器人所在的会话，发送消息以应用身份发出。
 - 消息类型解析：`text`、`post`（富文本，含 `@` 提及替换与富文本段落展平）、`image`、`file`、`audio`、
   `media`、`sticker`、`interactive`（卡片标题摘要）、`system`；其他类型显示为 `[类型]`。
+- **消息接收**：配置了 App ID / App Secret 时建立飞书事件长连接（WebSocket + `pbbp2.Frame` 二进制帧，
+  含 ping、分片合并与 200 回执），收到 `im.message.receive_v1` 事件后把消息写入对应会话（机器人私聊不在
+  `im/v1/chats` 列表中，会在本地生成会话并保留），并弹出未读提示；需要在开放平台「事件与回调」里选择
+  **长连接** 方式并订阅 `im.message.receive_v1`、开通 `im:message.p2p_msg:readonly` 等权限。
 - 真实模式暂只支持发送文本消息；图片 / 语音 / 视频等媒体消息在演示模式（以及示例通话）中可用。
 
 ## 演示模式（无需登录）
@@ -160,6 +169,7 @@ rune_ohos_feishu/
 - 真实模式没有实现 OAuth 回调登录流程，需要在登录页粘贴开放平台获取的 User Access Token 或填写
   App ID / App Secret。
 - 通讯录接口需要相应权限；权限不足时通讯录页会显示空列表并给出提示，不影响消息页。
-- 真实模式下新消息通过定时刷新（会话 10 秒、当前会话 4 秒）获取，尚未接入事件订阅 / 长连接。
+- 真实模式下除长连接推送外，还会定时刷新会话（10 秒）与当前会话消息（4 秒）作为兜底；长连接断线后每 5 秒重连，
+  平台不保留离线事件，断线期间发出的消息不会补发。
 - 通话对端为本地模拟（真实麦克风回环 + 本机摄像头预览），没有网络推流。
 - 演示模式数据全部为本地示例，不产生真实消息或交易。

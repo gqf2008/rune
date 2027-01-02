@@ -5,6 +5,8 @@
 //! HTTPS calls (ureq + native TLS) so the Rune UI thread only exchanges small messages over mpsc.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -29,6 +31,14 @@ pub enum Evt {
     Messages { chat_id: String, items: Vec<Message> },
     Sent { chat_id: String, uuid: String, ok: bool, error: Option<String> },
     Contacts { items: Vec<Contact>, departments: Vec<Department> },
+    /// A message pushed over the long-connection (`im.message.receive_v1`).
+    Incoming {
+        chat_id: String,
+        chat_type: String,
+        sender_id: String,
+        message: Message,
+        chat_name: Option<String>,
+    },
     Failed { context: String, error: String },
 }
 
@@ -57,6 +67,7 @@ struct Session {
     token: String,
     own_open_id: String,
     members: HashMap<String, HashMap<String, String>>,
+    stop: Arc<AtomicBool>,
 }
 
 fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
@@ -72,18 +83,38 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
     let mut session: Option<Session> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            Cmd::Connect { app_id, app_secret, user_token } => match connect(&agent, &app_id, &app_secret, &user_token) {
-                Ok((token, user, mode)) => {
-                    let own = user.open_id.clone();
-                    session = Some(Session { agent: agent.clone(), token, own_open_id: own, members: HashMap::new() });
-                    let _ = tx.send(Evt::Connected { user, mode });
+            Cmd::Connect { app_id, app_secret, user_token } => {
+                if let Some(old) = session.take() {
+                    old.stop.store(true, Ordering::Release);
                 }
-                Err(e) => {
-                    let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
+                match connect(&agent, &app_id, &app_secret, &user_token) {
+                    Ok((token, user, mode)) => {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let aid = app_id.trim().to_string();
+                        let asec = app_secret.trim().to_string();
+                        // Feishu long connection (event subscription) needs app credentials; it
+                        // delivers p2p/group messages that the chat list API does not expose.
+                        if !aid.is_empty() && !asec.is_empty() {
+                            let ws_tx = tx.clone();
+                            let ws_agent = agent.clone();
+                            let ws_stop = stop.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("feishu-ws".into())
+                                .spawn(move || ws_loop(ws_agent, aid, asec, ws_tx, ws_stop));
+                        }
+                        let own = user.open_id.clone();
+                        session = Some(Session { agent: agent.clone(), token, own_open_id: own, members: HashMap::new(), stop });
+                        let _ = tx.send(Evt::Connected { user, mode });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
+                    }
                 }
-            },
+            }
             Cmd::Logout => {
-                session = None;
+                if let Some(old) = session.take() {
+                    old.stop.store(true, Ordering::Release);
+                }
             }
             Cmd::RefreshChats => {
                 let Some(s) = session.as_mut() else {
@@ -275,6 +306,7 @@ fn fetch_chats(s: &mut Session) -> Result<Vec<Chat>, String> {
                     muted: false,
                     bot: false,
                     members: 0,
+                    from_event: false,
                 });
             }
         }
@@ -556,5 +588,394 @@ pub(crate) fn parse_message(it: &Value, chat_id: &str, own_open_id: &str, names:
         image_key,
         file_name,
         duration_ms,
+    }
+}
+
+
+// ---- Feishu long connection (WebSocket + pbbp2.Frame) ----
+
+/// One `pbbp2.Frame` protobuf message.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Frame {
+    pub seq: u64,
+    pub log_id: u64,
+    pub service: i32,
+    pub method: i32,
+    pub headers: Vec<(String, String)>,
+    pub payload: Vec<u8>,
+}
+
+impl Frame {
+    pub(crate) fn ping(service: i32) -> Self {
+        Self {
+            seq: 0,
+            log_id: 0,
+            service,
+            method: 0,
+            headers: vec![("type".to_string(), "ping".to_string())],
+            payload: Vec::new(),
+        }
+    }
+
+    pub(crate) fn header(&self, key: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn put_ld(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    out.push(tag);
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+/// Encodes a frame in ascending field order, matching the official SDK codec.
+pub(crate) fn encode_frame(f: &Frame) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + f.payload.len());
+    out.push(0x08);
+    put_varint(&mut out, f.seq);
+    out.push(0x10);
+    put_varint(&mut out, f.log_id);
+    out.push(0x18);
+    put_varint(&mut out, f.service as u64);
+    out.push(0x20);
+    put_varint(&mut out, f.method as u64);
+    for (k, v) in &f.headers {
+        let mut h = Vec::with_capacity(k.len() + v.len() + 4);
+        put_ld(&mut h, 0x0a, k.as_bytes());
+        put_ld(&mut h, 0x12, v.as_bytes());
+        put_ld(&mut out, 0x2a, &h);
+    }
+    put_ld(&mut out, 0x32, b"");
+    put_ld(&mut out, 0x3a, b"");
+    if !f.payload.is_empty() {
+        put_ld(&mut out, 0x42, &f.payload);
+    }
+    put_ld(&mut out, 0x4a, b"");
+    out
+}
+
+fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut v: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        let b = *buf.get(*pos)?;
+        *pos += 1;
+        if shift >= 64 {
+            return None;
+        }
+        v |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+        shift += 7;
+    }
+}
+
+fn read_ld<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len = read_varint(buf, pos)? as usize;
+    let end = pos.checked_add(len)?;
+    let bytes = buf.get(*pos..end)?;
+    *pos = end;
+    Some(bytes)
+}
+
+pub(crate) fn decode_frame(buf: &[u8]) -> Option<Frame> {
+    let mut f = Frame::default();
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let tag = buf[pos];
+        pos += 1;
+        match tag {
+            0x08 => f.seq = read_varint(buf, &mut pos)?,
+            0x10 => f.log_id = read_varint(buf, &mut pos)?,
+            0x18 => f.service = read_varint(buf, &mut pos)? as i32,
+            0x20 => f.method = read_varint(buf, &mut pos)? as i32,
+            0x2a => {
+                let sub = read_ld(buf, &mut pos)?;
+                let mut key = String::new();
+                let mut val = String::new();
+                let mut p = 0usize;
+                while p < sub.len() {
+                    match sub[p] {
+                        0x0a => {
+                            p += 1;
+                            let b = read_ld(sub, &mut p)?;
+                            key = std::str::from_utf8(b).ok()?.to_string();
+                        }
+                        0x12 => {
+                            p += 1;
+                            let b = read_ld(sub, &mut p)?;
+                            val = std::str::from_utf8(b).ok()?.to_string();
+                        }
+                        t => {
+                            p += 1;
+                            skip_field(sub, t, &mut p)?;
+                        }
+                    }
+                }
+                f.headers.push((key, val));
+            }
+            0x32 | 0x3a | 0x4a => {
+                let _ = read_ld(buf, &mut pos)?;
+            }
+            0x42 => f.payload = read_ld(buf, &mut pos)?.to_vec(),
+            t => skip_field(buf, t, &mut pos)?,
+        }
+    }
+    Some(f)
+}
+
+fn skip_field(buf: &[u8], tag: u8, pos: &mut usize) -> Option<()> {
+    match tag & 0x07 {
+        0 => {
+            read_varint(buf, pos)?;
+        }
+        1 => {
+            *pos = pos.checked_add(8)?;
+            if *pos > buf.len() { return None; }
+        }
+        2 => {
+            read_ld(buf, pos)?;
+        }
+        5 => {
+            *pos = pos.checked_add(4)?;
+            if *pos > buf.len() { return None; }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Echoes an inbound frame with `biz_rt` added and the 200 acknowledgement payload.
+pub(crate) fn ack_frame(inbound: &Frame, biz_rt_ms: u64) -> Frame {
+    let mut headers = inbound.headers.clone();
+    headers.retain(|(k, _)| k != "biz_rt");
+    headers.push(("biz_rt".to_string(), biz_rt_ms.to_string()));
+    Frame {
+        seq: inbound.seq,
+        log_id: inbound.log_id,
+        service: inbound.service,
+        method: inbound.method,
+        headers,
+        payload: br#"{"code":200,"headers":null,"data":null}"#.to_vec(),
+    }
+}
+
+fn set_tcp_timeouts(stream: &mut tungstenite::stream::MaybeTlsStream<std::net::TcpStream>, read: Duration, write: Duration) {
+    use tungstenite::stream::MaybeTlsStream;
+    match stream {
+        MaybeTlsStream::Plain(tcp) => {
+            let _ = tcp.set_read_timeout(Some(read));
+            let _ = tcp.set_write_timeout(Some(write));
+        }
+        MaybeTlsStream::NativeTls(tls) => {
+            let tcp = tls.get_ref();
+            let _ = tcp.set_read_timeout(Some(read));
+            let _ = tcp.set_write_timeout(Some(write));
+        }
+        _ => {}
+    }
+}
+
+fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, tx: Sender<Evt>, stop: Arc<AtomicBool>) {
+    let mut chat_names: HashMap<String, String> = HashMap::new();
+    while !stop.load(Ordering::Acquire) {
+        if let Err(e) = ws_session(&agent, &app_id, &app_secret, &tx, &stop, &mut chat_names) {
+            if !stop.load(Ordering::Acquire) {
+                let _ = tx.send(Evt::Failed { context: "ws".into(), error: e });
+            }
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Best-effort display name for a chat discovered through an event (p2p chats are not
+/// returned by `GET /im/v1/chats` for a bot).
+fn lookup_chat_name(agent: &ureq::Agent, app_id: &str, app_secret: &str, chat_id: &str) -> Option<String> {
+    let v = call(agent, "POST", "/auth/v3/tenant_access_token/internal", "", Some(json!({"app_id": app_id, "app_secret": app_secret}))).ok()?;
+    let token = str_of(&v["tenant_access_token"]);
+    if token.is_empty() {
+        return None;
+    }
+    let c = call(agent, "GET", &format!("/im/v1/chats/{chat_id}"), &token, None).ok()?;
+    nonempty(str_of(&c["data"]["name"]))
+}
+
+/// Parses an `im.message.receive_v1` event payload into an [`Evt::Incoming`].
+pub(crate) fn parse_event_payload(payload: &[u8], chat_name: Option<String>) -> Option<Evt> {
+    let v: Value = serde_json::from_slice(payload).ok()?;
+    if str_of(&v["header"]["event_type"]) != "im.message.receive_v1" {
+        return None;
+    }
+    let ev = &v["event"];
+    let msg = &ev["message"];
+    let chat_id = str_of(&msg["chat_id"]);
+    let sender_id = str_of(&ev["sender"]["sender_id"]["open_id"]);
+    if chat_id.is_empty() || sender_id.is_empty() {
+        return None;
+    }
+    let msg_type = str_of(&msg["message_type"]);
+    let content = str_of(&msg["content"]);
+    let create_time = match &msg["create_time"] {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let item = json!({
+        "message_id": str_of(&msg["message_id"]),
+        "msg_type": msg_type,
+        "create_time": create_time,
+        "sender": { "id": sender_id, "sender_type": "user" },
+        "body": { "content": content },
+        "mentions": msg.get("mentions").cloned().unwrap_or(Value::Null),
+    });
+    let message = parse_message(&item, &chat_id, "", &HashMap::new());
+    Some(Evt::Incoming {
+        chat_id,
+        chat_type: str_of(&msg["chat_type"]),
+        sender_id,
+        message,
+        chat_name,
+    })
+}
+
+fn ws_session(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    tx: &Sender<Evt>,
+    stop: &AtomicBool,
+    chat_names: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    let v = call(
+        agent,
+        "POST",
+        "/callback/ws/endpoint",
+        "",
+        Some(json!({ "AppID": app_id, "AppSecret": app_secret })),
+    )?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let url = str_of(&data["URL"]);
+    if url.is_empty() {
+        return Err("长连接地址为空".to_string());
+    }
+    let ping_interval = data["ClientConfig"]["PingInterval"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .unwrap_or(120)
+        .min(300);
+    let service_id: i32 = url
+        .split_once("service_id=")
+        .and_then(|(_, rest)| rest.split(|c| c == '&' || c == '#').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let (mut socket, _resp) = tungstenite::connect(url.as_str()).map_err(|e| format!("连接长连接失败：{e}"))?;
+    let ping_gap = Duration::from_secs(ping_interval);
+    set_tcp_timeouts(socket.get_mut(), ping_gap * 2 + Duration::from_secs(5), Duration::from_secs(10));
+    socket
+        .send(tungstenite::Message::Binary(encode_frame(&Frame::ping(service_id))))
+        .map_err(|e| format!("发送 ping 失败：{e}"))?;
+    let mut next_ping = std::time::Instant::now() + ping_gap;
+    let mut fragments: HashMap<String, Vec<Option<Vec<u8>>>> = HashMap::new();
+
+    loop {
+        if stop.load(Ordering::Acquire) {
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        match socket.read() {
+            Ok(tungstenite::Message::Binary(buf)) => {
+                let Some(frame) = decode_frame(&buf) else { continue };
+                if frame.method == 0 {
+                    // Control: pong may carry a new ClientConfig (not needed beyond ping).
+                    continue;
+                }
+                if frame.method != 1 || frame.header("type") != Some("event") {
+                    continue;
+                }
+                let received_at = std::time::Instant::now();
+                let sum: usize = frame.header("sum").and_then(|s| s.parse().ok()).unwrap_or(1);
+                let seq: usize = frame.header("seq").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let message_id = frame.header("message_id").unwrap_or("").to_string();
+                let payload: Option<Vec<u8>> = if sum <= 1 {
+                    Some(frame.payload.clone())
+                } else {
+                    let mut combined: Option<Vec<u8>> = None;
+                    {
+                        let slots = fragments.entry(message_id.clone()).or_insert_with(|| vec![None; sum]);
+                        if slots.len() != sum {
+                            *slots = vec![None; sum];
+                        }
+                        if seq < sum {
+                            slots[seq] = Some(frame.payload.clone());
+                        }
+                        if slots.iter().all(Option::is_some) {
+                            let mut bytes = Vec::new();
+                            for slot in slots.iter().flatten() {
+                                bytes.extend_from_slice(slot);
+                            }
+                            combined = Some(bytes);
+                        }
+                    }
+                    if combined.is_some() {
+                        fragments.remove(&message_id);
+                    }
+                    combined
+                };
+                if let Some(payload) = payload {
+                    let ack = encode_frame(&ack_frame(&frame, received_at.elapsed().as_millis() as u64));
+                    let _ = socket.send(tungstenite::Message::Binary(ack));
+                    // Look up a display name once per newly seen chat before emitting.
+                    let event_chat_id = serde_json::from_slice::<Value>(&payload).ok().and_then(|v| {
+                        nonempty(str_of(&v["event"]["message"]["chat_id"]))
+                    });
+                    let name = event_chat_id.and_then(|cid| {
+                        if let Some(n) = chat_names.get(&cid) {
+                            return Some(n.clone());
+                        }
+                        let n = lookup_chat_name(agent, app_id, app_secret, &cid).unwrap_or_default();
+                        chat_names.insert(cid, n.clone());
+                        Some(n)
+                    });
+                    if let Some(evt) = parse_event_payload(&payload, name) {
+                        let _ = tx.send(evt);
+                    }
+                }
+            }
+            Ok(tungstenite::Message::Ping(p)) => {
+                let _ = socket.send(tungstenite::Message::Pong(p));
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+            {
+                let now = std::time::Instant::now();
+                if now >= next_ping {
+                    socket
+                        .send(tungstenite::Message::Binary(encode_frame(&Frame::ping(service_id))))
+                        .map_err(|e| format!("发送 ping 失败：{e}"))?;
+                    next_ping = now + ping_gap;
+                }
+            }
+            Err(e) => return Err(format!("长连接读取失败：{e}")),
+        }
     }
 }
