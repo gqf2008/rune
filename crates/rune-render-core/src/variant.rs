@@ -39,9 +39,8 @@ const _: () = {
 
 /// Windfoil's WGSL: shader.wgsl with outline.wgsl's glyph branch, joined when Rune builds
 /// (`build.rs`, render/uber_wgsl.rs).
-pub fn windfoil_wgsl() -> &'static str {
-    super::uber_wgsl::windfoil()
-}
+#[cold] #[inline(never)]
+pub fn windfoil_wgsl() -> &'static str { super::uber_wgsl::windfoil() }
 
 /// Windfoil's fragment entry, which the subpixel variant renames for its own entry to call.
 const FS_ENTRY: &str = super::uber_wgsl::FS_ENTRY;
@@ -159,7 +158,7 @@ const _: () = {
 pub fn image_fast_wgsl() -> &'static str {
     #[cfg(any(feature = "uber-shaders", test))]
     rune_gpu::register_uber_shader_library();
-    super::uber_wgsl::IMAGE_FAST
+    super::uber_wgsl::image_fast()
 }
 
 /// Write-only flat opaque `Kind::Rect` WGSL (`src/shaders/rect_opaque.wgsl`).
@@ -167,12 +166,12 @@ pub fn image_fast_wgsl() -> &'static str {
 pub fn rect_opaque_wgsl() -> &'static str {
     #[cfg(any(feature = "uber-shaders", test))]
     rune_gpu::register_uber_shader_library();
-    super::uber_wgsl::RECT_OPAQUE
+    super::uber_wgsl::rect_opaque()
 }
 
 /// Fast solid and circular-rounded `Kind::Rect` WGSL (`src/shaders/rect_fast.wgsl`).
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", target_os = "macos", any(test, feature = "test-hooks")))]
-pub fn rect_fast_wgsl() -> &'static str { super::uber_wgsl::RECT_FAST }
+pub fn rect_fast_wgsl() -> &'static str { super::uber_wgsl::rect_fast() }
 
 /// Whether Vulkan pinned pipelines compile asynchronously for this adapter (hardware Vulkan on
 /// Android/Linux backed by `wgpu::PipelineCache`; skipped on CPU rasterizers and non-Vulkan).
@@ -222,6 +221,7 @@ const SUBPIXEL_OFF: &str = super::uber_wgsl::SUBPIXEL_OFF;
 /// The subpixel variant's WGSL: Windfoil's, with subpixel outline coverage and its fragment
 /// entry blending by a second output (or its pre-hashed `"b3:<64-hex>"` sentinel on lean direct
 /// native builds). Only this variant pays for the three coverages.
+#[cold] #[inline(never)]
 pub fn dual_wgsl() -> Option<String> {
     if let Some(sentinel) = super::uber_wgsl::dual_sentinel() {
         return Some(sentinel.to_owned());

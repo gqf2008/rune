@@ -35,6 +35,8 @@ mod support;
 #[cfg(test)]
 mod tests;
 mod wgsl;
+#[cfg(test)]
+mod wgsl_tests;
 
 pub use catalog::Choice;
 pub use catalog::Param;

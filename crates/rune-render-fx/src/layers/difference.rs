@@ -112,6 +112,14 @@ fn finish_blend(i: Out, out_c: vec4<f32>) -> vec4<f32> {
 }
 "#;
 
+#[cold] #[inline(never)]
+fn blend_math_wgsl() -> &'static str { core::hint::black_box(BLEND_MATH_WGSL) }
+
+#[cold] #[inline(never)]
+fn plain_source() -> String {
+    [crate::uber_wgsl::clip(), "\n", core::hint::black_box(PLAIN_HEAD_WGSL), "\n", blend_math_wgsl()].concat()
+}
+
 const BLEND_MATH_WGSL: &str = r#"
 fn overlay_ch(s: f32, sa: f32, d: f32, da: f32) -> f32 {
     var b: f32;
@@ -459,7 +467,7 @@ impl DifferencePipelines {
             let shaders = match &self.shader {
                 Some(existing) => existing.clone(),
                 None => {
-                    let wgsl = [crate::CLIP_WGSL, "\n", PLAIN_HEAD_WGSL, "\n", BLEND_MATH_WGSL].concat();
+                    let wgsl = plain_source();
                     crate::dxbc::Shaders::from_flat_wgsl(
                         device,
                         Some("backdrop blend layer composite"),

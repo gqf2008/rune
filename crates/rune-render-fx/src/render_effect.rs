@@ -217,7 +217,7 @@ impl RenderEffectPass {
             let shaders = match &self.shader {
                 Some(existing) => existing.clone(),
                 None => {
-                    let src = [crate::paint_shader::wgsl::COMMON_WGSL, "\n", wgsl::BODY_WGSL].concat();
+                    let src = wgsl::source();
                     crate::dxbc::Shaders::from_flat_wgsl(device, Some("render effect"), &src)
                 }
             };

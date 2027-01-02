@@ -194,9 +194,10 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 pub(crate) const FILTERED_WGSL: &str = crate::fx_wgsl::LAYER_FILTER;
 
 /// Complete WGSL source (`clip.wgsl` + [`FILTERED_WGSL`]) for filtered affine layer composites.
-#[inline]
+#[cold]
+#[inline(never)]
 pub fn filtered_source() -> String {
-    [crate::CLIP_WGSL, "\n", FILTERED_WGSL].concat()
+    [crate::uber_wgsl::clip(), "\n", core::hint::black_box(FILTERED_WGSL)].concat()
 }
 
 /// Safe `anisotropy_clamp` for a trilinear (`Linear`/`Linear`/`Linear`) layer mip sampler on

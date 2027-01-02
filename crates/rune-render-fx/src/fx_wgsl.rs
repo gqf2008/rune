@@ -108,22 +108,60 @@ pub(crate) const SHADER_SOURCES: [&str; 5] = [
     BACKDROP_COMPOSITE,
 ];
 
+// Per-pipeline `#[cold] #[inline(never)]` accessors keep each WGSL literal's relocation inside its
+// own function so `rune split --profile` can move unused effect shaders into cold chunks.
+// `black_box` stops LLVM IPSCCP from folding constant `&'static str` returns into callers under
+// fat LTO.
+
 /// Returns `body` unchanged on lean native builds (where it already holds a pre-hashed
 /// `"b3:<64-hex>"` sentinel covering `clip.wgsl` + `body`), or `clip.wgsl` + `body` otherwise.
-#[inline]
+#[cold]
+#[inline(never)]
 pub(crate) fn clip_with(body: &str) -> String {
     crate::uber_wgsl::lean_native_select!(
         lean => body.to_owned(),
-        full => [crate::CLIP_WGSL, "\n", body].concat(),
+        full => [crate::uber_wgsl::clip(), "\n", body].concat(),
     )
 }
 
+/// Gaussian layer-blur pass WGSL (`layer_blur.wgsl`).
+#[cold]
+#[inline(never)]
+pub(crate) fn layer_blur() -> &'static str {
+    core::hint::black_box(LAYER_BLUR)
+}
+
+/// Backdrop-blur pyramid down/up pass WGSL (`backdrop_blur.wgsl`).
+#[cold]
+#[inline(never)]
+pub(crate) fn backdrop_blur() -> &'static str {
+    core::hint::black_box(BACKDROP_BLUR)
+}
+
+/// Backdrop-blur composite body WGSL (`backdrop_composite.wgsl`).
+#[cold]
+#[inline(never)]
+pub(crate) fn backdrop_composite() -> &'static str {
+    core::hint::black_box(BACKDROP_COMPOSITE)
+}
+
 /// Batched blur-atlas pass WGSL (`blur_atlas.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn blur_atlas() -> &'static str {
-    BLUR_ATLAS
+    core::hint::black_box(BLUR_ATLAS)
+}
+
+#[cfg(any(feature = "uber-shaders", test))]
+#[cold]
+#[inline(never)]
+fn blur_atlas_composite_body() -> &'static str {
+    core::hint::black_box(BLUR_ATLAS_COMPOSITE)
 }
 
 /// Batched blur-atlas composite WGSL (`clip.wgsl` + `blur_atlas_composite.wgsl`).
+#[cold]
+#[inline(never)]
 pub fn blur_atlas_composite() -> &'static str {
     #[cfg(not(any(feature = "uber-shaders", test)))]
     {
@@ -132,11 +170,11 @@ pub fn blur_atlas_composite() -> &'static str {
     #[cfg(any(feature = "uber-shaders", test))]
     {
         crate::uber_wgsl::lean_native_select!(
-            lean => BLUR_ATLAS_COMPOSITE,
+            lean => blur_atlas_composite_body(),
             full => {
                 static BLUR_ATLAS_COMP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 BLUR_ATLAS_COMP
-                    .get_or_init(|| [crate::CLIP_WGSL, "\n", BLUR_ATLAS_COMPOSITE].concat())
+                    .get_or_init(|| [crate::uber_wgsl::clip(), "\n", blur_atlas_composite_body()].concat())
                     .as_str()
             },
         )

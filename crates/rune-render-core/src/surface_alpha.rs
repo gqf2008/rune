@@ -61,13 +61,13 @@ impl AlphaSurface {
                     // DX12 takes the bytecode regen_dxbc compiled from this WGSL; elsewhere, or when
                     // it's stale or refused, the WGSL compiles here.
                     let compile = || {
-                        let shaders = super::dxbc::Shaders::from_wgsl(device, Some("straight alpha"), WGSL);
+                        let shaders = super::dxbc::Shaders::from_wgsl(device, Some("straight alpha"), super::uber_wgsl::surface_alpha());
                         let pipeline = make(&shaders);
                         (shaders, pipeline)
                     };
                     #[cfg(target_os = "windows")]
                     {
-                        super::dxbc::surface_alpha(device, WGSL, &make).unwrap_or_else(compile)
+                        super::dxbc::surface_alpha(device, super::uber_wgsl::surface_alpha(), &make).unwrap_or_else(compile)
                     }
                     #[cfg(not(target_os = "windows"))]
                     {

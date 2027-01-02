@@ -166,18 +166,39 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 #[cfg(any(target_arch = "wasm32", all(any(all(target_vendor = "apple", feature = "metal-backend", not(feature = "metal-wgsl-compiler"), not(feature = "wgsl-compiler"), not(feature = "wgpu-metal-fallback")), all(target_os = "windows", not(feature = "wgsl-compiler")), all(any(target_os = "linux", target_os = "android"), not(feature = "wgsl-compiler"))), not(feature = "gles"), not(feature = "test-gpu-noop"), not(test), not(feature = "test-hooks"))))]
 const COMPOSITE_BODY_WGSL: &str = crate::fx_wgsl::SCROLL_FADE_BLUR_COMPOSITE_BODY;
 
+#[allow(dead_code, reason = "called only when lean_native_select! picks the full WGSL arm")]
+#[cold]
+#[inline(never)]
+fn progressive_gaussian() -> &'static str {
+    crate::uber_wgsl::lean_native_select!(
+        lean => "",
+        full => core::hint::black_box(PROGRESSIVE_GAUSSIAN_WGSL),
+    )
+}
+
 /// Complete WGSL source for Pass 1 (1D fade-axis blur).
+#[cold]
+#[inline(never)]
 pub fn pass1_source() -> String {
     crate::uber_wgsl::lean_native_select!(
-        lean => BLUR_PASS_BODY_WGSL.to_owned(),
-        full => [BLUR_PASS_BODY_WGSL, "\n", PROGRESSIVE_GAUSSIAN_WGSL].concat(),
+        lean => core::hint::black_box(BLUR_PASS_BODY_WGSL).to_owned(),
+        full => [core::hint::black_box(BLUR_PASS_BODY_WGSL), "\n", progressive_gaussian()].concat(),
     )
 }
 
 /// Complete WGSL source for Pass 2 (`clip.wgsl` + cross-axis blur + fade composite).
+#[cold]
+#[inline(never)]
 pub fn composite_source() -> String {
     crate::uber_wgsl::lean_native_select!(
-        lean => COMPOSITE_BODY_WGSL.to_owned(),
-        full => [crate::CLIP_WGSL, "\n", COMPOSITE_BODY_WGSL, "\n", PROGRESSIVE_GAUSSIAN_WGSL].concat(),
+        lean => core::hint::black_box(COMPOSITE_BODY_WGSL).to_owned(),
+        full => [
+            crate::uber_wgsl::clip(),
+            "\n",
+            core::hint::black_box(COMPOSITE_BODY_WGSL),
+            "\n",
+            progressive_gaussian(),
+        ]
+        .concat(),
     )
 }

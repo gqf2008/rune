@@ -9,24 +9,37 @@ use std::sync::OnceLock;
 use crate::FxBlend;
 use crate::pack::KINDS;
 
-// Crate-local copy of `crates/rune/src/shaders/clip.wgsl` (kept byte-identical by
-// `tests::clip_wgsl_matches_rune`) so `rune-fx` builds without reaching outside its crate root
-// under name-version vendoring (e.g. Nix `importCargoLock`) or `cargo package`, while keeping
-// `rune-fx` free of a runtime dependency on `rune`.
-#[cfg(not(all(any(all(target_vendor = "apple", feature = "metal-backend", not(feature = "metal-wgsl-compiler"), not(feature = "wgsl-compiler")), all(target_os = "windows", not(feature = "wgsl-compiler")), all(any(target_os = "linux", target_os = "android"), not(feature = "wgsl-compiler"))), not(test))))]
-pub(crate) const CLIP: &str = crate::wgsl::CLIP;
-#[cfg(not(all(any(all(target_vendor = "apple", feature = "metal-backend", not(feature = "metal-wgsl-compiler"), not(feature = "wgsl-compiler")), all(target_os = "windows", not(feature = "wgsl-compiler")), all(any(target_os = "linux", target_os = "android"), not(feature = "wgsl-compiler"))), not(test))))]
-pub(crate) const COMMON: &str = crate::wgsl::COMMON;
-pub(crate) const SOURCES: [(&str, &str); KINDS] = [
-    ("glow", crate::wgsl::GLOW),
-    ("pulse", crate::wgsl::PULSE),
-    ("electric", crate::wgsl::ELECTRIC),
-    ("fire", crate::wgsl::FIRE),
-    ("distort", crate::wgsl::DISTORT),
-    ("motion", crate::wgsl::MOTION),
-    ("extras", crate::wgsl::EXTRAS),
-    ("fill", crate::wgsl::FILL),
+/// Effect family labels in `kind` order, kept separate from the WGSL text so reading one label
+/// never pulls all eight shader literals into `main` via a shared `.rodata` table.
+pub(crate) const NAMES: [&str; KINDS] = [
+    "glow",
+    "pulse",
+    "electric",
+    "fire",
+    "distort",
+    "motion",
+    "extras",
+    "fill",
 ];
+
+const _: () = assert!(KINDS == 8);
+
+/// Returns the WGSL body (or lean-native `b3:` sentinel) for effect family `kind` through its own
+/// `#[cold] #[inline(never)]` accessor so `rune split --profile` leaves unused families in cold
+/// chunks.
+pub(crate) fn source(kind: usize) -> &'static str {
+    debug_assert!(kind < KINDS);
+    match kind {
+        0 => crate::wgsl::glow(),
+        1 => crate::wgsl::pulse(),
+        2 => crate::wgsl::electric(),
+        3 => crate::wgsl::fire(),
+        4 => crate::wgsl::distort(),
+        5 => crate::wgsl::motion(),
+        6 => crate::wgsl::extras(),
+        _ => crate::wgsl::fill(),
+    }
+}
 
 pub(crate) const BLENDS: usize = 2;
 pub(crate) const WARM_SLOTS: usize = KINDS * BLENDS;
@@ -186,13 +199,14 @@ impl Pipes {
 
     fn module(&self, kind: usize) -> &rune_gpu::ShaderModule {
         self.modules[kind].get_or_init(|| {
-            let (name, src) = SOURCES[kind];
+            let name = NAMES[kind];
+            let src = source(kind);
             #[cfg(all(any(all(target_vendor = "apple", feature = "metal-backend", not(feature = "metal-wgsl-compiler"), not(feature = "wgsl-compiler")), all(target_os = "windows", not(feature = "wgsl-compiler")), all(any(target_os = "linux", target_os = "android"), not(feature = "wgsl-compiler"))), not(test)))]
             let source = std::borrow::Cow::Borrowed(src);
             #[cfg(not(all(any(all(target_vendor = "apple", feature = "metal-backend", not(feature = "metal-wgsl-compiler"), not(feature = "wgsl-compiler")), all(target_os = "windows", not(feature = "wgsl-compiler")), all(any(target_os = "linux", target_os = "android"), not(feature = "wgsl-compiler"))), not(test))))]
             // One exact-size allocation for the joined shader text, instead of `format!` regrowing
             // from zero capacity.
-            let source = std::borrow::Cow::Owned([CLIP, "\n", COMMON, "\n", src].concat());
+            let source = std::borrow::Cow::Owned([crate::wgsl::clip(), "\n", crate::wgsl::common(), "\n", src].concat());
             self.device.create_shader_module(rune_gpu::ShaderModuleDescriptor {
                 label: Some(name),
                 source: rune_gpu::ShaderSource::Wgsl(source),
@@ -203,7 +217,7 @@ impl Pipes {
     fn build(&self, kind: usize, blend: usize, format: rune_gpu::TextureFormat) -> rune_gpu::RenderPipeline {
         let module = self.module(kind);
         self.device.create_render_pipeline(&rune_gpu::RenderPipelineDescriptor {
-            label: Some(SOURCES[kind].0),
+            label: Some(NAMES[kind]),
             layout: Some(&self.layout),
             vertex: rune_gpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: rune_gpu::PrimitiveState { topology: rune_gpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
@@ -228,7 +242,7 @@ pub(crate) struct Passes<const N: usize> {
     layout: rune_gpu::PipelineLayout,
     cache: Option<rune_gpu::PipelineCache>,
     label: &'static str,
-    source: &'static str,
+    source: fn() -> &'static str,
     entries: [&'static str; N],
     format: rune_gpu::TextureFormat,
     built: OnceLock<[rune_gpu::RenderPipeline; N]>,
@@ -239,7 +253,7 @@ impl<const N: usize> Passes<N> {
         device: &rune_gpu::Device,
         layout: rune_gpu::PipelineLayout,
         label: &'static str,
-        source: &'static str,
+        source: fn() -> &'static str,
         entries: [&'static str; N],
         format: rune_gpu::TextureFormat,
         cache: Option<rune_gpu::PipelineCache>,
@@ -253,7 +267,7 @@ impl<const N: usize> Passes<N> {
 
     pub(crate) fn get(&self) -> &[rune_gpu::RenderPipeline; N] {
         self.built.get_or_init(|| {
-            let module = self.device.create_shader_module(rune_gpu::ShaderModuleDescriptor { label: Some(self.label), source: rune_gpu::ShaderSource::Wgsl(self.source.into()) });
+            let module = self.device.create_shader_module(rune_gpu::ShaderModuleDescriptor { label: Some(self.label), source: rune_gpu::ShaderSource::Wgsl((self.source)().into()) });
             let slots: [OnceLock<rune_gpu::RenderPipeline>; N] = std::array::from_fn(|_| OnceLock::new());
             let indices: [usize; N] = std::array::from_fn(|i| i);
             in_parallel(&indices, |&i| {

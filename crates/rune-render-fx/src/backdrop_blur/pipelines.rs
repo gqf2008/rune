@@ -132,14 +132,14 @@ impl WarmedBackdropBlur {
                 // DX12 takes the bytecode regen_dxbc compiled from this WGSL; elsewhere, or when it's stale or
                 // refused, the WGSL compiles here.
                 #[cfg(target_os = "windows")]
-                let precompiled = crate::dxbc::backdrop_blur(device, BLUR_WGSL, |m| (pass(&m[0], &m[1], "fs_down"), pass(&m[0], &m[2], "fs_up")));
+                let precompiled = crate::dxbc::backdrop_blur(device, crate::fx_wgsl::backdrop_blur(), |m| (pass(&m[0], &m[1], "fs_down"), pass(&m[0], &m[2], "fs_up")));
                 #[cfg(not(target_os = "windows"))]
                 let precompiled = None;
                 #[allow(clippy::unnecessary_literal_unwrap, reason = "off Windows there is no precompiled bytecode, so the option is a literal None")]
                 let (down, up) = precompiled.unwrap_or_else(|| {
                     let shader = device.create_shader_module(rune_gpu::ShaderModuleDescriptor {
                         label: Some("backdrop blur"),
-                        source: rune_gpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
+                        source: rune_gpu::ShaderSource::Wgsl(crate::fx_wgsl::backdrop_blur().into()),
                     });
                     (pass(&shader, &shader, "fs_down"), pass(&shader, &shader, "fs_up"))
                 });

@@ -107,3 +107,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return c * u.params1.x;
 }
 "#;
+
+#[cold]
+#[inline(never)]
+pub(super) fn source() -> String {
+    [crate::paint_shader::wgsl::common_wgsl(), "\n", core::hint::black_box(BODY_WGSL)].concat()
+}

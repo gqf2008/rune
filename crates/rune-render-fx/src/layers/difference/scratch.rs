@@ -8,7 +8,13 @@
 
 use super::super::scroll_fade_blur::scissor_for_rect_bounded;
 use super::super::*;
-use super::{BLEND_MATH_WGSL, fragment_entry};
+use super::{blend_math_wgsl, fragment_entry};
+
+#[cold]
+#[inline(never)]
+fn scratch_source() -> String {
+    [core::hint::black_box(SCRATCH_HEAD_WGSL), "\n", blend_math_wgsl()].concat()
+}
 
 const SCRATCH_HEAD_WGSL: &str = r#"
 @group(0) @binding(3) var<uniform> projection: vec4<f32>;
@@ -138,7 +144,7 @@ impl ScratchState {
             let shaders = match &self.shader {
                 Some(existing) => existing.clone(),
                 None => {
-                    let wgsl = [SCRATCH_HEAD_WGSL, "\n", BLEND_MATH_WGSL].concat();
+                    let wgsl = scratch_source();
                     crate::dxbc::Shaders::from_flat_wgsl(
                         device,
                         Some("backdrop blend scratch composite"),

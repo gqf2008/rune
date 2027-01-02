@@ -981,7 +981,7 @@ impl Renderer {
     #[cfg(target_os = "windows")]
     #[doc(hidden)]
     pub fn make_image_fast(&self, device: &rune_gpu::Device) {
-        let shader = dxbc::Shaders::from_wgsl(device, Some("image fast"), uber_wgsl::IMAGE_FAST);
+        let shader = dxbc::Shaders::from_wgsl(device, Some("image fast"), uber_wgsl::image_fast());
         drop(Self::pipeline_with(
             device,
             &self.layout,

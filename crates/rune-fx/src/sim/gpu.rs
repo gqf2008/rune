@@ -2,7 +2,7 @@
 
 use super::clock::{Scheduled, SimClock, step_time};
 use super::layout::{Claim, ResizeSettle};
-use super::{FIRESIM_WGSL, JACOBI, PIPELINE_COUNT, SLOT, SLOTS, SimUniform, WARMUP_STEPS};
+use super::{JACOBI, PIPELINE_COUNT, SLOT, SLOTS, SimUniform, WARMUP_STEPS};
 
 const CURL: usize = 0;
 const FORCES: usize = 1;
@@ -272,7 +272,7 @@ pub(super) fn create_pipelines(
     });
     let module = device.create_shader_module(rune_gpu::ShaderModuleDescriptor {
         label: Some("fx firesim"),
-        source: rune_gpu::ShaderSource::Wgsl(FIRESIM_WGSL.into()),
+        source: rune_gpu::ShaderSource::Wgsl(crate::wgsl::firesim().into()),
     });
     let pipe = |entry: &'static str| {
         device.create_compute_pipeline(&rune_gpu::ComputePipelineDescriptor {

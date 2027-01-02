@@ -9,7 +9,7 @@ use super::encode::{
     SlabAction, SlabRegion, packed_drop_shadow_strides, packed_uniform_layout, plan_combined_slab,
 };
 use super::{
-    ALPHA_BLUR_WGSL, DropShadowBlurUniforms, DropShadowCompositeUniforms,
+    DropShadowBlurUniforms, DropShadowCompositeUniforms,
     MAX_DROP_SHADOW_BLUR_SLOTS, composite_source,
 };
 use crate::{BlendMode, blend_mode_state, metallib, pipelines::cache};
@@ -151,7 +151,7 @@ pub(crate) fn compile_blur_wgsl_now(device: &rune_gpu::Device) {
         immediate_size: 0,
     });
     let shaders =
-        crate::dxbc::Shaders::from_effect_wgsl(device, Some("drop shadow alpha blur"), ALPHA_BLUR_WGSL);
+        crate::dxbc::Shaders::from_effect_wgsl(device, Some("drop shadow alpha blur"), super::wgsl::alpha_blur_source());
     let _ = shaders.create_render_pipeline(
         device,
         &crate::dxbc::RenderPipelineSpec {
@@ -412,7 +412,7 @@ impl DropShadowPipelines {
             return;
         }
         #[cfg(target_os = "windows")]
-        let precompiled = crate::dxbc::drop_shadow_alpha_blur(device, ALPHA_BLUR_WGSL);
+        let precompiled = crate::dxbc::drop_shadow_alpha_blur(device, super::wgsl::alpha_blur_source());
         #[cfg(not(target_os = "windows"))]
         let precompiled: Option<crate::dxbc::Shaders> = None;
         #[cfg(target_os = "windows")]
@@ -424,7 +424,7 @@ impl DropShadowPipelines {
             reason = "off Windows there is no precompiled bytecode, so the option is a literal None"
         )]
         let shaders = precompiled.unwrap_or_else(|| {
-            crate::dxbc::Shaders::from_effect_wgsl(device, Some("drop shadow alpha blur"), ALPHA_BLUR_WGSL)
+            crate::dxbc::Shaders::from_effect_wgsl(device, Some("drop shadow alpha blur"), super::wgsl::alpha_blur_source())
         });
         self.blur_shader = Some(shaders);
     }
@@ -477,7 +477,7 @@ impl DropShadowPipelines {
             self.blur_shader = Some(crate::dxbc::Shaders::from_effect_wgsl(
                 device,
                 Some("drop shadow alpha blur"),
-                ALPHA_BLUR_WGSL,
+                super::wgsl::alpha_blur_source(),
             ));
             self.blur_precompiled = false;
         }
