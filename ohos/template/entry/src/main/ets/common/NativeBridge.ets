@@ -73,6 +73,23 @@ export class NativeBridge {
     }
   }
 
+  /**
+   * Ask the running Rune app to handle a system back press (pop a page, close a
+   * chat or overlay). Returns true when the app consumed it; false lets the
+   * system background the app.
+   */
+  static backPressed(): boolean {
+    if (!NativeBridge.isReady()) {
+      return false;
+    }
+    try {
+      return runeNapi.backPressed() === 1;
+    } catch (err) {
+      console.error(`[NativeBridge] backPressed failed: ${JSON.stringify(err)}`);
+      return false;
+    }
+  }
+
   /** Commit composed IME text (UTF-8 string) to Rust. */
   static sendImeText(text: string): void {
     if (!NativeBridge.isReady() || text.length === 0) {

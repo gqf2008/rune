@@ -29,6 +29,28 @@ pub unsafe extern "C" fn rune_ohos_key_event(code: i32, pressed: i32) -> i32 {
     }
 }
 
+/// Delivers a committed system back gesture to the running app's `on_back_gesture` handlers.
+/// Returns `1` when the app consumed it (system back should not background the app), `0` when
+/// unhandled (or no host is attached).
+///
+/// # Safety
+/// Must be called on the ArkUI UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rune_ohos_back_pressed() -> i32 {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        with_ohos_host(|host| host.back_pressed())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    if handled {
+        wake_ohos_host_now();
+        1
+    } else {
+        0
+    }
+}
+
 /// # Safety
 /// Must be called on the ArkUI UI thread; `x` and `y` are viewport points relative to XComponent.
 #[unsafe(no_mangle)]

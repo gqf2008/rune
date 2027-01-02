@@ -44,6 +44,7 @@ void rune_ohos_set_wake_callback(uintptr_t cb);
 void rune_ohos_set_dark_mode(int32_t dark);
 int32_t rune_ohos_key_event(int32_t code, int32_t pressed);
 int32_t rune_ohos_mouse_event(int32_t action, int32_t button, float x, float y);
+int32_t rune_ohos_back_pressed();
 int32_t rune_ohos_axis_event(float x, float y, double vertical, double horizontal);
 // Optional app-level status-bar style hook (weak so generic apps need not export it).
 __attribute__((weak)) uint64_t rune_ohos_app_status_bar_style();
@@ -610,6 +611,14 @@ napi_value NapiOnForeground(napi_env env, napi_callback_info info) {
     return MakeUndefined(env);
 }
 
+napi_value NapiBackPressed(napi_env env, napi_callback_info info) {
+    (void)info;
+    int32_t handled = rune_ohos_back_pressed();
+    napi_value out = nullptr;
+    napi_create_int32(env, handled, &out);
+    return out;
+}
+
 napi_value NapiSetSurfaceOrigin(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2] = {nullptr, nullptr};
@@ -1081,6 +1090,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         Prop("setDensity", NapiSetDensity),
         Prop("onBackground", NapiOnBackground),
         Prop("onForeground", NapiOnForeground),
+        Prop("backPressed", NapiBackPressed),
         Prop("sendImeText", NapiSendImeText),
         Prop("setImeComposing", NapiSetImeComposing),
         Prop("deleteSurrounding", NapiDeleteSurrounding),

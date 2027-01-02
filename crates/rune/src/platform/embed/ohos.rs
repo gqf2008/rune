@@ -449,6 +449,17 @@ impl OhosLayerHost {
         self.rt.key(ev);
     }
 
+    /// Dispatches a committed system back gesture to the app's back handlers (topmost
+    /// `El::on_back_gesture` first, then `App::on_back_gesture`) and returns whether any
+    /// handler consumed it. An unhandled back returns `false` so the OS can background the app.
+    pub(crate) fn back_pressed(&mut self) -> bool {
+        let mut handled = false;
+        self.rt.with_driver(&mut |core: &mut RuntimeCore, app: &mut dyn AppDriver| {
+            handled = core.back_gesture(app, crate::BackGestureEvent::Committed);
+        });
+        handled
+    }
+
     pub(crate) fn ime(&mut self, ev: Ime) {
         self.rt.ime(ev);
     }

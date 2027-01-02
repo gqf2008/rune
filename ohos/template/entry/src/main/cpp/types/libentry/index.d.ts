@@ -12,6 +12,8 @@ export interface RuneNapiModule {
   onBackground(): void;
   /** Resume native vsync frame callbacks. */
   onForeground(): void;
+  /** Ask the Rune app to handle a system back press; 1 when consumed, 0 to let the system background the app. */
+  backPressed(): number;
   /** Commit UTF-8 IME text to Rust. */
   sendImeText(text: string): void;
   /** Set/clear UTF-8 IME composing string in Rust. */

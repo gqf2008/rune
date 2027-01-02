@@ -152,6 +152,12 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, 'onForeground');
   }
 
+  onBackPressed(): boolean {
+    const handled = NativeBridge.backPressed();
+    hilog.info(DOMAIN, TAG, `onBackPressed handled=${handled}`);
+    return handled;
+  }
+
   onConfigurationUpdate(newConfig: Configuration): void {
     const isDark = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     NativeBridge.setDarkMode(isDark);
