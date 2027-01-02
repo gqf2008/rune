@@ -932,5 +932,52 @@ fn gpu_rect_fast_and_image_fast_core_rim_matches_full_and_uses_core() {
         assert!(core_px > 4_000, "{format:?}: expected rounded-clipped image to take core path, got {core_px}");
         let sp_core_px = count_magenta_in(&i_mark, 160, 12, 292, 120);
         assert!(sp_core_px > 4_000, "{format:?}: expected spatial-node image to take core path, got {sp_core_px}");
+
+        // Scrolled (`offset.y = -40`) rounded-clipped opaque + non-opaque premultiplied images must
+        // match the general uber shader across both core and rim (#13930).
+        let scroll_nodes = [
+            rune_paint::SpatialNode::IDENTITY,
+            rune_paint::SpatialNode {
+                offset: [0.0, -40.0],
+                opacity: 0.8,
+                clip: [0.0, 20.0, 320.0, 180.0],
+                ..rune_paint::SpatialNode::IDENTITY
+            },
+        ];
+        let mut sfade = [0u32; 4];
+        let sclip_a = [12.0, 52.0, 140.0, 156.0];
+        let sclip_b = [160.0, 52.0, 288.0, 156.0];
+        sfade[3] = pack_clip_radii(sclip_a, [6.0; 4]);
+        let pm_only = shader_consts::IMAGE_FLAG_PREMULTIPLIED as f32;
+        let scroll_scene = vec![
+            Instance {
+                rect: [12.0, 52.0, 128.0, 104.0], radii: [6.0; 4], fill: [0.0, 0.0, 0.0, 1.0],
+                params: [placed.page as f32, KIND_IMAGE, flags, 1.0], uv, clip: sclip_a, fade: sfade,
+                ..Instance::zeroed()
+            }.with_spatial_id(1),
+            Instance {
+                rect: [160.0, 52.0, 128.0, 104.0], radii: [6.0; 4], fill: [0.0, 0.0, 0.0, 1.0],
+                params: [placed.page as f32, KIND_IMAGE, pm_only, 1.0], uv, clip: sclip_b, fade: sfade,
+                ..Instance::zeroed()
+            }.with_spatial_id(1),
+        ];
+        let mut draw_scroll = |use_fast: bool| {
+            ren.pinned = use_fast.then(|| {
+                let mut slots: Vec<Option<rune_gpu::RenderPipeline>> = (0..variant::PINNED_SLOTS).map(|_| None).collect();
+                slots[variant::PINNED_SLOT_IMAGE_FAST] = Some(ip_core.clone());
+                slots
+            });
+            ren.set_spatial_nodes(&scroll_nodes);
+            ren.prepare(device, queue, &mut text.atlas, &scroll_scene, (w, h));
+            let mut enc = device.create_command_encoder(&Default::default());
+            ren.draw(&mut enc, &tgt.view, clear);
+            tgt.copy(&mut enc);
+            ren.submit(queue, enc);
+            tgt.read(device)
+        };
+        let fast_px = draw_scroll(true);
+        let uber_px = draw_scroll(false);
+        let max_diff = fast_px.iter().zip(&uber_px).map(|(&a, &b)| a.abs_diff(b)).max().unwrap_or(0);
+        assert!(max_diff <= 1, "{format:?}: scrolled image_fast drifted from uber by {max_diff} LSB");
     }
 }

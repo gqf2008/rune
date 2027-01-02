@@ -10,9 +10,11 @@
 //
 // Drawn as a 14-vertex triangle strip (`FAST_SHAPE_VERTICES`): an 8-triangle rim runs the full
 // SDF/clip/spatial program, while a watertight 2-triangle interior core (where coverage is proven
-// full) skips spatial-node loads, rounded-corner SDFs, and clip checks for single-tap images
-// (opaque sRGB via `images_plain` and linear-blend via `images`) while keeping `shader.wgsl`'s
-// exact `i.pos.xy`-derived UV arithmetic (0 LSB).
+// full) skips rounded-corner SDFs and clip checks for single-tap images (opaque sRGB via
+// `images_plain` and linear-blend via `images`) while keeping `shader.wgsl`'s exact
+// `i.pos.xy`-derived UV arithmetic (0 LSB). Spatial-node offset, opacity, and hard clip are loaded
+// once in `vs` and forwarded as `f32` varyings so `fs` performs zero `spatial` UBO loads and uses
+// zero integer inter-stage varyings (avoiding legacy NVIDIA 470.xx Vulkan flat-integer corruption).
 
 struct Globals {
     viewport: vec2<f32>,
@@ -65,9 +67,11 @@ struct Out {
     // Unpacked non-negative clip corner radii clamped to clip half-size (valid when `img_meta.y > 0.5`).
     @location(5) @interpolate(flat) clip_radii: vec4<f32>,
     // `.x` = `fill.a` (opacity), `.y` = `1.0` when `fade.w != 0u` (rounded clip active),
-    // `.z` = `1.0` when `IMAGE_FLAG_OPAQUE` (bit 128) is set on `params.z`.
-    @location(6) @interpolate(flat) img_meta: vec3<f32>,
-    @location(7) @interpolate(flat) spatial_id: u32,
+    // `.z` = `1.0` when `IMAGE_FLAG_OPAQUE` (bit 128) is set on `params.z`,
+    // `.w` = `1.0` when a non-zero spatial node is active.
+    @location(6) @interpolate(flat) img_meta: vec4<f32>,
+    // Active spatial node's window-space hard clip (valid when `img_meta.w > 0.5`).
+    @location(7) @interpolate(flat) sp_clip: vec4<f32>,
     // `.x` = `0.0` rim, `1.0` core (`images_plain`), `2.0` core (`images`); `.y` = `spatial_a`;
     // `.zw` = `sp_off`.
     @location(8) @interpolate(flat) core: vec4<f32>,
@@ -236,8 +240,8 @@ fn vs(i: In) -> Out {
     o.uv_xform = vec4<f32>(lo_f, i.uv.zw);
     o.clip = i.clip;
     o.clip_radii = clip_r;
-    o.img_meta = vec3<f32>(i.fill.a, has_clip_r, is_opaque);
-    o.spatial_id = sid;
+    o.img_meta = vec4<f32>(i.fill.a, has_clip_r, is_opaque, select(0.0, 1.0, sid != 0u));
+    o.sp_clip = sp_clip;
     o.core = vec4<f32>(select(0.0, core_mode, has_core && i.vi >= 10u), sp_a, sp_off);
     return o;
 }
@@ -295,15 +299,14 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         return (col * i.img_meta.x) * i.core.y;
     }
     let screen_win = i.pos.xy + projection.xy;
-    var screen = screen_win;
+    let screen = screen_win - i.core.zw;
     var spatial_a = 1.0;
-    if (i.spatial_id != 0u) {
-        let sn = spatial.nodes[min(i.spatial_id, 255u)];
-        spatial_a = sn.opacity;
-        if (!(spatial_a > 0.0) || !(sn.clip.z > sn.clip.x && sn.clip.w > sn.clip.y)) {
+    if (i.img_meta.w > 0.5) {
+        spatial_a = i.core.y;
+        if (!(spatial_a > 0.0) || !(i.sp_clip.z > i.sp_clip.x && i.sp_clip.w > i.sp_clip.y)) {
             return vec4<f32>(0.0);
         }
-        let sh = vec4<f32>(screen_win - sn.clip.xy, sn.clip.zw - screen_win);
+        let sh = vec4<f32>(screen_win - i.sp_clip.xy, i.sp_clip.zw - screen_win);
         spatial_a *= clamp(sh.x + 0.5, 0.0, 1.0)
             * clamp(sh.y + 0.5, 0.0, 1.0)
             * clamp(sh.z + 0.5, 0.0, 1.0)
@@ -311,7 +314,6 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         if (!(spatial_a > 0.0)) {
             return vec4<f32>(0.0);
         }
-        screen = screen_win - sn.offset;
     }
     let d = sd_rounded_clamped(screen - (i.rect_half.xy + i.rect_half.zw), i.rect_half.zw, i.radii);
     let cov = clamp(0.5 - d, 0.0, 1.0);

@@ -210,6 +210,16 @@ impl Device {
         )
     }
 
+    #[inline]
+    fn needs_separate_entry_points(&self) -> bool {
+        let props = &self.0.shared.physical_properties;
+        needs_separate_entry_points(
+            props.vendor_id,
+            props.driver_version,
+            &self.0.shared.adapter_info,
+        )
+    }
+
     pub(super) fn create_shader_module_inner(&self, desc: ShaderModuleDescriptor<'_>) -> ShaderModule {
         let ShaderSource::Wgsl(src) = desc.source else {
             self.0.shared.error_hub.report_validation("unsupported ShaderSource variant on Vulkan");
@@ -226,7 +236,7 @@ impl Device {
         if !self.needs_builtin_spv_bypass()
             && let Some(words) = lookup_builtin_spv_with_constants(src, &[])
         {
-            if needs_separate_entry_points(self.0.shared.physical_properties.vendor_id)
+            if self.needs_separate_entry_points()
                 && has_multiple_entry_points(words)
             {
                 if let Err(msg) = check_spv_capabilities(
@@ -469,7 +479,7 @@ impl Device {
         stage: HookShaderStage,
         entry_point: Option<&str>,
     ) -> Result<CachedStage, VulkanError> {
-        if needs_separate_entry_points(self.0.shared.physical_properties.vendor_id)
+        if self.needs_separate_entry_points()
             && let Some((split, resolved)) =
                 extract_single_entry_point(words, spv_exec_model(stage), entry_point)
         {

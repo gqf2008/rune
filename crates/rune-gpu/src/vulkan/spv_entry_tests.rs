@@ -220,12 +220,46 @@ fn rejects_malformed_spirv_and_word_count_overflow_safely() {
 }
 
 #[test]
-fn separate_entry_points_gate_targets_android_qualcomm_only() {
-    use super::spv_entry::needs_separate_entry_points_for;
-    assert!(needs_separate_entry_points_for(QUALCOMM_VENDOR_ID, true));
-    assert!(!needs_separate_entry_points_for(QUALCOMM_VENDOR_ID, false));
-    assert!(!needs_separate_entry_points_for(0x10DE, true));
-    assert!(!needs_separate_entry_points_for(0x13B5, true));
+fn separate_entry_points_gate_targets_android_qualcomm_and_legacy_nvidia() {
+    use super::spv_entry::{
+        NVIDIA_MIN_MULTI_ENTRY_DRIVER_VERSION, needs_separate_entry_points,
+        needs_separate_entry_points_for,
+    };
+    use crate::present_policy::NVIDIA_VENDOR_ID;
+    use crate::{AdapterInfo, Backend, DeviceType};
+
+    let nv = |major: u32, minor: u32, patch: u32| (major << 22) | (minor << 14) | (patch << 6);
+    assert!(needs_separate_entry_points_for(QUALCOMM_VENDOR_ID, 0, false, true));
+    assert!(!needs_separate_entry_points_for(QUALCOMM_VENDOR_ID, 0, false, false));
+
+    // Legacy proprietary NVIDIA (< 495.44), including 470.256.02 (both masked and carried minor).
+    for ver in [nv(470, 0, 2), nv(471, 0, 2), nv(470, 82, 0), nv(495, 29, 5), NVIDIA_MIN_MULTI_ENTRY_DRIVER_VERSION - 1] {
+        assert!(needs_separate_entry_points_for(NVIDIA_VENDOR_ID, ver, false, false), "ver={ver:#x}");
+        assert!(needs_separate_entry_points_for(NVIDIA_VENDOR_ID, ver, false, true), "ver={ver:#x}");
+        // Mesa NVK is excluded even when its VK_MAKE_VERSION major (e.g. 25) is < 495.
+        assert!(!needs_separate_entry_points_for(NVIDIA_VENDOR_ID, ver, true, false), "nvk ver={ver:#x}");
+    }
+    // NVIDIA >= 495.44 and other vendors keep the shared multi-entry-point module path.
+    for ver in [NVIDIA_MIN_MULTI_ENTRY_DRIVER_VERSION, nv(495, 44, 0), nv(570, 124, 4)] {
+        assert!(!needs_separate_entry_points_for(NVIDIA_VENDOR_ID, ver, false, false), "ver={ver:#x}");
+        assert!(!needs_separate_entry_points_for(NVIDIA_VENDOR_ID, ver, false, true), "ver={ver:#x}");
+    }
+    for vendor in [0x13B5, 0x1002, 0x8086] {
+        assert!(!needs_separate_entry_points_for(vendor, 0, false, true));
+        assert!(!needs_separate_entry_points_for(vendor, 0, false, false));
+    }
+
+    let mut prop = AdapterInfo::new(DeviceType::DiscreteGpu, Backend::Vulkan);
+    prop.vendor = NVIDIA_VENDOR_ID;
+    prop.device = 0x1004;
+    prop.name = "NVIDIA GeForce GTX 780".into();
+    prop.driver = "Vulkan".into();
+    assert!(needs_separate_entry_points(NVIDIA_VENDOR_ID, nv(470, 0, 2), &prop));
+    assert!(!needs_separate_entry_points(NVIDIA_VENDOR_ID, nv(570, 124, 4), &prop));
+
+    let mut nvk = prop.clone();
+    nvk.name = "NVIDIA GeForce GTX 780 (NVK GK110)".into();
+    assert!(!needs_separate_entry_points(NVIDIA_VENDOR_ID, (25 << 22) | 1, &nvk));
 }
 
 #[test]
@@ -374,16 +408,30 @@ fn extract_single_entry_point_strips_other_stage_and_colliding_locations() {
 fn extract_single_entry_point_splits_builtin_flat_archive_without_location_collisions() {
     use rune_core::{HashMap, HashSet};
     use super::spv_entry::{extract_single_entry_point, has_multiple_entry_points};
-    use crate::builtin_spv::{lookup_builtin_spv_key, spv_table};
+    use crate::builtin_spv::{
+        lookup_builtin_spv_key, register_effects_spv_library, register_uber_spv_library, spv_table,
+    };
 
     const OP_VARIABLE: u16 = 59;
     const OP_DECORATE: u16 = 71;
     const DEC_LOCATION: u32 = 30;
     const DEC_INDEX: u32 = 32;
 
-    for entry in spv_table::FLAT_ENTRIES {
-        let words = lookup_builtin_spv_key(entry.key).expect("flat SPV entry must resolve");
-        assert!(has_multiple_entry_points(words), "expected multi-entry flat SPV {}", entry.key);
+    register_uber_spv_library();
+    register_effects_spv_library();
+    let all_entries = spv_table::FLAT_ENTRIES
+        .iter()
+        .map(|e| (e, true))
+        .chain(spv_table::UBER_ENTRIES.iter().map(|e| (e, false)))
+        .chain(spv_table::EFFECTS_ENTRIES.iter().map(|e| (e, false)));
+    let mut split_modules = 0usize;
+    for (entry, require_multi) in all_entries {
+        let words = lookup_builtin_spv_key(entry.key).expect("builtin SPV entry must resolve");
+        if !has_multiple_entry_points(words) {
+            assert!(!require_multi, "expected multi-entry flat SPV {}", entry.key);
+            continue;
+        }
+        split_modules += 1;
         for (exec_model, _fid, name, _iface) in parse_entries(words) {
             let (split, resolved) =
                 extract_single_entry_point(words, exec_model, Some(&name))
@@ -424,6 +472,7 @@ fn extract_single_entry_point_splits_builtin_flat_archive_without_location_colli
             }
         }
     }
+    assert!(split_modules > spv_table::FLAT_ENTRIES.len(), "expected multi-entry uber/effects SPV modules");
 }
 
 #[test]

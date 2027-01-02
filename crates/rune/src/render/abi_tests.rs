@@ -907,6 +907,23 @@ fn wgsl_generated_constants_match_naga_ir() {
         ("rect", sc::ATTR_RECT_LOC), ("radii", sc::ATTR_RADII_LOC), ("fill", sc::ATTR_FILL_LOC),
         ("params", sc::ATTR_PARAMS_LOC), ("uv", sc::ATTR_UV_LOC), ("clip", sc::ATTR_CLIP_LOC), ("fade", sc::ATTR_FADE_LOC),
     ]);
+    // `image_fast.wgsl` must forward spatial-node state as `f32` varyings (no integer inter-stage
+    // varyings and no fragment-stage `spatial.nodes` load) so legacy NVIDIA 470.xx Vulkan drivers
+    // cannot zero `spatial_id` on the rim or non-opaque path (#13930).
+    let img_fast_out = struct_layout(&img_fast, "Out").expect("image_fast: no Out");
+    for member in &img_fast_out.fields {
+        if matches!(member.binding, Some(FieldBinding::Location { .. })) {
+            assert!(
+                matches!(member.ty, Type::Scalar(rune_wgsl::Scalar::F32) | Type::Vec(_, rune_wgsl::Scalar::F32)),
+                "image_fast: Out.{} must be f32/vecN<f32>, got {:?}",
+                member.name,
+                member.ty,
+            );
+        }
+    }
+    let img_fast_src = variant::image_fast_wgsl();
+    let (_, img_fast_fs) = img_fast_src.split_once("@fragment").expect("image_fast @fragment");
+    assert!(!img_fast_fs.contains("spatial.nodes"), "image_fast fs must not load spatial.nodes");
 }
 
 /// Bit-exact Rust mirror of `unpack_f16` / `unpack_f16x2` in `clip.wgsl` and `video.wgsl`, checked against
