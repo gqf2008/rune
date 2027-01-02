@@ -173,8 +173,14 @@ devecocli install -r entry/build/default/outputs/default/entry-default-signed.ha
 rune_ohos_feishu/
 ├─ Cargo.toml
 ├─ src/
-│  ├─ lib.rs          # App 状态机：登录/主界面、Tab/Page/Panel、事件轮询、演示定时器、返回处理
+│  ├─ lib.rs          # App 状态（State）、Tab/Page/Panel、轮询、演示定时器、返回处理、App 装配
+│  ├─ session.rs      # 账号会话：Bot / 设备流登录、切换已保存 bot、退出登录、登录页与主界面切换
+│  ├─ events.rs       # 把后台线程事件（Evt）应用到 State
+│  ├─ errors.rs       # 开放平台错误的用户可读文案
 │  ├─ api.rs          # 飞书开放平台 HTTP 客户端（后台线程 + mpsc）：认证、会话、消息、发送、通讯录
+│  ├─ oauth.rs        # 用户身份 OAuth：刷新令牌、设备授权流程（RFC 8628）
+│  ├─ ws.rs           # 飞书事件长连接（WebSocket + pbbp2.Frame）与事件会话本地缓存
+│  ├─ messages.rs     # 消息载荷解析：富文本展平、卡片摘要、消息项
 │  ├─ model.rs        # Chat / Message / Contact / Department / UserProfile / MsgKind
 │  ├─ demo.rs         # 演示会话、消息、联系人、部门与自动回复
 │  ├─ mock_data.rs    # 工作台应用、云文档、日程、审批、任务示例数据
@@ -183,7 +189,7 @@ rune_ohos_feishu/
 │  ├─ theme.rs / icons.rs
 │  ├─ ui/             # mod.rs、login.rs、chats.rs、chat.rs、contacts.rs、workspace.rs、me.rs、
 │  │                  # overlays.rs、pages.rs、common.rs
-│  ├─ tests.rs        # 单测：消息解析、富文本展平、卡片摘要、演示数据一致性、配色
+│  ├─ tests.rs        # 单测：消息解析、富文本展平、卡片摘要、长连接帧编解码、设备流解析、错误文案、演示数据
 │  └─ bin/feishu-host.rs
 └─ scripts/           # ohos_cross.py、setup_ohos_perl_shim.sh
 ```

@@ -91,7 +91,7 @@ impl State {
         self.login_busy = true;
         self.device_prompt = None;
         self.pending_login = Some(PendingLogin::OAuth { app_id: app_id.clone(), app_secret: app_secret.clone() });
-        self.api.send(Cmd::DeviceStart { app_id, app_secret, scope: api::DEVICE_SCOPE.to_string() });
+        self.api.send(Cmd::DeviceStart { app_id, app_secret, scope: crate::oauth::DEVICE_SCOPE.to_string() });
         tx.wake_after(Duration::from_millis(250));
     }
 

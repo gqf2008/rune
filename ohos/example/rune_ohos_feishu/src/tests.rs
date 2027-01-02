@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use crate::api::{flatten_post, parse_message};
+use crate::messages::{flatten_post, parse_message};
 use crate::model::{MsgKind, preview_for};
 
 #[test]
@@ -131,8 +131,8 @@ fn unhex(s: &str) -> Vec<u8> {
 
 #[test]
 fn encodes_ping_frame_vector() {
-    let frame = crate::api::Frame::ping(7);
-    assert_eq!(hex(&crate::api::encode_frame(&frame)), "08001000180720002a0c0a0474797065120470696e6732003a004a00");
+    let frame = crate::ws::Frame::ping(7);
+    assert_eq!(hex(&crate::ws::encode_frame(&frame)), "08001000180720002a0c0a0474797065120470696e6732003a004a00");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn decodes_data_frame_and_encodes_ack_vector() {
         "08ac021001180720012a0d0a047479706512056576656e742a100a0a6d6573736167655f696412026d31",
         "2a080a0373756d1201312a080a037365711201302a0e0a0874726163655f69641202743142027b7d"
     );
-    let frame = crate::api::decode_frame(&unhex(&v2)).expect("frame");
+    let frame = crate::ws::decode_frame(&unhex(&v2)).expect("frame");
     assert_eq!(frame.seq, 300);
     assert_eq!(frame.log_id, 1);
     assert_eq!(frame.service, 7);
@@ -150,7 +150,7 @@ fn decodes_data_frame_and_encodes_ack_vector() {
     assert_eq!(frame.header("type"), Some("event"));
     assert_eq!(frame.header("message_id"), Some("m1"));
     assert_eq!(frame.payload, b"{}");
-    let ack = crate::api::ack_frame(&frame, 3);
+    let ack = crate::ws::ack_frame(&frame, 3);
     assert_eq!(ack.header("biz_rt"), Some("3"));
     let v3 = format!(
         "{}{}{}",
@@ -158,7 +158,7 @@ fn decodes_data_frame_and_encodes_ack_vector() {
         "2a080a0373756d1201312a080a037365711201302a0e0a0874726163655f696412027431",
         "2a0b0a0662697a5f727412013332003a0042277b22636f6465223a3230302c2268656164657273223a6e756c6c2c2264617461223a6e756c6c7d4a00"
     );
-    assert_eq!(hex(&crate::api::encode_frame(&ack)), v3);
+    assert_eq!(hex(&crate::ws::encode_frame(&ack)), v3);
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn parses_long_connection_message_event() {
             }
         }
     });
-    let evt = crate::api::parse_event_payload(payload.to_string().as_bytes(), Some("测试会话".into())).expect("event");
+    let evt = crate::ws::parse_event_payload(payload.to_string().as_bytes(), Some("测试会话".into())).expect("event");
     match evt {
         crate::api::Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name } => {
             assert_eq!(chat_id, "oc_p2p_bot");
@@ -192,14 +192,14 @@ fn parses_long_connection_message_event() {
         _ => panic!("unexpected event variant"),
     }
     let other = json!({ "header": { "event_type": "im.chat.member.bot.added_v1" }, "event": {} });
-    assert!(crate::api::parse_event_payload(other.to_string().as_bytes(), None).is_none());
+    assert!(crate::ws::parse_event_payload(other.to_string().as_bytes(), None).is_none());
 }
 
 #[test]
 fn decodes_frames_with_multibyte_tags_and_extended_fields() {
     let hexstr = "08bfdc9ce52410bcfabc8bfca4bcfb1818f681801020002a0c0a04747970651204706f6e672a0b0a0669735f61636b1201312a090a04636f64651201302a160a123a785f66726f6e746965725f6d73675f696412002a290a193a785f66726f6e746965725f6d73675f73656e645f74696d65120c646f306c64693861396137372a460a0b7472616365706172656e74123730302d36643933646134326636643632396439663863626637336462386664386339322d626463353838383131363137326365302d303132003a0042527b225265636f6e6e656374436f756e74223a2d312c225265636f6e6e656374496e74657276616c223a39302c225265636f6e6e6563744e6f6e6365223a32352c2250696e67496e74657276616c223a39307d4a353032313739383839303235343233326664626464633032303030663030363730303030303030303030303030303137343430393936521a66726f6e746965723b7374613d313739383839303235343233365a6a33373338333336353338363233363337333733393631363136363339333936323330363433303632363436333633333736353331333336333632333836313634363233343633333837633332333633303331333533383333376330316132643633366566396330303030600068007200a00100a80100b00100";
     let bytes = unhex(hexstr);
-    let frame = crate::api::decode_frame(&bytes).expect("extended frame");
+    let frame = crate::ws::decode_frame(&bytes).expect("extended frame");
     assert_eq!(frame.service, 33554678);
     assert_eq!(frame.method, 0);
     assert_eq!(frame.header("type"), Some("pong"));
@@ -223,8 +223,8 @@ fn app_sender_is_outgoing_even_with_own_open_id() {
 
 #[test]
 fn device_flow_helpers_parse_prompt_and_poll_states() {
-    use crate::api::{DevicePoll, parse_device_auth, parse_device_poll};
-    assert_eq!(crate::api::base64_encode(b"cli_abc:secret"), "Y2xpX2FiYzpzZWNyZXQ=");
+    use crate::oauth::{DevicePoll, parse_device_auth, parse_device_poll};
+    assert_eq!(crate::oauth::base64_encode(b"cli_abc:secret"), "Y2xpX2FiYzpzZWNyZXQ=");
     let auth = parse_device_auth(&json!({
         "device_code": "dc_1",
         "user_code": "ABCD-1234",

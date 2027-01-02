@@ -13,11 +13,14 @@ mod errors;
 mod events;
 mod icons;
 mod media;
+mod messages;
 mod mock_data;
 mod model;
+mod oauth;
 mod session;
 mod theme;
 mod ui;
+mod ws;
 
 #[cfg(test)]
 mod tests;
