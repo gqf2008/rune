@@ -349,6 +349,8 @@ tx_cold_fields! {
             window_aspect_ratio: Option<Option<(f32, f32)>>,
             /// `Tx::set_keep_awake`: requests keeping the display awake while this window is shown.
             keep_awake: Option<bool>,
+            /// `Tx::set_draw_while_covered`: requests keeping this window drawing while covered.
+            draw_while_covered: Option<bool>,
             /// `Tx::set_inhibit_shortcuts`: requests routing system shortcuts to this focused window.
             inhibit_shortcuts: Option<bool>,
             /// `Tx::set_system_chrome`: updates mobile system chrome (orientations, status bar, home indicator).

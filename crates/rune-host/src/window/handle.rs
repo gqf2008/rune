@@ -106,6 +106,7 @@ pub enum Attention {
     #[doc(hidden)] pub vanished: Mutex<Option<frame::VanishSnapshot>>,
     /// Requested keep-awake state (`0` = unset, `1` = false, `2` = true).
     #[doc(hidden)] pub keep_awake: std::sync::atomic::AtomicU8,
+    #[doc(hidden)] pub draw_while_covered: std::sync::atomic::AtomicU8,
     #[doc(hidden)] pub inhibit_shortcuts: std::sync::atomic::AtomicU8,
     /// Requested mobile system chrome (`0` = unset/default; bit 15 = seeded/set, bits 0..=12 = packed `SystemChrome`).
     #[doc(hidden)] pub system_chrome: std::sync::atomic::AtomicU16,

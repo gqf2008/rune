@@ -430,6 +430,7 @@ impl Host {
                     return;
                 }
                 let _ = self.recover_stale_macos_system_cover();
+                self.sync_draw_while_covered();
                 if self.life.uncovered() && !self.is_minimized_now() {
                     let _ = self.note_hidden_surface_shown();
                 }

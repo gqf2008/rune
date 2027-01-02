@@ -484,6 +484,13 @@ impl Tx {
     pub fn set_keep_awake(&mut self, keep_awake: bool) {
         self.cold_mut().keep_awake = Some(keep_awake);
     }
+    /// Requests (`true`) or stops (`false`) keeping this window live and drawing while completely
+    /// covered by other windows (default `false`; last call in a turn wins; retained across native
+    /// window recreation). Active on macOS for background window capture; minimized, hidden, and
+    /// app-hidden windows still rest. See [`App::draw_while_covered`](crate::App::draw_while_covered).
+    pub fn set_draw_while_covered(&mut self, draw: bool) {
+        self.cold_mut().draw_while_covered = Some(draw);
+    }
     /// Requests (`true`) or releases (`false`) system keyboard shortcut inhibition while this
     /// window is focused and visible (default `false`), overriding
     /// [`App::inhibit_shortcuts`](crate::App::inhibit_shortcuts).

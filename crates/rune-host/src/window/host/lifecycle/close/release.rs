@@ -68,7 +68,7 @@ impl Host {
         }
         self.reset_minimized_gpu();
         self.reset_hidden_surface();
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         self.reset_frame_hold();
         self.assert_no_live_frame_texture();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -210,7 +210,7 @@ impl Host {
             // tracing and Wayland idle inhibition settle before the surface drops, and surface,
             // compositor holds, and staging readbacks release before `strong_count` or polling.
             self.clear_trace();
-            self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+            self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
             if self.win.is_some() {
                 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
                 self.flush_wayland_external_links(None);

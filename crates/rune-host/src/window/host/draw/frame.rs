@@ -221,6 +221,8 @@ impl FrameHost for WindowFrame<'_> {
         if hidden || self.host.win.as_ref().is_some_and(|l| l.native.prime.presumes_at(gate_now)) {
             self.host.revoke_stall_present();
         }
+        #[cfg(target_os = "macos")]
+        let (want_covered, life_shown) = (self.host.draw_while_covered.requested(), self.host.life.shown());
         let Some(l) = self.host.win.as_mut() else {
             return Gate::Skip;
         };
@@ -233,17 +235,23 @@ impl FrameHost for WindowFrame<'_> {
         // Starting the display link for a window that isn't on screen would wait for a tick that
         // sleeping displays never send, and a running link holds back its timers (`wake_deadline`).
         #[cfg(target_os = "macos")]
-        if !hidden {
-            if !l.natively_occluded() {
-                l.native.prime.stop();
-            } else if !l.native.prime.presumes_at(gate_now) {
-                self.host.drain_momentum_pace();
-                self.host.meter.skipped();
-                self.state.frame_scope.end();
-                self.host.missed_frame(Missed::Occluded, false);
-                return Gate::Skip;
-            }
-        }
+        let covered_draw = !hidden && if !l.natively_occluded() {
+            l.native.prime.stop();
+            false
+        } else if crate::window::host::lifecycle::covered::macos_allows_covered_draw_win(want_covered, life_shown, l) {
+            l.native.prime.stop();
+            true
+        } else if !l.native.prime.presumes_at(gate_now) {
+            self.host.drain_momentum_pace();
+            self.host.meter.skipped();
+            self.state.frame_scope.end();
+            self.host.missed_frame(Missed::Occluded, false);
+            return Gate::Skip;
+        } else {
+            false
+        };
+        #[cfg(target_os = "macos")]
+        { self.state.covered_draw = covered_draw; }
         #[cfg(not(target_os = "windows"))]
         if self.host.app.rt_mut().take_urgent_frame() && !hidden {
             l.admit_urgent_frame();
@@ -257,6 +265,7 @@ impl FrameHost for WindowFrame<'_> {
         #[cfg(target_os = "macos")]
         let deferred = l.timer_frame.quiet()
             && !hidden
+            && !covered_draw
             && !self.resizing
             && !l.native.prime.presumes_at(gate_now)
             && !l.native.momentum_pace.has_pending()
@@ -271,10 +280,11 @@ impl FrameHost for WindowFrame<'_> {
         #[cfg(target_os = "macos")]
         let (target, urgent_admitted) = if hidden || deferred {
             (None, false)
-        } else if self.resizing {
+        } else if self.resizing || covered_draw {
             if let Some(pacing) = &mut l.native.pacing {
                 pacing.consume_urgent();
             }
+            if covered_draw { l.stop_pacing(); }
             (None, false)
         } else if l.native.pacing.is_some() {
             if l.native.prime.presumes_at(gate_now) && !l.paced() {
@@ -555,6 +565,13 @@ impl FrameHost for WindowFrame<'_> {
         let frame = {
             let _acquire = StageGuard::enter(FrameStage::Acquire);
             #[cfg(target_os = "macos")]
+            let ignore_occlusion = self.state.covered_draw
+                || crate::window::host::lifecycle::covered::macos_allows_covered_draw_win(
+                    self.host.draw_while_covered.requested(),
+                    self.host.life.shown(),
+                    l,
+                );
+            #[cfg(target_os = "macos")]
             let acquired = acquire_with_cause(
                 surface,
                 gpu,
@@ -562,6 +579,7 @@ impl FrameHost for WindowFrame<'_> {
                 l.surface_ok,
                 1,
                 &mut self.host.meter,
+                ignore_occlusion,
                 &mut self.state.timeout_cause,
             );
             #[cfg(not(target_os = "macos"))]
@@ -604,7 +622,7 @@ impl FrameHost for WindowFrame<'_> {
                 self.host.app.set_live_visible(true);
                 self.host.app.rt_mut().settle_reveal();
                 #[cfg(target_os = "macos")]
-                if l.native.pacing.is_none() && !self.host.pacing_waits {
+                if !self.state.covered_draw && l.native.pacing.is_none() && !self.host.pacing_waits {
                     l.native.pacing = crate::platform::display_link::DisplayLink::new(
                         &l.window,
                         self.host.frame_wake.clone(),

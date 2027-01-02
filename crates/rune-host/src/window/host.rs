@@ -239,6 +239,7 @@ use init::{HostInit, HostWaker};
     #[doc(hidden)] pub meter: SurfaceMeter,
     /// Before `win`: drops and releases the platform hold (including Wayland `zwp_idle_inhibitor_v1`) before `Win` drops.
     #[doc(hidden)] pub idle_inhibit: crate::platform::idle_inhibit::IdleInhibit,
+    pub(crate) draw_while_covered: lifecycle::covered::DrawWhileCovered,
     /// Before `win`: drops and releases any active shortcut grab, hook, tap, or Wayland inhibitor before `Win` drops.
     #[doc(hidden)] pub shortcuts_inhibit: crate::platform::shortcuts_inhibit::ShortcutsInhibit,
     /// Last `keyboard_layout_generation()` observed by this window once keycaps are read.
@@ -586,6 +587,7 @@ impl Host {
                 // While the window still shows its last frames.
                 trace.settle_presents(crate::frame::present_time::SETTLE);
                 self.idle_inhibit.release();
+                self.draw_while_covered.release();
                 self.release_shortcuts_inhibit();
                 self.finish_host();
                 return true;

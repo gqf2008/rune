@@ -71,7 +71,7 @@ impl Host {
             { w.native.prime.stop(); w.reset_launch_display(); w.native.dot_cycles.clear(); w.native.carets.clear(); }
         }
         self.secure_input.set(false);
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         if !self.closes() { return; }
         #[cfg(target_os = "windows")]
         self.on_resize_sync_event(crate::window::win32::resize_sync::Event::Destroy);
@@ -180,7 +180,7 @@ impl Host {
         self.ends_app = false;
         self.reset_minimized_gpu(); self.reset_hidden_surface();
         self.reset_frame_hold();
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         self.recover_wake.disconnect();
         self.secure_input.set(false);
         self.ime.clear();
@@ -357,7 +357,7 @@ impl Host {
         );
         if finished {
             self.recover_wake.disconnect();
-            self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+            self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
             self.reset_frame_hold();
             self.peer_guard = None;
             self.app.popup_cancel(&mut self.popup);
@@ -562,7 +562,7 @@ impl Host {
     /// whose surface can't be replaced does the same before `wind_down`
     /// (`Host::replace_lost_surface`).
     #[doc(hidden)] pub fn stop_showing(&mut self) {
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         self.recover_wake.disconnect();
         self.life.hide(crate::platform::reopen::stamp);
         self.shared.set_visible(false);

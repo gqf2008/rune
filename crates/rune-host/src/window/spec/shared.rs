@@ -74,6 +74,7 @@ pub struct SharedWindowSpec<S: 'static> {
     #[doc(hidden)] pub modifier_keys: Option<bool>,
     #[doc(hidden)] pub tab_visits_controls: Option<bool>,
     #[doc(hidden)] pub wheel_glide: Option<bool>,
+    #[doc(hidden)] pub draw_while_covered: bool,
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     #[doc(hidden)] pub window_backdrop: WindowBackdrop,
     #[doc(hidden)] pub srgb_blend: Option<bool>,
@@ -213,7 +214,7 @@ impl<S: 'static> SharedWindowSpec<S> {
             resize_edges: ResizeEdges::Auto,
             transient: TransientSpec::default(), chrome: crate::app::Chrome::DEFAULT, titlebar: None,
             color_scheme: None, in_window_popup_menus: None, modifier_keys: None, tab_visits_controls: None, wheel_glide: None,
-            inhibit_shortcuts: false, window_backdrop: WindowBackdrop::None,
+            draw_while_covered: false, inhibit_shortcuts: false, window_backdrop: WindowBackdrop::None,
             srgb_blend: None, font_smoothing: None, vsync: None, present_mode: None, retain_large_damage: None, layer_cache_budget: None, ambient_period: None,
             unfocused_period: None, rest_after: None, prewarm_shaders: None, resize_anchor: ResizeAnchor::TopLeft, aspect_ratio: None,
             fit_content_height: false, open_inactive: false, keep_running: false, keep_app_alive: false,
@@ -262,6 +263,8 @@ impl<S: 'static> SharedWindowSpec<S> {
         windows_window(options: WindowsWindowOptions) => windows_window;
         /// Configures this window's frame chrome, like [`App::chrome`](crate::App::chrome).
         chrome(chrome: crate::app::Chrome) => chrome;
+        /// Keep drawing while this window is covered by other windows, like [`App::draw_while_covered`](crate::App::draw_while_covered).
+        draw_while_covered(draw: bool) => draw_while_covered;
         /// Deliver system keyboard shortcuts to this window while focused, like [`App::inhibit_shortcuts`](crate::App::inhibit_shortcuts).
         inhibit_shortcuts(inhibit: bool) => inhibit_shortcuts;
         /// Sets the whole-window system backdrop material for this window.

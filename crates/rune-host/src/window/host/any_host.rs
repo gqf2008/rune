@@ -298,7 +298,7 @@ impl AnyHost for Host {
     fn keep_visible_during_quit_cleanup(&self) -> bool { self.app.keep_visible_during_quit_cleanup() }
     fn quit_cleanup_hook(&mut self, event_loop: &ActiveEventLoop, cleanup: crate::QuitCleanup) { self.in_turn(|h| h.quit_cleanup_hook_in_turn(event_loop, cleanup)) }
     fn vanish(&mut self) {
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         if let Some(w) = self.shown_win() {
             self.native_handle.capture_vanish_snapshot(|| {
                 crate::window::handle::frame::VanishSnapshot {

@@ -253,10 +253,11 @@ impl Host {
     #[doc(hidden)] pub fn shrink_macos_unseen_drawable(&mut self) {
         self.revoke_stall_present();
         if !self.life.shown() { return; }
-        let (launcher, covered) = (self.launcher(), self.life.covered());
+        let (launcher, covered, want_covered) = (self.launcher(), self.life.covered(), self.draw_while_covered.requested());
         let Some(l) = self.win.as_mut() else { return };
         l.native.system_cover_shrink_at = None;
-        let unseen = covered || l.minimized() || l.is_minimized_native() || (!l.native.prime.presumes() && l.natively_occluded());
+        let allow_covered = crate::window::host::lifecycle::covered::macos_allows_covered_draw_win(want_covered, true, l);
+        let unseen = covered || l.minimized() || l.is_minimized_native() || (!l.native.prime.presumes() && !allow_covered && l.natively_occluded());
         if !crate::window::surface::HiddenDrawable::should_shrink_unseen_window(
             launcher, l.surface_ok, (l.config.width, l.config.height), unseen,
         ) {

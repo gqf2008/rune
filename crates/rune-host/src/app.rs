@@ -272,7 +272,7 @@ pub struct App<S: 'static> {
     #[doc(hidden)] pub windows_window: crate::WindowsWindowOptions,
     #[doc(hidden)] pub linux_window: crate::LinuxWindowOptions,
     #[doc(hidden)] pub exclude_from_capture: Option<bool>,
-    #[doc(hidden)] pub keep_awake: bool,
+    #[doc(hidden)] pub keep_awake: bool, #[doc(hidden)] pub draw_while_covered: bool,
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     #[doc(hidden)] pub system_chrome: crate::SystemChrome,
     #[cfg_attr(not(any(target_arch = "wasm32", test, feature = "test-hooks")), allow(dead_code))]
@@ -451,7 +451,7 @@ impl<S: 'static> App<S> {
             windows_window: crate::WindowsWindowOptions::default(),
             linux_window: crate::LinuxWindowOptions::default(),
             exclude_from_capture: None,
-            keep_awake: false,
+            keep_awake: false, draw_while_covered: false,
             inhibit_shortcuts: false,
             system_chrome: crate::SystemChrome::default(),
             confirm_leave: false,

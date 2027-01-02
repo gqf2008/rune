@@ -273,7 +273,7 @@ mod live {
             install_cpu_win(self, window, a11y, native, init);
             self.sync_window_backdrop(false);
             self.sync_macos_window_background();
-            self.sync_keep_awake(); self.sync_shortcuts_inhibit_visibility();
+            self.sync_keep_awake(); self.sync_draw_while_covered(); self.sync_shortcuts_inhibit_visibility();
             self.sync_window_opacity_on_create();
             self.apply_placement(event_loop);
             if visible { self.sync_macos_panel_input(); }
@@ -317,7 +317,13 @@ mod live {
             l.timer_frame.drawn();
             let mut presumed_shown = false;
             if !hidden {
-                if !l.natively_occluded() {
+                if !l.natively_occluded()
+                    || crate::window::host::lifecycle::covered::macos_allows_covered_draw_win(
+                        host.draw_while_covered.requested(),
+                        host.life.shown(),
+                        l,
+                    )
+                {
                     l.native.prime.stop();
                 } else if !l.native.prime.presumes_at(now) {
                     host.meter.skipped();

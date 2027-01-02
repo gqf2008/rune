@@ -194,6 +194,8 @@ impl Host {
     #[cfg(target_os = "macos")]
     #[doc(hidden)] pub deferred: bool,
     #[cfg(target_os = "macos")]
+    covered_draw: bool,
+    #[cfg(target_os = "macos")]
     #[doc(hidden)] pub shown: Option<crate::platform::macos::PresumeShown>,
     #[doc(hidden)] pub drawable: Option<u64>,
     #[cfg(any(

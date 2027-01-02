@@ -150,9 +150,9 @@ use presentation::FitHold;
     #[doc(hidden)] pub window_aspect_ratio: Option<Option<(f32, f32)>>,
     /// Active keep-awake request for this window (`App::keep_awake`, `Tx::set_keep_awake`,
     /// `WindowHandle::set_keep_awake`), reported by [`Cx::keep_awake`].
-    #[doc(hidden)] pub keep_awake: bool,
+    #[doc(hidden)] pub keep_awake: bool, #[doc(hidden)] pub draw_while_covered: bool,
     /// Per-window keep-awake update requested via `Tx::set_keep_awake`, taken by the host.
-    #[doc(hidden)] pub window_keep_awake: Option<bool>,
+    #[doc(hidden)] pub window_keep_awake: Option<bool>, #[doc(hidden)] pub window_draw_while_covered: Option<bool>,
     /// Active system shortcut inhibition request for this window (default `false`).
     #[doc(hidden)] pub inhibit_shortcuts: bool,
     /// Per-window shortcut inhibition toggle requested via `Tx::set_inhibit_shortcuts`, taken by the host.
@@ -478,8 +478,8 @@ impl HostState {
             committed_resize_anchor: crate::ResizeAnchor::TopLeft,
             window_size_limits: None,
             window_aspect_ratio: None,
-            keep_awake: false,
-            window_keep_awake: None,
+            keep_awake: false, draw_while_covered: false,
+            window_keep_awake: None, window_draw_while_covered: None,
             inhibit_shortcuts: false,
             window_inhibit_shortcuts: None,
             has_on_frame_landed: false,

@@ -48,6 +48,7 @@ use super::*;
     SizeLimits(usize, crate::window::spec::WindowSizeLimits),
     AspectRatio(usize, Option<(f32, f32)>),
     KeepAwake(usize, bool),
+    DrawWhileCovered(usize, bool),
     InhibitShortcuts(usize, bool),
     SystemChrome(usize, crate::SystemChrome),
     /// App-wide color scheme changed (`AppHandle::set_color_scheme`): every host syncs with

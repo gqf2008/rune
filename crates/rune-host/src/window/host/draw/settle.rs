@@ -212,7 +212,7 @@ impl WindowFrame<'_> {
                 self.state.transactional,
             );
             // A display link that couldn't be made while the displays slept: they're back.
-            if !self.state.hidden && l.native.pacing.is_none() && !self.host.pacing_waits {
+            if !self.state.hidden && !self.state.covered_draw && l.native.pacing.is_none() && !self.host.pacing_waits {
                 l.native.pacing = crate::platform::display_link::DisplayLink::retry(
                     &l.window,
                     self.host.frame_wake.clone(),
