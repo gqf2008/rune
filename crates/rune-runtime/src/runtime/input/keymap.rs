@@ -103,6 +103,10 @@ impl KeymapRuntime {
     }
 
     #[inline]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_pending(&self) -> bool { self.machine.is_pending() }
+
+    #[inline]
     #[doc(hidden)] pub fn pending_deadline(&self) -> Option<f64> {
         self.machine.pending_deadline()
     }
@@ -249,6 +253,27 @@ impl RuntimeCore {
         if changed && self.kbd.keymap.last_read_mask != 0 {
             self.commit.dirty = true;
         }
+    }
+
+    /// Syncs a shared popup's active [`Keymap`] with its owning parent window's `Rc<Keymap>`.
+    /// Returns `true` when the popup's view queried keymap state and must rebuild.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)] pub fn sync_shared_keymap(&mut self, keymap: Option<Rc<Keymap>>) -> bool {
+        let same = match (&self.kbd.keymap.keymap, &keymap) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        self.cancel_pending_keymap();
+        self.kbd.keymap.keymap = keymap;
+        if self.kbd.keymap.last_read_mask != 0 {
+            self.commit.dirty = true;
+            return true;
+        }
+        false
     }
 
     /// Removes the window's active [`Keymap`], cancelling any pending chord prefix without replay.
@@ -423,7 +448,7 @@ impl RuntimeCore {
     }
 
     #[inline]
-    fn active_layer_scope(&self) -> Option<usize> {
+    pub(crate) fn active_layer_scope(&self) -> Option<usize> {
         self.active_key_layer().filter(|&l| self.focus_inside_layer(l))
     }
 

@@ -896,6 +896,10 @@ mod modal_tests;
 mod shared_window_tests;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_keymap_tests.rs"]
+mod keymap_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "host_shared_requests_tests.rs"]
 mod requests_tests;
 

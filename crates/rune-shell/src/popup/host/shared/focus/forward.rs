@@ -1,7 +1,7 @@
 //! Key-routing queries and parent-to-popup input forwarding for shared-state [`PopupHost`] popups.
 
 use crate::Tx;
-use crate::runtime::api::shared_popup::{SharedPopupInput, SharedPopupOutcome};
+use crate::runtime::api::shared_popup::{ForwardedKeymapKey, SharedPopupInput, SharedPopupOutcome};
 
 use super::super::super::super::types::{PopupDismissReason, PopupId};
 use super::super::super::PopupHost;
@@ -91,14 +91,32 @@ pub(super) fn handle_forward_input<S: 'static>(
             _ => false,
         };
 
+        let mut candidate_key = if is_plain_escape && dismiss_on_escape {
+            None
+        } else {
+            keymap_candidate_from_input(&input)
+        };
         let delivered = with_taken_content(s, get_host, id, |st, content| {
             let m1 = content.ensure_laid_out_shared(st, rect, scale, dark, srgb, now);
+            let editable = if candidate_key.is_some() {
+                content.core_mut().begin_shared_popup_key();
+                content.core().text_focused()
+            } else {
+                false
+            };
             let (queued, m2) = content.forward_input_shared(st, input, dismiss_on_escape);
-            (queued, m1 || m2)
+            (queued, m1 || m2, editable)
         });
         let mut mutated = match delivered {
-            Some((true, m)) => finish_shared_input(s, get_host, id, rect, scale, now, m),
-            Some((false, m)) => {
+            Some((true, m, editable)) => {
+                let m = finish_shared_input(s, get_host, id, rect, scale, now, m);
+                if let Some(key) = candidate_key.as_mut() {
+                    key.editable = editable;
+                }
+                maybe_forward_unhandled_keymap_key(get_host(s), id, candidate_key);
+                m
+            }
+            Some((false, m, _)) => {
                 if is_plain_escape && dismiss_on_escape {
                     get_host(s).dismiss(id, PopupDismissReason::Escape);
                 }
@@ -115,4 +133,56 @@ pub(super) fn handle_forward_input<S: 'static>(
     let h = get_host(state);
     let _ = h.schedule_retry_wake(tx);
     collect_outcome(h, mutated, handled)
+}
+
+fn keymap_candidate_from_input(input: &SharedPopupInput) -> Option<ForwardedKeymapKey> {
+    match input {
+        SharedPopupInput::Key { ev, repeat, ime_commit: false, modifier_state }
+            if !matches!(ev.key, crate::Key::Modifier { .. }) =>
+        {
+            Some(ForwardedKeymapKey {
+                ev: ev.clone(),
+                physical_key: None,
+                key_base: None,
+                modifier_state: *modifier_state,
+                repeat: *repeat,
+                editable: false,
+            })
+        }
+        SharedPopupInput::Physical {
+            event: crate::PhysicalInput::Key { key: code, pressed: true, repeat, .. },
+            key: Some(ev),
+            base,
+            dead_preedit: None,
+            modifier_state,
+            ..
+        } if !matches!(ev.key, crate::Key::Modifier { .. }) => Some(ForwardedKeymapKey {
+            ev: ev.clone(),
+            physical_key: Some(*code),
+            key_base: *base,
+            modifier_state: *modifier_state,
+            repeat: *repeat,
+            editable: false,
+        }),
+        _ => None,
+    }
+}
+
+/// Queues `key` for the owning window's keymap when popup `id` stayed open and neither consumed
+/// nor explicitly unbound the key press just dispatched into it.
+pub(in super::super) fn maybe_forward_unhandled_keymap_key(
+    host: &mut PopupHost,
+    id: PopupId,
+    key: Option<ForwardedKeymapKey>,
+) {
+    let Some(key) = key else { return };
+    let unhandled = host
+        .entries
+        .get_mut(&id)
+        .filter(|e| e.state.is_open())
+        .and_then(|e| e.content.as_deref_mut())
+        .is_some_and(|c| c.core_mut().take_shared_popup_key_unhandled());
+    if unhandled {
+        host.push_shared_popup_keymap_key(key);
+    }
 }

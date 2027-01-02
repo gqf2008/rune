@@ -4,7 +4,8 @@
 use rune_core::fx::FxHashMap;
 
 use crate::runtime::api::shared_popup::{
-    ForwardedParentKey, SharedPopupIme, SharedPopupOp, SharedPopupOutcome, SharedPopupSyncReq,
+    ForwardedKeymapKey, ForwardedParentKey, SharedPopupIme, SharedPopupOp, SharedPopupOutcome,
+    SharedPopupSyncReq,
     UnresolvedFocus, UnresolvedScroll, push_bounded_scroll,
 };
 use crate::runtime::shared_state::catch_unwind_erased;
@@ -18,7 +19,10 @@ use super::dispatch::{finish_shared_input, mapped_surface_geom, prepare_and_pres
 use super::with_taken_content;
 
 mod forward;
-pub(super) use forward::{redirect_popup_key_target, should_forward_popup_key_to_parent};
+pub(super) use forward::{
+    maybe_forward_unhandled_keymap_key, redirect_popup_key_target,
+    should_forward_popup_key_to_parent,
+};
 
 /// Which surface in a shared-popup group currently owns the single logical focus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +67,8 @@ pub(super) struct SharedFocusState {
     pub(super) pending_scrolls_from_parent: Vec<UnresolvedScroll>,
     pub(super) pending_scrolls_to_parent: Vec<UnresolvedScroll>,
     pub(super) keys_to_parent: Vec<ForwardedParentKey>,
+    pub(super) actions_to_parent: Vec<Vec<String>>,
+    pub(super) keymap_keys_to_parent: Vec<ForwardedKeymapKey>,
     pub(super) mods_to_parent: Vec<(crate::Mods, crate::KeyModifierState)>,
     pub(super) seen_focus_gen: FxHashMap<PopupId, u64>,
     pub(super) resolved_parent_focus: bool,
@@ -501,6 +507,8 @@ fn collect_outcome(host: &mut PopupHost, mutated: bool, handled: bool) -> Shared
         focus_to_parent,
         scrolls_to_parent,
         keys_to_parent,
+        actions_to_parent,
+        keymap_keys_to_parent,
         mods_to_parent,
     ) = match host.shared.as_deref_mut() {
         Some(shared) => (
@@ -510,6 +518,8 @@ fn collect_outcome(host: &mut PopupHost, mutated: bool, handled: bool) -> Shared
             shared.focus.pending_to_parent.take(),
             std::mem::take(&mut shared.focus.pending_scrolls_to_parent),
             std::mem::take(&mut shared.focus.keys_to_parent),
+            std::mem::take(&mut shared.focus.actions_to_parent),
+            std::mem::take(&mut shared.focus.keymap_keys_to_parent),
             std::mem::take(&mut shared.focus.mods_to_parent),
         ),
         None => return SharedPopupOutcome { mutated, handled, ..Default::default() },
@@ -548,6 +558,8 @@ fn collect_outcome(host: &mut PopupHost, mutated: bool, handled: bool) -> Shared
         focus_to_parent,
         scrolls_to_parent,
         keys_to_parent,
+        actions_to_parent,
+        keymap_keys_to_parent,
         mods_to_parent,
         ime,
     }
@@ -605,6 +617,7 @@ fn handle_sync<S: 'static>(
 
     get_host(state).enable_shared_request_forwarding(req.parent_open_urls_natively);
     get_host(state).sync_shared_resources(&req.parent_resources);
+    get_host(state).sync_parent_keymap(req.parent_keymap);
     let mut mutated = false;
     let now = get_host(state).clock.now();
 

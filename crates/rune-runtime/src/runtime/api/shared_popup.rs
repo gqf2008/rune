@@ -4,12 +4,14 @@
 //! All state and routing are compiled out on `wasm32`, where native `PopupHost` surfaces are
 //! unavailable.
 
+#[cfg(not(target_arch = "wasm32"))] mod keymap;
 #[cfg(not(target_arch = "wasm32"))] mod requests;
 #[cfg(not(target_arch = "wasm32"))] mod scroll;
 #[cfg(not(target_arch = "wasm32"))] mod settings;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    pub use super::keymap::{ForwardedKeymapKey, push_bounded_keymap};
     pub use super::requests::SharedPopupRequests;
     pub use super::scroll::{MAX_PENDING_SHARED_SCROLLS, UnresolvedScroll, push_bounded_scroll};
     pub use super::settings::SharedPopupSystemSettings;
@@ -117,6 +119,7 @@ mod imp {
         pub parent_system_settings: SharedPopupSystemSettings,
         pub parent_open_urls_natively: bool,
         pub parent_resources: rune_el::runtime::cx::resources::Resources,
+        pub parent_keymap: Option<std::rc::Rc<crate::Keymap>>,
         pub parent_claimed_focus: bool,
         pub parent_blurred: bool,
         pub parent_has_focus: bool,
@@ -158,6 +161,8 @@ mod imp {
         pub scrolls_to_parent: Vec<UnresolvedScroll>,
         /// Keys received on a grabbing shared popup while the parent window owns logical focus.
         pub keys_to_parent: Vec<ForwardedParentKey>,
+        pub actions_to_parent: Vec<Vec<String>>,
+        pub keymap_keys_to_parent: Vec<ForwardedKeymapKey>,
         /// Modifier updates received directly on an open shared popup surface (for example while
         /// holding an OS keyboard grab), forwarded so the parent's `App::on_modifiers` stays in sync.
         pub mods_to_parent: Vec<(crate::Mods, KeyModifierState)>,
@@ -182,6 +187,8 @@ mod imp {
         pub unresolved_scrolls: Vec<UnresolvedScroll>,
         pub(crate) forward_requests: bool,
         pub(crate) forwarded: Option<Box<SharedPopupRequests>>,
+        pub(crate) unhandled_actions: Vec<Vec<String>>,
+        pub(crate) last_key_unbound: bool,
         pub ime: SharedPopupIme,
     }
 
@@ -505,6 +512,7 @@ mod imp {
                 parent_system_settings: SharedPopupSystemSettings::capture(self),
                 parent_open_urls_natively: self.host.open_urls_natively,
                 parent_resources: self.host.resources.clone(),
+                parent_keymap: self.kbd.keymap.keymap.clone(),
                 parent_claimed_focus,
                 parent_blurred,
                 parent_has_focus,
@@ -625,6 +633,7 @@ mod imp {
                 }
                 changed = true;
             }
+            changed |= self.apply_shared_popup_keymap_outcome(app, outcome.actions_to_parent, outcome.keymap_keys_to_parent, tx);
 
             changed
         }
