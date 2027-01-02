@@ -89,7 +89,7 @@ host cdylib without them still links):
   async results back through `NativeBridge.completeNotificationPermission(...)`
   and `NativeBridge.deliverNotificationClick(...)`.
 
-ArkTS `HostServices` also implements `openUrl(url)` (called via `context.openLink`)
+ArkTS `HostServices` also implements `openUrl(url)` (a viewData `Want` to the browser)
 and `presentFileDialog(json)` (async `DocumentViewPicker` / `PhotoViewPicker`, which
 must finish by calling `NativeBridge.completeFileDialog(id, json)`). Incoming
 `EntryAbility` `want.uri` and notification `runeNotifyOpenUrl` parameters reach

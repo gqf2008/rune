@@ -1,7 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { abilityAccessCtrl, common, Permissions, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, Permissions, Want, wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeBridge } from './NativeBridge';
@@ -85,7 +85,7 @@ class PickResultMsg {
 /**
  * ArkTS host services registered with the C++ bridge via `NativeBridge.setHostServices`.
  *
- * - `openUrl` opens external links through `UIAbilityContext.openLink`.
+ * - `openUrl` opens external links with a viewData `Want` (`ohos.want.action.viewData`).
  * - `clipboardWrite` / `clipboardRead` / `clipboardClear` run synchronous `@ohos.pasteboard`
  *   calls on the ArkUI UI thread (called by C++ on behalf of Rust's clipboard worker thread).
  * - `presentFileDialog` pulls up `DocumentViewPicker` or `photoAccessHelper.PhotoViewPicker`
@@ -120,14 +120,21 @@ export class HostServices {
       return false;
     }
     try {
-      this.context.openLink(url).then(() => {
-        hilog.info(DOMAIN, TAG, 'openLink resolved');
+      // `UIAbilityContext.openLink` only resolves links this app is associated with; arbitrary
+      // https links must go through an implicit viewData want so the browser picks them up.
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: url,
+      };
+      this.context.startAbility(want).then(() => {
+        hilog.info(DOMAIN, TAG, 'openUrl startAbility resolved');
       }).catch((err: Object) => {
-        hilog.warn(DOMAIN, TAG, `openLink rejected: ${JSON.stringify(err)}`);
+        hilog.warn(DOMAIN, TAG, `openUrl startAbility rejected: ${JSON.stringify(err)}`);
       });
       return true;
     } catch (err) {
-      hilog.warn(DOMAIN, TAG, `openLink failed: ${JSON.stringify(err)}`);
+      hilog.warn(DOMAIN, TAG, `openUrl startAbility failed: ${JSON.stringify(err)}`);
       return false;
     }
   }

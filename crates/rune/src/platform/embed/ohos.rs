@@ -177,6 +177,9 @@ impl OhosLayerHost {
         core_rt.set_wide_color_depth(wide_color_depth);
         core_rt.set_system_dark(eff_dark);
         core_rt.host.file_dialogs = true;
+        // Open `Tx::open_url` links through the native bridge (ArkTS `startAbility` with
+        // viewData) instead of recording them as headless URL requests nobody drains.
+        core_rt.host.open_urls_natively = true;
         core.configure_runtime(core_rt, now);
         crate::platform::target_hooks::ohos::register_ohos_open_url(
             crate::platform::ohos_ext::links::open_external_url,

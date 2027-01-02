@@ -1,0 +1,1 @@
+- OpenHarmony: `Tx::open_url` now actually opens the link through the host's native URL bridge (`ohos.want.action.viewData` to the browser) instead of being recorded as a headless request that nothing drained; the OHOS template's `HostServices.openUrl` uses a viewData `Want` so arbitrary https links open in the browser.
