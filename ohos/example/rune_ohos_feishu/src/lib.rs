@@ -205,6 +205,9 @@ pub struct State {
     pending_seq: u64,
     demo_jobs: Vec<demo::Job>,
     pub toast: Option<(String, f64)>,
+    /// Subtle transient status for background/intermediate failures: shown as a small line in the
+    /// desktop custom titlebar (and a thin strip on mobile) instead of a toast with raw HTTP text.
+    pub hint: Option<(String, f64)>,
     pub tab: Tab,
     pub page: Option<Page>,
     /// The "+" popup menu in the chats header.
@@ -290,6 +293,7 @@ impl Default for State {
             pending_seq: 0,
             demo_jobs: Vec::new(),
             toast: None,
+            hint: None,
             tab: Tab::Chats,
             page: None,
             chat_plus_open: false,
@@ -455,6 +459,14 @@ impl State {
     pub fn show_toast(&mut self, msg: impl Into<String>, tx: &mut Tx) {
         let until = tx.clock + 3.5;
         self.toast = Some((msg.into(), until));
+        tx.wake_at(until);
+    }
+
+    /// Shows a short-lived, low-emphasis status line (titlebar on desktop) for intermediate
+    /// background failures instead of a modal-like toast.
+    pub fn show_hint(&mut self, msg: impl Into<String>, tx: &mut Tx) {
+        let until = tx.clock + 8.0;
+        self.hint = Some((msg.into(), until));
         tx.wake_at(until);
     }
 
@@ -1214,7 +1226,8 @@ impl State {
                     changed = true;
                 }
                 if let Some(err) = error {
-                    self.show_toast(format!("发送失败：{err}"), tx);
+                    eprintln!("[feishu-api] send: {err}");
+                    self.show_toast(friendly_error("send", &err), tx);
                 }
                 changed
             }
@@ -1235,6 +1248,7 @@ impl State {
                     self.ws_detail.clear();
                     self.ws_frames = 0;
                     self.ws_events = 0;
+                    self.ws_error_shown = false;
                 } else {
                     self.ws_state = 2;
                     self.ws_detail = error.unwrap_or_default();
@@ -1251,7 +1265,8 @@ impl State {
                 if context == "ws" {
                     if !self.ws_error_shown {
                         self.ws_error_shown = true;
-                        self.show_toast(format!("实时消息连接失败：{error}"), tx);
+                        eprintln!("[feishu-ws] {error}");
+                        self.show_hint("实时消息连接中断，正在自动重连", tx);
                         return true;
                     }
                     return false;
@@ -1264,16 +1279,93 @@ impl State {
                     true
                 } else if context == "chats" {
                     self.chats_loaded = true;
-                    self.show_toast(format!("加载会话失败：{error}"), tx);
+                    eprintln!("[feishu-api] chats: {error}");
+                    self.show_hint(friendly_error("chats", &error), tx);
                     true
                 } else if context == "contacts" {
                     self.contacts_loaded = true;
-                    self.show_toast(format!("加载通讯录失败：{error}"), tx);
+                    eprintln!("[feishu-api] contacts: {error}");
+                    self.show_hint(friendly_error("contacts", &error), tx);
+                    true
+                } else if context.starts_with("messages:") {
+                    eprintln!("[feishu-api] {context}: {error}");
+                    self.show_hint(friendly_error("messages", &error), tx);
                     true
                 } else {
-                    self.show_toast(error, tx);
+                    eprintln!("[feishu-api] {context}: {error}");
+                    self.show_toast(friendly_error("generic", &error), tx);
                     true
                 }
+            }
+        }
+    }
+}
+
+/// Turns raw Open Platform errors into short user-facing phrases for background refreshes;
+/// the full error goes to stderr for debugging. Raw HTTP/code text is never shown in the UI.
+pub fn friendly_error(context: &str, error: &str) -> String {
+    let e = error.to_ascii_lowercase();
+    let no_permission = e.contains("dept authority")
+        || e.contains("user authority")
+        || e.contains("40004")
+        || e.contains("41050")
+        || e.contains("403")
+        || e.contains("permission")
+        || e.contains("230027")
+        || e.contains("无权限");
+    let network = e.contains("网络")
+        || e.contains("connection")
+        || e.contains("timed out")
+        || e.contains("timeout")
+        || e.contains("os error")
+        || e.contains("dns");
+    let token = e.contains("99991663")
+        || e.contains("99991664")
+        || e.contains("99991668")
+        || e.contains("invalid access token")
+        || e.contains("token");
+    match context {
+        "contacts" => {
+            if no_permission {
+                "通讯录不可用：当前应用未开通通讯录权限".to_string()
+            } else if network {
+                "网络不稳定，通讯录稍后自动重试".to_string()
+            } else {
+                "通讯录暂时不可用，稍后自动重试".to_string()
+            }
+        }
+        "chats" => {
+            if token {
+                "登录状态已失效，请重新登录".to_string()
+            } else if network {
+                "网络不稳定，会话列表稍后自动重试".to_string()
+            } else {
+                "会话列表暂不可用，稍后自动重试".to_string()
+            }
+        }
+        "messages" => {
+            if no_permission {
+                "消息不可用：当前应用未开通消息读取权限".to_string()
+            } else if network {
+                "网络不稳定，消息稍后自动重试".to_string()
+            } else {
+                "消息暂时不可用，稍后自动重试".to_string()
+            }
+        }
+        "send" => {
+            if no_permission {
+                "发送失败：当前应用未开通发送消息权限".to_string()
+            } else if network {
+                "发送失败：网络不稳定，请重试".to_string()
+            } else {
+                "发送失败，请稍后重试".to_string()
+            }
+        }
+        _ => {
+            if network {
+                "网络不稳定，请稍后重试".to_string()
+            } else {
+                "操作未完成，请稍后重试".to_string()
             }
         }
     }
@@ -1298,6 +1390,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some((_, until)) = s.toast {
         if now >= until {
             s.toast = None;
+            changed = true;
+        }
+    }
+    if let Some((_, until)) = s.hint {
+        if now >= until {
+            s.hint = None;
             changed = true;
         }
     }

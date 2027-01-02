@@ -154,7 +154,7 @@ fn form_view(s: &State, p: &Palette) -> El {
         .collect();
     if !bots.is_empty() {
         let cur_id = s.login_app_id.text.trim().to_string();
-        let mut chips = row().w_full().gap(6.0).wrap();
+        let mut chips = row().w_full().gap(6.0).flex_wrap();
         for (key, name, app_id) in bots {
             let k = key.clone();
             let selected = app_id == cur_id;

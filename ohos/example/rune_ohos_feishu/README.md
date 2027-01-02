@@ -31,6 +31,9 @@
   获取个人资料，`refresh_token` 失效时用 `POST https://accounts.feishu.cn/oauth/v3/token` 续期并轮换保存。
   OAuth 账号以个人身份读取会话 / 消息 / 通讯录，受开放平台已开通的用户身份权限限制（实时接收仍依赖机器人长连接，
   OAuth 账号使用定时刷新；以用户身份发送消息需在开放平台开通 `im:message` 与 `im:message.send_as_user`）。
+- **后台状态提示**：通讯录无权限（如 `40004`）、会话 / 消息刷新失败、长连接中断等中间态错误不再弹 toast，
+  而是显示为桌面自定义标题栏右侧一行浅色提示（移动端为顶部细条，8 秒后自动消失），完整错误只写到 stderr；
+  界面文案转为简短友好的说明（如「通讯录不可用：当前应用未开通通讯录权限」），不展示原始 HTTP 状态码 / 错误码。
 - **登录页**：已保存的 bot 选择列表（点选即登录），「添加 / 授权新 bot」进入表单；表单含 App ID、App Secret、
   User Access Token 三个输入框、「连接飞书开放平台（Bot）」按钮（调用 `authen/v1/user_info` 或
   `auth/v3/tenant_access_token/internal` + `bot/v3/info`）以及「飞书授权登录（设备流）」卡片（选 bot 凭证 →

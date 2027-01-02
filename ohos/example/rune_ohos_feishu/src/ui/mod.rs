@@ -109,8 +109,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = col().w_full().h_full().fill(p.list_bg).key("feishu-root");
     if show_titlebar {
         root = root.child(desktop_titlebar(s, &p, cx));
+    } else if s.screen == Screen::Main {
+        // Mobile has no app-drawn titlebar: show the same low-emphasis status line as a thin strip.
+        if let Some((hint, _)) = &s.hint {
+            root = root.child(hint_strip(hint, &p));
+        }
     }
     root.child(body)
+}
+
+/// A subtle one-line status used in the desktop titlebar / mobile hint strip.
+fn hint_line(hint: &str, p: &Palette) -> El {
+    row().items_center().gap(5.0).min_w(0.0)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(p.text_muted))
+        .child(text(hint.to_string()).font(TextStyle::new(11.5, 400.0)).color(p.text_dim).max_lines(1))
+}
+
+fn hint_strip(hint: &str, p: &Palette) -> El {
+    row().w_full().h(24.0).px(14.0).center_y().gap(6.0).fill(p.bar_bg)
+        .border_sides([0.0, 0.0, 0.5, 0.0], p.border)
+        .key("status-hint")
+        .child(el().size(6.0, 6.0).radius(3.0).fill(p.text_muted))
+        .child(text(hint.to_string()).font(TextStyle::new(11.0, 400.0)).color(p.text_dim).max_lines(1).grow(1.0).min_w(0.0))
 }
 
 /// The app-drawn desktop titlebar band: drag region, brand, account and connection mode.
@@ -138,6 +158,9 @@ fn desktop_titlebar(s: &State, p: &Palette, cx: &mut Cx<State>) -> El {
             .child(el().w(0.5).h(14.0).fill(p.border))
             .child(text(name).font(TextStyle::new(12.5, 400.0)).color(p.text_dim).max_lines(1))
             .child(el().grow(1.0));
+        if let Some((hint, _)) = &s.hint {
+            bar = bar.child(hint_line(hint, p)).child(el().w(4.0));
+        }
         if !mode.is_empty() {
             bar = bar.child(
                 el().px(6.0).py(2.0).radius(4.0).fill(mix(51, 112, 255, 0.10))

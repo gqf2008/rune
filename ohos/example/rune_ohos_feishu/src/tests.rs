@@ -259,3 +259,17 @@ fn device_flow_helpers_parse_prompt_and_poll_states() {
         _ => panic!("expected token"),
     }
 }
+
+#[test]
+fn background_errors_are_friendly_without_raw_http_codes() {
+    let raw = "no dept authority error（HTTP 403，code 40004）";
+    let c = crate::friendly_error("contacts", raw);
+    assert!(!c.contains("403") && !c.contains("40004") && !c.contains("HTTP"), "{c}");
+    assert!(c.contains("通讯录权限"), "{c}");
+    let n = crate::friendly_error("chats", "网络错误：Connection aborted (os error 103)");
+    assert!(n.contains("网络"), "{n}");
+    let s = crate::friendly_error("send", "no permission（code 230027）");
+    assert!(s.contains("发送失败") && !s.contains("230027"), "{s}");
+    let g = crate::friendly_error("generic", "HTTP 500 internal error");
+    assert!(!g.contains("500"), "{g}");
+}
