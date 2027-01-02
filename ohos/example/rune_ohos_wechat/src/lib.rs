@@ -438,6 +438,36 @@ impl State {
         self.mock.history.clear();
     }
 
+    /// Handles a committed system back gesture (Android predictive back / OpenHarmony back):
+    /// closes the active call or image viewer, pops one page or chat, otherwise returns to the
+    /// Chats tab. Returns `false` at the main list so the OS can background the app.
+    pub fn handle_back(&mut self, tx: &mut Tx) -> bool {
+        if self.screen != Screen::Main {
+            return false;
+        }
+        if self.mock.call.is_some() {
+            self.hangup(tx);
+            return true;
+        }
+        if self.mock.view_image.is_some() {
+            self.mock.view_image = None;
+            return true;
+        }
+        if self.page.is_some() {
+            self.close_page();
+            return true;
+        }
+        if self.selected.is_some() {
+            self.close_thread();
+            return true;
+        }
+        if self.tab != Tab::Chats {
+            self.set_tab(Tab::Chats, tx);
+            return true;
+        }
+        false
+    }
+
     pub fn set_tab(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
         self.page = None;
@@ -1293,11 +1323,20 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     ui::view(s, cx)
 }
 
+/// System back gesture entry (Android predictive back, OpenHarmony `onBackPressed`).
+fn on_back(s: &mut State, ev: rune::BackGestureEvent, tx: &mut Tx) -> bool {
+    match ev {
+        rune::BackGestureEvent::Committed => s.handle_back(tx),
+        _ => false,
+    }
+}
+
 pub fn build_app() -> App<State> {
     App::new(AppSpec {
         poll: Some(poll),
         ..AppSpec::new("微信", (412.0, 892.0), State::default, view)
     })
+    .on_back_gesture(on_back)
 }
 
 pub fn start() {

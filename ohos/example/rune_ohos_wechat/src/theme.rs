@@ -2,11 +2,12 @@
 
 use rune::Color;
 
-pub const fn mix(r: u8, g: u8, b: u8, a: f32) -> Color {
-    Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
+/// sRGB bytes to Rune's linear [`Color`] with straight `a` alpha (also used for `srgb(r,g,b,1.0)`).
+pub fn mix(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::srgb_u8(r, g, b).alpha(a)
 }
 
-/// Parse `#RRGGBB` or `#RRGGBBAA`.
+/// Parse `#RRGGBB` or `#RRGGBBAA` (sRGB) into a linear [`Color`].
 pub fn hx(s: &str) -> Color {
     let s = s.trim_start_matches('#');
     let b = |i: usize| u8::from_str_radix(s.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);

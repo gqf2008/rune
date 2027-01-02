@@ -211,3 +211,22 @@ fn embedded_hub_serves_accounts_over_loopback() {
     rt.block_on(hub.shutdown()).expect("hub shutdown");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `theme::hx` / `theme::mix` take sRGB bytes and must hand Rune linear `Color` values, otherwise
+/// every palette colour is gamma-encoded a second time and the whole UI looks washed out.
+#[test]
+fn theme_hex_decodes_srgb_to_linear_colors() {
+    use crate::theme::{hx, mix};
+    let got = hx("#191919");
+    let expected = rune::Color::srgb_u8(0x19, 0x19, 0x19);
+    for (a, b) in [(got.r, expected.r), (got.g, expected.g), (got.b, expected.b), (got.a, 1.0)] {
+        assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+    }
+    assert!(got.r < 0.02, "sRGB 0x19 must decode to ~0.0097 linear, got {}", got.r);
+    let blue = mix(61, 139, 253, 1.0);
+    let eb = rune::Color::srgb_u8(61, 139, 253);
+    assert!((blue.r - eb.r).abs() < 1e-6 && (blue.g - eb.g).abs() < 1e-6 && (blue.b - eb.b).abs() < 1e-6);
+    let translucent = hx("#191919CC");
+    assert!((translucent.a - 204.0 / 255.0).abs() < 1e-6);
+    assert!((translucent.r - expected.r).abs() < 1e-6);
+}

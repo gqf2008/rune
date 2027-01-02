@@ -1,0 +1,1 @@
+- **WeChat-style OHOS example: accurate sRGB colors and in-app back navigation.** Theme hex and `mix()` colors now decode sRGB bytes into Rune's linear `Color` instead of double-encoding them (which washed every surface out), and the example's `handle_back` closes the call, image viewer, secondary page, thread and tab in order before letting the system background the app.
