@@ -122,9 +122,9 @@ pub enum StaticHtmlError {
     },
     /// The static HTML snapshot exporter is not compiled in.
     ///
-    /// Returned when `rune` is built with `default-features = false` without enabling
-    /// `static-html-snapshot` or `headless` (including `devtools` / `tooling`), or when the
-    /// snapshot hook has not been registered.
+    /// Returned when `rune` is built without `static-html-snapshot` on browser
+    /// `wasm32-unknown-unknown` (or without `static-html-snapshot` / `headless` on other
+    /// targets), or when the snapshot hook has not been registered.
     FeatureDisabled,
 }
 

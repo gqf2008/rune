@@ -922,12 +922,14 @@ sees a gap between the static export and the live mirror.
 For user-specific repeat-visit first frames (a signed-in dashboard or the last open document),
 capture the current laid-out frame at run time without perturbing layout, scroll, or animations
 using `Runtime::snapshot_static_html`, `Tx::snapshot_static_html` (including synchronously
-inside `App::on_quit` on web `pagehide`), or `AppHandle::snapshot_static_html`. Under
-`default-features = false`, enable the `static-html-snapshot` feature on `rune` to compile only
-the static HTML/CSS exporter (without the headless stepper, frame-snapshot recorder, or
-`uber-shaders`); it works with or without `a11y-tree`, and is already implied by `headless`,
-`default`, `devtools`, and `tooling`. When none of those features are enabled, snapshot calls
-still compile and return `Err(StaticHtmlError::FeatureDisabled)`. Each snapshot
+inside `App::on_quit` on web `pagehide`), or `AppHandle::snapshot_static_html`. On browser
+`wasm32-unknown-unknown` (and under `default-features = false` on any target), enable the opt-in
+`static-html-snapshot` feature on `rune` to compile only the static HTML/CSS exporter (without the
+headless stepper, frame-snapshot recorder, or `uber-shaders`); it works with or without
+`a11y-tree`, and stays off by default so browser builds that do not capture snapshots omit the
+exporter. On native and WASI targets, `headless` (and therefore `default`, `devtools`, and
+`tooling`) enables the exporter automatically. When disabled, snapshot calls still compile and
+return `Err(StaticHtmlError::FeatureDisabled)`. Each snapshot
 enforces HTML/CSS escaping, a byte cap (`StaticHtmlOptions::max_bytes`, default 512 KiB), and
 unconditional redaction of `El::secure` content (never writing passwords or masks into cached
 HTML), and records positive document scroll offsets as `data-rune-scroll-y`. On `wasm32`,

@@ -380,10 +380,8 @@ pub fn register_a11y_hooks() {
 #[doc(hidden)]
 pub fn register_web_hooks() {
     #[cfg(any(
-        all(
-            not(all(target_arch = "wasm32", target_os = "unknown")),
-            feature = "static-html-snapshot",
-        ),
+        feature = "static-html-snapshot",
+        all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"),
         test,
         feature = "test-helpers",
     ))]
