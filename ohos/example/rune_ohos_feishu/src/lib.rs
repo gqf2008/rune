@@ -233,7 +233,7 @@ impl Default for State {
             login_user_token: TextEdit::default(),
             login_error: None,
             login_busy: false,
-            auto_connect: std::env::var_os("FEISHU_AUTOCONNECT").is_some(),
+            auto_connect: std::env::var_os("FEISHU_AUTOCONNECT").is_some() || has_builtin_credentials(),
             demo,
             chats,
             chats_loaded,
@@ -272,14 +272,31 @@ impl Default for State {
             scan_requested: false,
             scan_auto_pending: false,
         };
-        // Desktop-host convenience: credentials and auto-connect can come from the environment.
+        // Built-in credentials optionally baked in at compile time (`FEISHU_APP_ID`,
+        // `FEISHU_APP_SECRET`, `FEISHU_USER_TOKEN` env vars at build time; never committed).
+        let builtin_id = option_env!("FEISHU_APP_ID").unwrap_or("");
+        let builtin_secret = option_env!("FEISHU_APP_SECRET").unwrap_or("");
+        let builtin_token = option_env!("FEISHU_USER_TOKEN").unwrap_or("");
+        if !builtin_id.is_empty() {
+            st.login_app_id.insert(builtin_id);
+        }
+        if !builtin_secret.is_empty() {
+            st.login_app_secret.insert(builtin_secret);
+        }
+        if !builtin_token.is_empty() {
+            st.login_user_token.insert(builtin_token);
+        }
+        // Desktop-host convenience: runtime credentials override the built-in ones.
         if let Ok(id) = std::env::var("FEISHU_APP_ID") {
+            st.login_app_id.clear();
             st.login_app_id.insert(id.trim());
         }
         if let Ok(secret) = std::env::var("FEISHU_APP_SECRET") {
+            st.login_app_secret.clear();
             st.login_app_secret.insert(secret.trim());
         }
         if let Ok(token) = std::env::var("FEISHU_USER_TOKEN") {
+            st.login_user_token.clear();
             st.login_user_token.insert(token.trim());
         }
         if start_in_demo {
@@ -918,6 +935,13 @@ impl State {
             }
         }
     }
+}
+
+fn has_builtin_credentials() -> bool {
+    let id = option_env!("FEISHU_APP_ID").unwrap_or("");
+    let secret = option_env!("FEISHU_APP_SECRET").unwrap_or("");
+    let token = option_env!("FEISHU_USER_TOKEN").unwrap_or("");
+    (!id.is_empty() && !secret.is_empty()) || !token.is_empty()
 }
 
 fn setup(s: &mut State, waker: Waker) {
