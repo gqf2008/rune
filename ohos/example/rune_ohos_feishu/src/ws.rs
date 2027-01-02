@@ -13,7 +13,17 @@ use crate::api::{call, Evt, nonempty, str_of};
 use crate::messages::parse_message;
 use crate::model::{Chat, preview_for};
 
-pub(crate) fn spawn_ws(agent: &ureq::Agent, app_id: &str, app_secret: &str, key: &str, tx: &Sender<Evt>, stop: &Arc<AtomicBool>) {
+/// Starts the long-connection thread for one session. `ws_gen` is that session's generation and is
+/// stamped on everything the thread emits.
+pub(crate) fn spawn_ws(
+    agent: &ureq::Agent,
+    app_id: &str,
+    app_secret: &str,
+    key: &str,
+    tx: &Sender<Evt>,
+    stop: &Arc<AtomicBool>,
+    ws_gen: u64,
+) {
     if app_id.is_empty() || app_secret.is_empty() {
         return;
     }
@@ -25,7 +35,7 @@ pub(crate) fn spawn_ws(agent: &ureq::Agent, app_id: &str, app_secret: &str, key:
     let ws_key = key.to_string();
     let _ = std::thread::Builder::new()
         .name("feishu-ws".into())
-        .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_key, ws_tx, ws_stop));
+        .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_key, ws_tx, ws_stop, ws_gen));
 }
 
 /// One `pbbp2.Frame` protobuf message.
@@ -224,13 +234,21 @@ fn set_tcp_timeouts(stream: &mut tungstenite::stream::MaybeTlsStream<std::net::T
     }
 }
 
-fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, account_key: String, tx: Sender<Evt>, stop: Arc<AtomicBool>) {
+fn ws_loop(
+    agent: ureq::Agent,
+    app_id: String,
+    app_secret: String,
+    account_key: String,
+    tx: Sender<Evt>,
+    stop: Arc<AtomicBool>,
+    ws_gen: u64,
+) {
     let mut chat_names: HashMap<String, (Option<String>, HashMap<String, String>)> = HashMap::new();
     while !stop.load(Ordering::Acquire) {
-        if let Err(e) = ws_session(&agent, &app_id, &app_secret, &account_key, &tx, &stop, &mut chat_names) {
+        if let Err(e) = ws_session(&agent, &app_id, &app_secret, &account_key, &tx, &stop, &mut chat_names, ws_gen) {
             eprintln!("[feishu-ws] error: {e}");
             if !stop.load(Ordering::Acquire) {
-                let _ = tx.send(Evt::Realtime { connected: false, error: Some(e) });
+                let _ = tx.send(Evt::Realtime { connected: false, error: Some(e), ws_gen });
             }
         }
         if stop.load(Ordering::Acquire) {
@@ -282,8 +300,9 @@ fn event_meta_chat_type(payload: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// Parses an `im.message.receive_v1` event payload into an [`Evt::Incoming`].
-pub(crate) fn parse_event_payload(payload: &[u8], chat_name: Option<String>) -> Option<Evt> {
+/// Parses an `im.message.receive_v1` event payload into an [`Evt::Incoming`] tagged with the
+/// `ws_gen` of the connection that received it.
+pub(crate) fn parse_event_payload(payload: &[u8], chat_name: Option<String>, ws_gen: u64) -> Option<Evt> {
     let v: Value = serde_json::from_slice(payload).ok()?;
     if str_of(&v["header"]["event_type"]) != "im.message.receive_v1" {
         return None;
@@ -317,6 +336,7 @@ pub(crate) fn parse_event_payload(payload: &[u8], chat_name: Option<String>) -> 
         sender_id,
         message,
         chat_name,
+        ws_gen,
     })
 }
 
@@ -328,6 +348,7 @@ fn ws_session(
     tx: &Sender<Evt>,
     stop: &AtomicBool,
     chat_names: &mut HashMap<String, (Option<String>, HashMap<String, String>)>,
+    ws_gen: u64,
 ) -> Result<(), String> {
     let v = call(
         agent,
@@ -360,7 +381,7 @@ fn ws_session(
         .map_err(|e| format!("发送 ping 失败：{e}"))?;
     let host = url.split("://").nth(1).and_then(|r| r.split(&['/', '?'][..]).next()).unwrap_or("");
     eprintln!("[feishu-ws] connected host={host} service={service_id} ping={ping_interval}s");
-    let _ = tx.send(Evt::Realtime { connected: true, error: None });
+    let _ = tx.send(Evt::Realtime { connected: true, error: None, ws_gen });
     let mut next_ping = std::time::Instant::now() + ping_gap;
     let mut fragments: HashMap<String, Vec<Option<Vec<u8>>>> = HashMap::new();
     let mut frames_seen: u64 = 0;
@@ -379,7 +400,7 @@ fn ws_session(
                         events_seen += 1;
                     }
                 }
-                let _ = tx.send(Evt::WsStats { frames: frames_seen, events: events_seen });
+                let _ = tx.send(Evt::WsStats { frames: frames_seen, events: events_seen, ws_gen });
                 let Some(frame) = decode_frame(&buf) else {
                     eprintln!("[feishu-ws] undecodable binary len={}", buf.len());
                     continue;
@@ -460,9 +481,9 @@ fn ws_session(
                         }
                         None => (None, HashMap::new()),
                     };
-                    match parse_event_payload(&payload, chat_name) {
+                    match parse_event_payload(&payload, chat_name, ws_gen) {
                         Some(mut evt) => {
-                            if let Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name } = &mut evt {
+                            if let Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name, .. } = &mut evt {
                                 if message.sender_name.is_none() {
                                     message.sender_name = members.get(sender_id.as_str()).cloned();
                                 }
@@ -522,15 +543,29 @@ fn ws_session(
 
 fn event_chats_path(account_key: &str) -> Option<std::path::PathBuf> {
     let dirs = rune::dirs::AppDirs::new("dev.rune.feishu")?;
-    // One file per bot account so multiple bots never mix their event-only p2p chats.
-    let safe: String = account_key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let dir = dirs.data();
-    if safe == "app_cli_abb26f46ce385d11" {
-        // keep the pre-accounts single-account file readable for the built-in bot
+    // keep the pre-accounts single-account file readable for the bot it was written for
+    if legacy_single_account(account_key, option_env!("FEISHU_APP_ID").unwrap_or("")) {
         let legacy = dir.join("event_chats.json");
         if legacy.exists() { return Some(legacy); }
     }
-    Some(dir.join(format!("event_chats-{safe}.json")))
+    // One file per bot account so multiple bots never mix their event-only p2p chats.
+    Some(dir.join(format!("event_chats-{}.json", safe_account_key(account_key))))
+}
+
+/// `account_key` reduced to the characters a file name can hold.
+pub(crate) fn safe_account_key(account_key: &str) -> String {
+    account_key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+/// Builds from before saved accounts kept one bot's event-only chats in a shared
+/// `event_chats.json`. It belongs to `builtin_app_id`, the bot whose credentials are baked
+/// into this build; `builtin_app_id` is empty for a build without any.
+pub(crate) fn legacy_single_account(account_key: &str, builtin_app_id: &str) -> bool {
+    !builtin_app_id.is_empty() && account_key == format!("app:{builtin_app_id}")
 }
 
 pub(crate) fn load_event_chats(account_key: &str) -> Vec<Chat> {

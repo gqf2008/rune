@@ -44,7 +44,17 @@ pub enum Cmd {
 }
 
 pub enum Evt {
-    Connected { user: UserProfile, mode: String, key: String, access_token: String, refresh_token: Option<String> },
+    Connected {
+        user: UserProfile,
+        mode: String,
+        key: String,
+        access_token: String,
+        refresh_token: Option<String>,
+        /// Generation of the long connection started for this session. Every
+        /// long-connection event carries the generation of the socket that produced it, so a
+        /// session retired while a frame was in flight cannot leak that frame into the next one.
+        ws_gen: u64,
+    },
     /// Device flow prompt: show this code and open the verification URL; the background
     /// poller emits `Connected` as soon as the user approves in the browser / Feishu app.
     DeviceCode {
@@ -67,11 +77,12 @@ pub enum Evt {
         sender_id: String,
         message: Message,
         chat_name: Option<String>,
+        ws_gen: u64,
     },
     /// Long-connection status (connected or last failure).
-    Realtime { connected: bool, error: Option<String> },
+    Realtime { connected: bool, error: Option<String>, ws_gen: u64 },
     /// Counters for the current long-connection session: binary frames / message events received.
-    WsStats { frames: u64, events: u64 },
+    WsStats { frames: u64, events: u64, ws_gen: u64 },
     Failed { context: String, error: String },
 }
 
@@ -165,6 +176,79 @@ fn authed_call(s: &mut Session, method: &str, path: &str, body: Option<Value>) -
     }
 }
 
+/// A freshly authorized login, ready to become the running session.
+struct NewSession {
+    user: UserProfile,
+    mode: String,
+    key: String,
+    access_token: String,
+    refresh_token: Option<String>,
+}
+
+/// The worker's running session: the authorized login every request answers for, the stop
+/// flag of its long connection, the stop flag of a pending device authorization, and the
+/// generation of the long connection.
+#[derive(Default)]
+struct Running {
+    session: Option<Session>,
+    device_stop: Option<Arc<AtomicBool>>,
+    /// Generation of the long connection. Every installed session bumps it, and every event
+    /// coming from a socket carries the generation of the socket that produced it, so a frame
+    /// in flight when its session was retired cannot leak into the next session.
+    ws_gen: u64,
+}
+
+impl Running {
+    /// Stops the running session's long connection and any pending device authorization.
+    fn retire(&mut self) {
+        if let Some(old) = self.session.take() {
+            old.stop.store(true, Ordering::Release);
+        }
+        self.cancel_device();
+    }
+
+    /// Stops a pending device authorization, if there is one.
+    fn cancel_device(&mut self) {
+        if let Some(d) = self.device_stop.take() {
+            d.store(true, Ordering::Release);
+        }
+    }
+
+    /// Makes a freshly authorized login the running session: retires the previous session and
+    /// any pending device authorization, reports the new one, then opens its long connection.
+    /// Only a successful connect reaches this, so a failed one leaves the current session
+    /// untouched. `Connected` is sent before the socket thread starts, so no event of the new
+    /// connection can precede it.
+    fn install(&mut self, agent: &ureq::Agent, tx: &Sender<Evt>, app_id: &str, app_secret: &str, new: NewSession) {
+        self.retire();
+        self.ws_gen += 1;
+        self.session = Some(Session {
+            agent: agent.clone(),
+            token: new.access_token.clone(),
+            own_open_id: new.user.open_id.clone(),
+            members: HashMap::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            app_id: app_id.trim().to_string(),
+            app_secret: app_secret.trim().to_string(),
+            account_key: new.key.clone(),
+            refresh_token: new.refresh_token.clone(),
+            events: tx.clone(),
+        });
+        let _ = tx.send(Evt::Connected {
+            user: new.user,
+            mode: new.mode,
+            key: new.key,
+            access_token: new.access_token,
+            refresh_token: new.refresh_token,
+            ws_gen: self.ws_gen,
+        });
+        let Some(s) = self.session.as_ref() else { return };
+        // Feishu long connection (event subscription) needs app credentials; it delivers the
+        // p2p/group messages that the chat list API does not expose.
+        spawn_ws(agent, &s.app_id, &s.app_secret, &s.account_key, tx, &s.stop, self.ws_gen);
+    }
+}
+
 fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
     // ureq's `native-tls` feature only provides an adapter; install the OS TLS connector
     // explicitly (SChannel on Windows, Security.framework on macOS, OpenSSL on Linux/OHOS).
@@ -175,44 +259,25 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
         builder = builder.tls_connector(std::sync::Arc::new(connector));
     }
     let agent = builder.build();
-    let mut session: Option<Session> = None;
-    let mut device_stop: Option<Arc<AtomicBool>> = None;
+    let mut run = Running::default();
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Connect { app_id, app_secret, user_token } => {
-                if let Some(old) = session.take() {
-                    old.stop.store(true, Ordering::Release);
-                }
-                if let Some(d) = device_stop.take() {
-                    d.store(true, Ordering::Release);
-                }
                 match connect(&agent, &app_id, &app_secret, &user_token) {
                     Ok((token, user, mode)) => {
-                        let stop = Arc::new(AtomicBool::new(false));
-                        let aid = app_id.trim().to_string();
-                        let asec = app_secret.trim().to_string();
+                        let app = app_id.trim();
                         let key = if mode == "tenant_access_token" {
-                            format!("app:{aid}")
+                            format!("app:{app}")
                         } else {
-                            format!("oauth:{aid}:{}", user.open_id)
+                            format!("oauth:{app}:{}", user.open_id)
                         };
-                        // Feishu long connection (event subscription) needs app credentials; it
-                        // delivers p2p/group messages that the chat list API does not expose.
-                        spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
-                        let own = user.open_id.clone();
-                        session = Some(Session {
-                            agent: agent.clone(),
-                            token: token.clone(),
-                            own_open_id: own,
-                            members: HashMap::new(),
-                            stop,
-                            app_id: aid,
-                            app_secret: asec,
-                            account_key: key.clone(),
+                        run.install(&agent, &tx, &app_id, &app_secret, NewSession {
+                            user,
+                            mode,
+                            key,
+                            access_token: token,
                             refresh_token: None,
-                            events: tx.clone(),
                         });
-                        let _ = tx.send(Evt::Connected { user, mode, key, access_token: token, refresh_token: None });
                     }
                     Err(e) => {
                         let _ = tx.send(Evt::Failed { context: "connect".into(), error: e });
@@ -220,32 +285,10 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                 }
             }
             Cmd::ConnectOAuth { app_id, app_secret, refresh_token } => {
-                if let Some(old) = session.take() {
-                    old.stop.store(true, Ordering::Release);
-                }
-                if let Some(d) = device_stop.take() {
-                    d.store(true, Ordering::Release);
-                }
                 match oauth_login(&agent, &app_id, &app_secret, &refresh_token) {
                     Ok((token, refresh, user)) => {
-                        let aid = app_id.trim().to_string();
-                        let asec = app_secret.trim().to_string();
-                        let key = format!("oauth:{aid}:{}", user.open_id);
-                        let stop = Arc::new(AtomicBool::new(false));
-                        spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
-                        session = Some(Session {
-                            agent: agent.clone(),
-                            token: token.clone(),
-                            own_open_id: user.open_id.clone(),
-                            members: HashMap::new(),
-                            stop,
-                            app_id: aid,
-                            app_secret: asec,
-                            account_key: key.clone(),
-                            refresh_token: refresh.clone(),
-                            events: tx.clone(),
-                        });
-                        let _ = tx.send(Evt::Connected {
+                        let key = format!("oauth:{}:{}", app_id.trim(), user.open_id);
+                        run.install(&agent, &tx, &app_id, &app_secret, NewSession {
                             user,
                             mode: "user_access_token".to_string(),
                             key,
@@ -259,11 +302,9 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                 }
             }
             Cmd::DeviceStart { app_id, app_secret, scope } => {
-                if let Some(d) = device_stop.take() {
-                    d.store(true, Ordering::Release);
-                }
+                run.cancel_device();
                 let stop = Arc::new(AtomicBool::new(false));
-                device_stop = Some(stop.clone());
+                run.device_stop = Some(stop.clone());
                 let d_agent = agent.clone();
                 let d_evt = tx.clone();
                 let d_cmd = cmd_tx.clone();
@@ -271,33 +312,10 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                     .name("feishu-device".into())
                     .spawn(move || device_flow(d_agent, app_id, app_secret, scope, d_evt, d_cmd, stop));
             }
-            Cmd::DeviceCancel => {
-                if let Some(d) = device_stop.take() {
-                    d.store(true, Ordering::Release);
-                }
-            }
+            Cmd::DeviceCancel => run.cancel_device(),
             Cmd::DeviceToken { app_id, app_secret, access_token, refresh_token, user } => {
-                if let Some(old) = session.take() {
-                    old.stop.store(true, Ordering::Release);
-                }
-                let aid = app_id.trim().to_string();
-                let asec = app_secret.trim().to_string();
-                let key = format!("oauth:{aid}:{}", user.open_id);
-                let stop = Arc::new(AtomicBool::new(false));
-                spawn_ws(&agent, &aid, &asec, &key, &tx, &stop);
-                session = Some(Session {
-                    agent: agent.clone(),
-                    token: access_token.clone(),
-                    own_open_id: user.open_id.clone(),
-                    members: HashMap::new(),
-                    stop,
-                    app_id: aid,
-                    app_secret: asec,
-                    account_key: key.clone(),
-                    refresh_token: refresh_token.clone(),
-                    events: tx.clone(),
-                });
-                let _ = tx.send(Evt::Connected {
+                let key = format!("oauth:{}:{}", app_id.trim(), user.open_id);
+                run.install(&agent, &tx, &app_id, &app_secret, NewSession {
                     user,
                     mode: "user_access_token".to_string(),
                     key,
@@ -305,16 +323,9 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                     refresh_token,
                 });
             }
-            Cmd::Logout => {
-                if let Some(old) = session.take() {
-                    old.stop.store(true, Ordering::Release);
-                }
-                if let Some(d) = device_stop.take() {
-                    d.store(true, Ordering::Release);
-                }
-            }
+            Cmd::Logout => run.retire(),
             Cmd::RefreshChats => {
-                let Some(s) = session.as_mut() else {
+                let Some(s) = run.session.as_mut() else {
                     let _ = tx.send(Evt::Failed { context: "chats".into(), error: "尚未连接飞书开放平台".into() });
                     continue;
                 };
@@ -328,7 +339,7 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                 }
             }
             Cmd::LoadMessages { chat_id } => {
-                let Some(s) = session.as_mut() else { continue };
+                let Some(s) = run.session.as_mut() else { continue };
                 match fetch_messages(s, &chat_id) {
                     Ok(items) => {
                         let _ = tx.send(Evt::Messages { chat_id, items });
@@ -339,7 +350,7 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                 }
             }
             Cmd::SendText { chat_id, text, uuid } => {
-                let Some(s) = session.as_mut() else { continue };
+                let Some(s) = run.session.as_mut() else { continue };
                 match send_text(s, &chat_id, &text, &uuid) {
                     Ok(_) => {
                         let _ = tx.send(Evt::Sent { chat_id, uuid, ok: true, error: None });
@@ -350,7 +361,7 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
                 }
             }
             Cmd::RefreshContacts => {
-                let Some(s) = session.as_mut() else { continue };
+                let Some(s) = run.session.as_mut() else { continue };
                 match fetch_contacts(s) {
                     Ok((items, departments)) => {
                         let _ = tx.send(Evt::Contacts { items, departments });
@@ -362,14 +373,8 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>, cmd_tx: Sender<Cmd>) {
             }
         }
     }
-    _worker_exit_stop(&mut session);
-}
-
-// ensure the long-connection thread stops when the worker exits
-fn _worker_exit_stop(session: &mut Option<Session>) {
-    if let Some(s) = session.take() {
-        s.stop.store(true, Ordering::Release);
-    }
+    // ensure the long-connection thread stops when the worker exits
+    run.retire();
 }
 
 pub(crate) fn str_of(v: &Value) -> String {

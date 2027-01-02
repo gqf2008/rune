@@ -695,10 +695,7 @@ pub fn accounts_page(s: &State, p: &Palette) -> El {
         row().w_full().px(16.0).pt(8.0)
             .child(
                 el().w_full().h(44.0).radius(8.0).fill(p.accent).center().key("accounts-add")
-                    .on_press(|st: &mut State, tx: &mut rune::Tx| {
-                        st.logout(tx);
-                        st.login_show_add = true;
-                    })
+                    .on_press(|st: &mut State, tx: &mut rune::Tx| st.open_add_form(tx))
                     .child(text("添加 / 授权新 bot".to_string()).font(TextStyle::new(15.0, 600.0)).color(Color::WHITE)),
             ),
     );

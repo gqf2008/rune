@@ -23,8 +23,10 @@ impl State {
                 self.show_toast("授权码已生成：点「在浏览器打开授权页」并确认验证码", tx);
                 true
             }
-            Evt::Connected { user, mode, key, access_token, refresh_token } => {
+            Evt::Connected { user, mode, key, access_token, refresh_token, ws_gen } => {
                 let (app_id, app_secret) = self.pending_login.take().map(|p| p.creds()).unwrap_or_default();
+                // From here on only the new session's long connection may report.
+                self.ws_gen = ws_gen;
                 self.device_prompt = None;
                 let previous = self.accounts.iter().find(|a| a.key == key).cloned();
                 let acc = accounts::from_connected(
@@ -84,8 +86,8 @@ impl State {
                 self.chats_loaded = true;
                 true
             }
-            Evt::Incoming { chat_id, chat_type, sender_id: _, message, chat_name } => {
-                if self.demo {
+            Evt::Incoming { chat_id, chat_type, sender_id: _, message, chat_name, ws_gen } => {
+                if self.demo || ws_gen != self.ws_gen {
                     return false;
                 }
                 let viewing = self.selected.as_deref() == Some(chat_id.as_str()) && self.page.is_none();
@@ -187,7 +189,10 @@ impl State {
                 self.contacts_loaded = true;
                 true
             }
-            Evt::Realtime { connected, error } => {
+            Evt::Realtime { connected, error, ws_gen } => {
+                if ws_gen != self.ws_gen {
+                    return false;
+                }
                 if connected {
                     self.ws_state = 1;
                     self.ws_detail.clear();
@@ -200,7 +205,10 @@ impl State {
                 }
                 true
             }
-            Evt::WsStats { frames, events } => {
+            Evt::WsStats { frames, events, ws_gen } => {
+                if ws_gen != self.ws_gen {
+                    return false;
+                }
                 let changed = self.ws_frames != frames || self.ws_events != events;
                 self.ws_frames = frames;
                 self.ws_events = events;

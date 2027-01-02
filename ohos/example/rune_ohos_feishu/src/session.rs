@@ -22,14 +22,25 @@ pub struct DevicePrompt {
 
 pub(crate) enum PendingLogin {
     App { app_id: String, app_secret: String },
+    /// A saved OAuth account reconnecting with its refresh token.
     OAuth { app_id: String, app_secret: String },
+    /// A device authorization waiting for the user's approval in a browser.
+    Device { app_id: String, app_secret: String },
 }
 
 impl PendingLogin {
     pub(crate) fn creds(&self) -> (String, String) {
         match self {
-            Self::App { app_id, app_secret } | Self::OAuth { app_id, app_secret } => (app_id.clone(), app_secret.clone()),
+            Self::App { app_id, app_secret }
+            | Self::OAuth { app_id, app_secret }
+            | Self::Device { app_id, app_secret } => (app_id.clone(), app_secret.clone()),
         }
+    }
+
+    /// A device authorization still waits for approval; it ends only when approved, refused,
+    /// expired or cancelled.
+    pub(crate) fn is_device(&self) -> bool {
+        matches!(self, Self::Device { .. })
     }
 }
 
@@ -90,9 +101,20 @@ impl State {
         self.login_error = None;
         self.login_busy = true;
         self.device_prompt = None;
-        self.pending_login = Some(PendingLogin::OAuth { app_id: app_id.clone(), app_secret: app_secret.clone() });
+        self.pending_login = Some(PendingLogin::Device { app_id: app_id.clone(), app_secret: app_secret.clone() });
         self.api.send(Cmd::DeviceStart { app_id, app_secret, scope: crate::oauth::DEVICE_SCOPE.to_string() });
         tx.wake_after(Duration::from_millis(250));
+    }
+
+    /// Opens the add-bot / authorization form over the current screen. A running session (or the
+    /// demo) keeps going in the background: it is replaced only when the new login succeeds.
+    pub fn open_add_form(&mut self, tx: &mut Tx) {
+        self.login_add_from_main = self.screen == Screen::Main;
+        self.auto_connect = false;
+        self.screen = Screen::Login;
+        self.login_show_add = true;
+        self.login_error = None;
+        tx.wake_after(Duration::from_millis(30));
     }
 
     /// Stops waiting for the device authorization approval.
@@ -157,6 +179,7 @@ impl State {
         self.login_error = None;
         self.device_prompt = None;
         self.login_show_add = false;
+        self.login_add_from_main = false;
         self.ws_state = 0;
         self.ws_detail.clear();
         self.ws_frames = 0;
@@ -185,18 +208,38 @@ impl State {
         }
     }
 
+    /// Leaves the add-bot form: back to the screen it was opened over (the running session's
+    /// accounts page), or to the saved-bot chooser when nobody is logged in. A pending device
+    /// authorization is dropped; the running session itself is not touched.
     pub fn back_to_accounts(&mut self, tx: &mut Tx) {
+        // A pending device authorization must not outlive the form that shows its code.
+        if self.pending_login.as_ref().is_some_and(PendingLogin::is_device) {
+            self.api.send(Cmd::DeviceCancel);
+            self.device_prompt = None;
+            self.pending_login = None;
+            self.login_busy = false;
+        }
         self.conceal_login_secrets();
-        if self.accounts.is_empty() {
+        if self.login_add_from_main {
+            self.login_add_from_main = false;
+            self.login_show_add = false;
+            self.screen = Screen::Main;
+        } else if !self.accounts.is_empty() {
+            self.login_show_add = false;
+        } else {
             return;
         }
-        self.login_show_add = false;
         self.login_error = None;
         tx.wake_after(Duration::from_millis(30));
     }
 
     pub fn enter_demo(&mut self, tx: &mut Tx) {
         self.conceal_login_secrets();
+        // A device authorization whose form was left for the demo must not log in later on.
+        if self.pending_login.as_ref().is_some_and(PendingLogin::is_device) {
+            self.device_cancel(tx);
+        }
+        self.login_add_from_main = false;
         self.demo = true;
         self.demo_jobs.clear();
         self.account = Some(demo::account());
@@ -227,6 +270,7 @@ impl State {
 
     pub(crate) fn go_main(&mut self, user: UserProfile, mode: String, tx: &mut Tx) {
         self.conceal_login_secrets();
+        self.login_add_from_main = false;
         self.demo = false;
         self.demo_jobs.clear();
         self.account = Some(user);
@@ -263,6 +307,7 @@ impl State {
 
     pub fn logout(&mut self, tx: &mut Tx) {
         self.conceal_login_secrets();
+        self.login_add_from_main = false;
         self.stop_media_sessions();
         if !self.demo {
             self.api.send(Cmd::DeviceCancel);

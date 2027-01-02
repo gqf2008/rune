@@ -175,6 +175,9 @@ pub struct State {
     pub accounts: Vec<Account>,
     /// Login screen shows the add-bot form instead of the saved-bot chooser.
     pub login_show_add: bool,
+    /// The add-bot form was opened over the running session's main screen, so leaving the
+    /// form returns there instead of the saved-bot chooser.
+    login_add_from_main: bool,
     /// Active device authorization prompt (None until the server returns a user code).
     pub device_prompt: Option<DevicePrompt>,
     /// Key of the currently connected account.
@@ -224,6 +227,9 @@ pub struct State {
     pub scan_requested: bool,
     pub scan_auto_pending: bool,
     ws_error_shown: bool,
+    /// Generation of the long connection that belongs to the running session; long-connection
+    /// events from an older one (a session retired while a frame was in flight) are dropped.
+    ws_gen: u64,
     /// Long-connection state: 0 idle/unavailable, 1 connected, 2 failed.
     pub ws_state: u8,
     pub ws_detail: String,
@@ -358,6 +364,12 @@ impl State {
     /// list lets the OS background the app.
     pub fn handle_back(&mut self, tx: &mut Tx) -> bool {
         if self.screen != Screen::Main {
+            // The add-bot form is a page of its own: back leaves it when there is somewhere to
+            // return to, instead of putting the app in the background.
+            if self.login_show_add && (self.login_add_from_main || !self.accounts.is_empty()) {
+                self.back_to_accounts(tx);
+                return true;
+            }
             return false;
         }
         if self.voice_rec.is_some() {

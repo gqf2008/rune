@@ -69,11 +69,7 @@ fn chooser_view(s: &State, p: &Palette) -> El {
     root = root.child(
         el().w(326.0).h(42.0).mt(14.0).radius(8.0).fill(p.input_bg).hover_fill(p.active).press_fill(p.active).center()
             .key("chooser-add")
-            .on_press(|st: &mut State, tx: &mut rune::Tx| {
-                st.login_error = None;
-                st.login_show_add = true;
-                tx.wake_after(std::time::Duration::from_millis(30));
-            })
+            .on_press(|st: &mut State, tx: &mut rune::Tx| st.open_add_form(tx))
             .child(text("添加 / 授权新 bot".to_string()).font(TextStyle::new(14.0, 500.0)).color(p.accent)),
     );
     root = root.child(
@@ -214,20 +210,27 @@ fn form_view(s: &State, p: &Palette) -> El {
     }
     root = root.child(oauth);
 
-    if !s.accounts.is_empty() {
+    // "返回" goes back to the saved-bot chooser, or to the page the form was opened over.
+    // Over the running session or the demo the form offers no demo entry: it would log the
+    // user out of a session they did not ask to leave.
+    if !s.accounts.is_empty() || s.login_add_from_main {
+        let label =
+            if s.login_add_from_main { "返回".to_string() } else { format!("返回已保存的机器人（{}）", s.accounts.len()) };
         root = root.child(
             el().w(326.0).h(40.0).mt(12.0).radius(8.0).fill(p.cell_bg).border(1.0, p.border).center()
                 .key("login-back-accounts")
                 .on_press(|st: &mut State, tx: &mut rune::Tx| st.back_to_accounts(tx))
-                .child(text(format!("返回已保存的机器人（{}）", s.accounts.len())).font(TextStyle::new(13.5, 500.0)).color(p.text_dim)),
+                .child(text(label).font(TextStyle::new(13.5, 500.0)).color(p.text_dim)),
         );
     }
-    root = root.child(
-        el().w(326.0).h(42.0).mt(12.0).radius(8.0).fill(p.input_bg).hover_fill(p.active).press_fill(p.active).center()
-            .key("login-demo")
-            .on_press(|st: &mut State, tx: &mut rune::Tx| st.enter_demo(tx))
-            .child(text("先体验演示界面（无需登录）".to_string()).font(TextStyle::new(14.0, 500.0)).color(p.accent)),
-    );
+    if !s.login_add_from_main {
+        root = root.child(
+            el().w(326.0).h(42.0).mt(12.0).radius(8.0).fill(p.input_bg).hover_fill(p.active).press_fill(p.active).center()
+                .key("login-demo")
+                .on_press(|st: &mut State, tx: &mut rune::Tx| st.enter_demo(tx))
+                .child(text("先体验演示界面（无需登录）".to_string()).font(TextStyle::new(14.0, 500.0)).color(p.accent)),
+        );
+    }
     root = root.child(el().h(20.0)).child(
         text("飞书开放平台 · 消息 / 通讯录 / 云文档 / 审批 · Rune 全平台示例".to_string())
             .font(TextStyle::new(11.0, 400.0)).color(p.text_muted),

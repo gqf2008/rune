@@ -153,7 +153,8 @@ fn desktop_titlebar(s: &State, p: &Palette, cx: &mut Cx<State>) -> El {
         .border_sides([0.0, 0.0, 0.5, 0.0], p.border)
         .child(el().size(20.0, 20.0).radius(5.0).fill(p.accent).center().child(icon(&icons::LOGO, 13.0).color(Color::WHITE)))
         .child(text("飞书".to_string()).font(TextStyle::new(13.0, 600.0)).color(p.text));
-    if s.screen == Screen::Main {
+    // The add-bot form opened over a running session keeps that session, so its account stays.
+    if s.screen == Screen::Main || s.login_add_from_main {
         bar = bar
             .child(el().w(0.5).h(14.0).fill(p.border))
             .child(text(name).font(TextStyle::new(12.5, 400.0)).color(p.text_dim).max_lines(1))

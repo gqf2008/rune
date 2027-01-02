@@ -178,9 +178,10 @@ fn parses_long_connection_message_event() {
             }
         }
     });
-    let evt = crate::ws::parse_event_payload(payload.to_string().as_bytes(), Some("测试会话".into())).expect("event");
+    let evt = crate::ws::parse_event_payload(payload.to_string().as_bytes(), Some("测试会话".into()), 1).expect("event");
     match evt {
-        crate::api::Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name } => {
+        crate::api::Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name, ws_gen } => {
+            assert_eq!(ws_gen, 1);
             assert_eq!(chat_id, "oc_p2p_bot");
             assert_eq!(chat_type, "p2p");
             assert_eq!(sender_id, "ou_user");
@@ -192,7 +193,7 @@ fn parses_long_connection_message_event() {
         _ => panic!("unexpected event variant"),
     }
     let other = json!({ "header": { "event_type": "im.chat.member.bot.added_v1" }, "event": {} });
-    assert!(crate::ws::parse_event_payload(other.to_string().as_bytes(), None).is_none());
+    assert!(crate::ws::parse_event_payload(other.to_string().as_bytes(), None, 1).is_none());
 }
 
 #[test]
@@ -208,12 +209,21 @@ fn decodes_frames_with_multibyte_tags_and_extended_fields() {
 }
 
 #[test]
+fn legacy_event_chat_file_belongs_to_the_baked_in_bot_only() {
+    assert!(crate::ws::legacy_single_account("app:cli_a1b2", "cli_a1b2"));
+    assert!(!crate::ws::legacy_single_account("app:cli_a1b2", "cli_other"));
+    assert!(!crate::ws::legacy_single_account("app:cli_a1b2", ""));
+    assert!(!crate::ws::legacy_single_account("oauth:ou_1", "cli_a1b2"));
+    assert_eq!(crate::ws::safe_account_key("app:cli_a1b2"), "app_cli_a1b2");
+}
+
+#[test]
 fn app_sender_is_outgoing_even_with_own_open_id() {
     let item = json!({
         "message_id": "om_bot",
         "msg_type": "text",
         "create_time": "1767312000000",
-        "sender": { "id": "cli_abb26f46ce385d11", "sender_type": "app" },
+        "sender": { "id": "cli_example_bot", "sender_type": "app" },
         "body": { "content": "{\"text\":\"想你想你呢\"}" }
     });
     let m = parse_message(&item, "oc_1", "ou_bot_open_id", &HashMap::new());
