@@ -356,6 +356,7 @@ fn parse_split_cli_flags_for_stable_names_and_layout_sidecars() {
                 chunk_tag: None,
                 profile: ProfileOptions {
                     profiles: vec![PathBuf::from("a.prof")],
+                    interactive_profiles: Vec::new(),
                     keep: Vec::new(),
                     default_keep: true,
                     max_chunk_bytes: crate::split::profile::DEFAULT_MAX_CHUNK_BYTES,
@@ -435,6 +436,7 @@ fn slots_out_writes_every_placeholder_stub_slot_chunk_and_symbol() {
 
     let opts = ProfileOptions {
         profiles: vec![prof_path],
+        interactive_profiles: Vec::new(),
         keep: Vec::new(),
         default_keep: false,
         max_chunk_bytes: 4096,

@@ -61,10 +61,11 @@ use crate::split::manifest::{
 };
 use crate::split::plan::ModulePlan;
 use crate::split::profile::{
-    ProfileOptions, ProfileSpec, SlotMapEntry, build_profile_split_plan_with_options,
-    compute_profile_module_hash, format_cold_layout, format_slot_map,
-    inject_chunk_placeholder_stubs, inject_main_placeholder_stubs, instrument_wasm_file,
-    remap_hot_after_icf, resolve_hot_funcs, warn_oversized_sync_chunks,
+    INTERACTIVE_TIER, ProfileOptions, ProfileSpec, SlotMapEntry,
+    build_profile_split_plan_with_tiers, compute_profile_module_hash, format_cold_layout,
+    format_slot_map, inject_chunk_placeholder_stubs, inject_main_placeholder_stubs,
+    instrument_wasm_file, remap_hot_after_icf, resolve_hot_funcs, resolve_interactive_funcs,
+    warn_oversized_sync_chunks,
 };
 use crate::split::reloc::parse_wasm_module_owned;
 
@@ -73,7 +74,7 @@ pub const SPLIT_HELP: &str = "Split a `--emit-relocs` WebAssembly module into ma
 
 Usage:
   rune split <input.wasm> --out-dir <dir> [--pre-opt] [--stable-names] [--manifest <path>] [--chunk-tag <tag>]
-  rune split <input.wasm> --out-dir <dir> --profile <path>... [--keep <glob>...] [--no-default-keep] [--max-chunk-bytes <n>] [--previous-layout <path>] [--layout-out <path>] [--slots-out <path>] [--pre-opt] [--stable-names] [--manifest <path>] [--chunk-tag <tag>]
+  rune split <input.wasm> --out-dir <dir> --profile [tier=]<path>... [--keep <glob>...] [--no-default-keep] [--max-chunk-bytes <n>] [--previous-layout <path>] [--layout-out <path>] [--slots-out <path>] [--pre-opt] [--stable-names] [--manifest <path>] [--chunk-tag <tag>]
   rune split --instrument <input.wasm> -o <out.wasm>
   rune split --finalize-manifest <dir> [--manifest <path>] [--chunk-tag <tag>]
 
@@ -81,7 +82,7 @@ Options:
   -o, --out-dir <dir>         Output directory for emitted .wasm files and manifest (or output file with --instrument)
   --out <file>                Output .wasm file for --instrument
   --instrument                Instrument a pre-wasm-bindgen .wasm to record executed functions (no Binaryen needed)
-  --profile <path>            Keep functions recorded in a startup profile in main (repeatable; RPROF v1 or text)
+  --profile [tier=]<path>     Recorded profile (repeatable; RPROF v1 or text); tier is `first-frame` (default, main) or `interactive`
   --keep <glob>               Extra function-name glob (*, ?) to keep in main with --profile (repeatable; skips #[rune::split]-only funcs)
   --no-default-keep           Disable default idle/cleanup keep rules (shrink_*, compact_*, rest) with --profile
   --max-chunk-bytes <n>       Target max bytes (code + constants) per cold chunk with --profile (default: 6291456)
@@ -222,12 +223,13 @@ pub fn run(args: &SplitArgs) -> Result<(), CliError> {
                 out_dir,
             );
             println!(
-                "split {} -> {} (build_id={}, profile=yes, chunks={}{})",
+                "split {} -> {} (build_id={}, profile=yes, chunks={}{}{})",
                 input.display(),
                 out_dir.display(),
                 manifest.build_id,
                 manifest.chunks.len(),
                 if manifest.shared.is_some() { ", shared=yes" } else { "" },
+                format_tier_summary(&manifest, !profile.interactive_profiles.is_empty()),
             );
             Ok(())
         }
@@ -247,11 +249,12 @@ pub fn run(args: &SplitArgs) -> Result<(), CliError> {
         SplitMode::FinalizeManifest { dir } => {
             let manifest = finalize_manifest_dir_with_tag(dir, args.manifest.as_deref(), None)?;
             println!(
-                "finalized {} (build_id={}, chunks={}{})",
+                "finalized {} (build_id={}, chunks={}{}{})",
                 dir.display(),
                 manifest.build_id,
                 manifest.chunks.len(),
                 if manifest.shared.is_some() { ", shared=yes" } else { "" },
+                format_tier_summary(&manifest, false),
             );
             Ok(())
         }
@@ -262,16 +265,39 @@ pub fn run(args: &SplitArgs) -> Result<(), CliError> {
                 Some(chunk_tag.as_str()),
             )?;
             println!(
-                "finalized {} (build_id={}, tag={}, chunks={}{})",
+                "finalized {} (build_id={}, tag={}, chunks={}{}{})",
                 dir.display(),
                 manifest.build_id,
                 chunk_tag,
                 manifest.chunks.len(),
                 if manifest.shared.is_some() { ", shared=yes" } else { "" },
+                format_tier_summary(&manifest, false),
             );
             Ok(())
         }
     }
+}
+
+pub(crate) fn format_tier_summary(manifest: &SplitManifest, force: bool) -> String {
+    let mut interactive_bytes = 0u64;
+    let mut interactive_count = 0usize;
+    let mut cold_bytes = 0u64;
+    for chunk in &manifest.chunks {
+        if chunk.tier.as_deref() == Some(INTERACTIVE_TIER) {
+            interactive_bytes = interactive_bytes.saturating_add(chunk.raw_bytes);
+            interactive_count += 1;
+        } else if chunk.name.starts_with("cold-") {
+            cold_bytes = cold_bytes.saturating_add(chunk.raw_bytes);
+        }
+    }
+    if !force && interactive_count == 0 {
+        return String::new();
+    }
+    let noun = if interactive_count == 1 { "chunk" } else { "chunks" };
+    format!(
+        ", main_bytes={}, interactive_bytes={interactive_bytes} ({interactive_count} {noun}), cold_bytes={cold_bytes}",
+        manifest.main.raw_bytes,
+    )
 }
 
 /// Splits an in-memory WebAssembly module into `main.wasm`, optional `shared.<hash12>.wasm`,
@@ -354,18 +380,23 @@ fn split_wasm_owned_inner(
     }
     let module_hash = profile.map(|_| compute_profile_module_hash(&bytes));
     let mut parsed = parse_wasm_module_owned(bytes)?;
-    let mut hot_from_profile = match (profile, module_hash) {
-        (Some(spec), Some(hash)) => Some(resolve_hot_funcs(&parsed, hash, spec)?),
+    let mut resolved_profile = match (profile, module_hash) {
+        (Some(spec), Some(hash)) => Some((
+            resolve_hot_funcs(&parsed, hash, spec)?,
+            resolve_interactive_funcs(&parsed, hash, spec)?,
+        )),
         _ => None,
     };
     icf::fold_identical_funcs(&mut parsed)?;
-    let (plan, profile_stubs, shared_stubs, chunk_stubs, profile_loader_slot, sidecars) =
-        match (profile, hot_from_profile.as_mut()) {
-            (Some(spec), Some(hot)) => {
+    let (plan, profile_stubs, shared_stubs, chunk_stubs, profile_loader_slot, chunk_tiers, sidecars) =
+        match (profile, resolved_profile.as_mut()) {
+            (Some(spec), Some((hot, interactive))) => {
                 remap_hot_after_icf(&parsed, hot);
-                let p = build_profile_split_plan_with_options(
+                remap_hot_after_icf(&parsed, interactive);
+                let p = build_profile_split_plan_with_tiers(
                     &parsed,
                     hot,
+                    interactive,
                     spec.max_chunk_bytes,
                     stable_names,
                     spec.previous_layout.as_ref(),
@@ -376,17 +407,15 @@ fn split_wasm_owned_inner(
                     p.shared_stubs,
                     p.chunk_stubs,
                     p.loader_slot,
+                    p.chunk_tiers,
                     ProfileSidecars { cold_layout: p.cold_layout, slot_map: p.slot_map },
                 )
             }
-            _ => (
-                build_split_plan_with_options(&parsed, stable_names)?,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-                ProfileSidecars::default(),
-            ),
+            _ => {
+                let plan = build_split_plan_with_options(&parsed, stable_names)?;
+                let tiers = vec![None; plan.chunks.len()];
+                (plan, Vec::new(), Vec::new(), Vec::new(), None, tiers, ProfileSidecars::default())
+            }
         };
 
     // 1. Emit, validate, and hash modules in parallel (most defined functions first), keeping
@@ -496,6 +525,7 @@ fn split_wasm_owned_inner(
                 brotli_bytes: brotli_iter.next().flatten(),
                 imports: shared_plan.manifest_imports.clone(),
                 split_points: shared_plan.split_point_symbols.clone(),
+                tier: None,
             };
             files.insert(file, bytes);
             Some(art)
@@ -504,6 +534,7 @@ fn split_wasm_owned_inner(
     };
 
     let mut chunk_artifacts = Vec::with_capacity(chunks_emitted.len());
+    let mut tier_iter = chunk_tiers.into_iter();
     for (chunk_plan, bytes, hash, file) in chunks_emitted {
         let art = ChunkArtifact {
             name: chunk_plan.name.clone(),
@@ -513,6 +544,7 @@ fn split_wasm_owned_inner(
             brotli_bytes: brotli_iter.next().flatten(),
             imports: chunk_plan.manifest_imports.clone(),
             split_points: chunk_plan.split_point_symbols.clone(),
+            tier: tier_iter.next().flatten(),
         };
         files.insert(file, bytes);
         chunk_artifacts.push(art);

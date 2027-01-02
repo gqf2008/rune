@@ -2726,3 +2726,182 @@ test('createSplitLoader exposes __runeSplitBindMain so bindMain runs before __wb
         });
     }
 });
+
+test('interactive-tier chunks auto-prefetch with low priority on manifest load and fill slots on bindMain without sync load (#14102)', async () => {
+    const makeChunk = (slot, retVal) => new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 4,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, slot, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, retVal, 0x0b]),
+    ]);
+    const interactiveBytes = makeChunk(2, 55);
+    const coldBytes = makeChunk(1, 77);
+    const mainBytes = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0]),
+        ...encodeSec(3, [3, 0, 0, 0]),
+        ...encodeSec(4, [1, 0x70, 0x00, 4]),
+        ...encodeSec(7, [
+            3,
+            ...encodeStr('__indirect_function_table'), 0x01, 0,
+            ...encodeStr('__rune_split_loader_slot'), 0x00, 1,
+            ...encodeStr('call_interactive'), 0x00, 2,
+        ]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [
+            3,
+            16, 0, 0x41, 0, 0x41, 2, 0x41, 3, 0x11, 1, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+            4, 0, 0x41, 3, 0x0b,
+            7, 0, 0x41, 2, 0x11, 0, 0, 0x0b,
+        ]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: mainBytes.length, brotli_bytes: null },
+        shared: null,
+        chunks: [
+            {
+                name: 'interactive',
+                tier: 'interactive',
+                file: 'interactive.aaaaaaaaaaaa.wasm',
+                hash: 'a'.repeat(64),
+                sha256: sha256Hex(interactiveBytes),
+                raw_bytes: interactiveBytes.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+            {
+                name: 'cold-0',
+                file: 'cold-0.bbbbbbbbbbbb.wasm',
+                hash: 'b'.repeat(64),
+                sha256: sha256Hex(coldBytes),
+                raw_bytes: coldBytes.length,
+                brotli_bytes: null,
+                imports: ['main'],
+                split_points: [],
+            },
+        ],
+    };
+
+    // 1. Already-compiled interactive chunk is instantiated synchronously inside bindMain()
+    //    with zero syncFetch calls, while cold-0 is not fetched.
+    {
+        const fetches = [];
+        let syncCalls = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifestUrl: 'https://example.test/app/split-manifest.json',
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            fetch: async (url, init) => {
+                fetches.push({ url, priority: init?.priority });
+                if (url.endsWith('split-manifest.json')) {
+                    return { ok: true, status: 200, json: async () => manifest };
+                }
+                if (url.endsWith('interactive.aaaaaaaaaaaa.wasm')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => interactiveBytes.buffer.slice(
+                            interactiveBytes.byteOffset,
+                            interactiveBytes.byteOffset + interactiveBytes.byteLength,
+                        ),
+                    };
+                }
+                throw new Error(`unexpected fetch: ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                throw new Error('syncFetch must not run for pre-compiled interactive chunk');
+            },
+        });
+        try {
+            await loader.getManifest();
+            // Flush async fetch + verify + WebAssembly.compile before bindMain().
+            await new Promise((r) => setTimeout(r, 20));
+            const intFetch = fetches.find((f) => f.url.endsWith('interactive.aaaaaaaaaaaa.wasm'));
+            assert.ok(intFetch, 'interactive chunk must start fetching before bindMain()');
+            assert.equal(intFetch.priority, 'low');
+            assert.equal(fetches.some((f) => f.url.includes('cold-0')), false, 'cold-0 must stay unfetched');
+
+            const mainInst = new WebAssembly.Instance(new WebAssembly.Module(mainBytes));
+            loader.bindMain(mainInst.exports, { mainBuildId: MAIN_BUILD_ID });
+            // Immediately callable without awaiting a microtask or triggering syncFetch.
+            assert.equal(mainInst.exports.call_interactive(), 55);
+            assert.equal(syncCalls, 0);
+            assert.deepEqual(loader.syncLoads(), []);
+            await loader.interactiveReady();
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 2. Slow interactive chunk does not block bindMain() and finishes via interactiveReady().
+    {
+        let releaseInteractive;
+        const gate = new Promise((r) => { releaseInteractive = r; });
+        let syncCalls = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            fetch: async (url) => {
+                if (url.endsWith('interactive.aaaaaaaaaaaa.wasm')) {
+                    await gate;
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => interactiveBytes.buffer.slice(
+                            interactiveBytes.byteOffset,
+                            interactiveBytes.byteOffset + interactiveBytes.byteLength,
+                        ),
+                    };
+                }
+                throw new Error(`unexpected fetch: ${url}`);
+            },
+            syncFetch: () => {
+                syncCalls += 1;
+                return { ok: true, status: 200, bytes: interactiveBytes };
+            },
+        });
+        try {
+            const mainInst = new WebAssembly.Instance(new WebAssembly.Module(mainBytes));
+            loader.bindMain(mainInst.exports, { mainBuildId: MAIN_BUILD_ID });
+            releaseInteractive();
+            await loader.interactiveReady();
+            assert.equal(mainInst.exports.call_interactive(), 55);
+            assert.equal(syncCalls, 0);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 3. prefetchInteractive: false opts out of automatic fetching.
+    {
+        let fetchCount = 0;
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            baseUrl: 'https://example.test/app',
+            mainBuildId: MAIN_BUILD_ID,
+            prefetchInteractive: false,
+            fetch: async () => {
+                fetchCount += 1;
+                throw new Error('should not fetch');
+            },
+        });
+        try {
+            await loader.interactiveReady();
+            assert.equal(fetchCount, 0);
+        } finally {
+            loader.destroy();
+        }
+    }
+});

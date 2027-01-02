@@ -485,11 +485,21 @@ scripts/web-build.sh my-app --split --profile start.prof --out target/web
   browser contexts and bitwise-OR them into one union (failing if any module hash differs).
   Text profiles are also accepted by `--profile` (one `idx:<n>`, `def:<n>`, or `sym:<name>` per
   line, plus optional `hash=<16hex>`; `sym:` keeps every defined function sharing that name).
-- **Split (`--split --profile <file>`):** Repeatable; unions multiple recordings and forwards
-  `--keep <glob>` (repeatable), `--no-default-keep`, and `--max-chunk-bytes <n>` directly to
-  `rune split`. Stale binary profiles whose 64-bit module hash or function count does not match
-  the uninstrumented module are rejected. (You can also call `rune split --instrument app.wasm -o
-  app.inst.wasm` and `rune split app.wasm --out-dir out --profile start.prof --pre-opt` directly.)
+- **Split (`--split --profile [tier=]<file>`):** Repeatable; unions multiple recordings per tier
+  and forwards `--keep <glob>` (repeatable), `--no-default-keep`, and `--max-chunk-bytes <n>`
+  directly to `rune split`. Bare paths and `first-frame=<file>` go into `main`;
+  `interactive=<file>` places functions recorded only in the interactive tier (excluding functions
+  behind explicit `#[rune::split]` boundaries) into `interactive` (or size-bounded `interactive-N`)
+  chunk(s) marked `"tier": "interactive"` in `split-manifest.json`, and prints tier byte totals
+  alongside `main` (prefix a literal path containing `=` with `./`). As soon as the manifest
+  resolves, `chunk-loader.js` starts fetching and compiling `interactive` chunks in parallel with
+  `main` using `{ priority: 'low' }` (opt out with `prefetchInteractive: false`), synchronously
+  instantiates any already-compiled `interactive` chunks inside `bindMain()` without blocking the
+  first frame on still-downloading ones, and exposes `splitLoader.interactiveReady()` to await
+  them. Stale binary profiles whose 64-bit module hash or function count does not match the
+  uninstrumented module are rejected. (You can also call `rune split --instrument app.wasm -o
+  app.inst.wasm` and `rune split app.wasm --out-dir out --profile first-frame=start.prof --profile
+  interactive=input.prof --pre-opt` directly.)
 
 - **Keep rules:** By default `--profile` also keeps idle/between-frame cleanup functions
   (`shrink_*`, `compact_*`, `rest`, `on_rest`, `trim_unused`, `give_back`) that a single

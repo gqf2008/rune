@@ -19,11 +19,11 @@ use crate::split::plan::{
     ChunkBuildCtx, PlannedExport, PlannedExportTarget, bucket_chunk_table_slots, build_chunk_plan,
     build_main_plan, plan_cross_module_exports,
 };
-use crate::split::profile::ProfileSplitPlan;
-use crate::split::profile::pack::pack_cold_chunks;
+use crate::split::profile::pack::{pack_cold_chunks, pack_interactive_chunks};
 use crate::split::profile::slots::{
     PlannedTableSlots, assign_profile_table_slots, ensure_table_import_for_stubs,
 };
+use crate::split::profile::{INTERACTIVE_TIER, ProfileSplitPlan};
 use crate::split::reloc::{LinkingSymbol, ParsedDataKind, ParsedModule};
 use crate::split::shared_guard::collect_shared_indirect_guard;
 
@@ -46,6 +46,28 @@ pub fn build_profile_split_plan(
 pub fn build_profile_split_plan_with_options(
     module: &ParsedModule,
     hot_from_profile: &DenseBitSet,
+    max_chunk_bytes: u64,
+    stable_names: bool,
+    previous_layout: Option<&BTreeMap<String, String>>,
+) -> Result<ProfileSplitPlan, CliError> {
+    build_profile_split_plan_with_tiers(
+        module,
+        hot_from_profile,
+        &DenseBitSet::new(),
+        max_chunk_bytes,
+        stable_names,
+        previous_layout,
+    )
+}
+
+/// Like [`build_profile_split_plan_with_options`], also placing functions recorded in
+/// `interactive_from_profile` (and not already in `main` or exclusive to an explicit
+/// `#[rune::split]` chunk) into size-bounded `interactive` / `interactive-N` chunk(s) marked with
+/// tier `"interactive"`.
+pub fn build_profile_split_plan_with_tiers(
+    module: &ParsedModule,
+    hot_from_profile: &DenseBitSet,
+    interactive_from_profile: &DenseBitSet,
     max_chunk_bytes: u64,
     stable_names: bool,
     previous_layout: Option<&BTreeMap<String, String>>,
@@ -219,21 +241,51 @@ pub fn build_profile_split_plan_with_options(
         data_slots[d as usize] = OwnerSlot::Main;
     }
 
-    // Pack cold functions (and their newly claimed data segments) into crate-grouped, size-bounded
-    // `cold-N` chunks (preserving `previous_layout` assignments when they still fit).
-    let mut cold_funcs: Vec<u32> = cold_pool_set.iter().collect();
+    // Split deferred functions into the optional `interactive` tier (excluding functions reachable
+    // only behind explicit `#[rune::split]` boundaries) and the remaining `cold-N` pool.
+    let mut interactive_funcs = Vec::new();
+    let mut cold_funcs = Vec::new();
+    for f in cold_pool_set.iter() {
+        if interactive_from_profile.contains(f) && !explicit_only_funcs.contains(f) {
+            interactive_funcs.push(f);
+        } else {
+            cold_funcs.push(f);
+        }
+    }
+    sort_funcs_canonical(module, &mut interactive_funcs);
     sort_funcs_canonical(module, &mut cold_funcs);
     let mut chunk_names = explicit_names;
-    let used_names: BTreeSet<String> = chunk_names.iter().cloned().collect();
+    let mut chunk_tiers: Vec<Option<String>> = vec![None; chunk_names.len()];
+    let mut used_names: BTreeSet<String> = chunk_names.iter().cloned().collect();
+    let mut claimed_data = main_data_set.clone();
+    let cold_start_idx = num_explicit;
+    let interactive_buckets = pack_interactive_chunks(
+        module,
+        &interactive_funcs,
+        &mut claimed_data,
+        max_chunk_bytes,
+        &mut used_names,
+    );
+    for (name, bucket) in interactive_buckets {
+        let c_idx = chunk_names.len() as u32;
+        for &f in &bucket {
+            if let Some(off) = module.defined_func_offset(f) {
+                func_slots[off] = OwnerSlot::Chunk(c_idx);
+            }
+        }
+        chunk_names.push(name);
+        chunk_tiers.push(Some(INTERACTIVE_TIER.to_string()));
+    }
+    // Pack cold functions (and their newly claimed data segments) into crate-grouped, size-bounded
+    // `cold-N` chunks (preserving `previous_layout` assignments when they still fit).
     let cold_buckets = pack_cold_chunks(
         module,
         &cold_funcs,
-        &main_data_set,
+        &claimed_data,
         max_chunk_bytes,
         &used_names,
         previous_layout,
     );
-    let cold_start_idx = num_explicit;
     let mut cold_layout = Vec::with_capacity(cold_buckets.len());
     for (name, bucket) in cold_buckets {
         let c_idx = chunk_names.len() as u32;
@@ -250,6 +302,7 @@ pub fn build_profile_split_plan_with_options(
         }
         cold_layout.push((name.clone(), syms.into_iter().collect()));
         chunk_names.push(name);
+        chunk_tiers.push(None);
     }
     let num_chunks = chunk_names.len();
 
@@ -396,6 +449,7 @@ pub fn build_profile_split_plan_with_options(
         shared_stubs: stubs.shared,
         chunk_stubs: stubs.chunks,
         loader_slot,
+        chunk_tiers,
         cold_layout,
         slot_map,
     })

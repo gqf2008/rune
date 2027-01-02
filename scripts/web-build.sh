@@ -47,7 +47,7 @@ Options:
   --instrument           With --split, emit a servable single-module instrumented build using
                          the same relocs Cargo build as --split --profile; generated index.html
                          exposes window.__runeSplitProfile() returning RPROF v1 bytes
-  --profile FILE         With --split, pass a recorded startup profile to rune split (repeatable;
+  --profile [TIER=]FILE  With --split, pass a recorded profile (first-frame|interactive) to rune split (repeatable;
                          RPROF v1 binary or text; unions multiple runs)
   --keep GLOB            With --split --profile, keep matching function names in main (repeatable; skips #[rune::split]-only funcs)
   --no-default-keep      With --split --profile, disable built-in idle/cleanup keep rules
@@ -297,7 +297,18 @@ for keep_pat in ${split_keeps[@]+"${split_keeps[@]}"}; do
         exit 2
     fi
 done
-for prof_path in ${split_profiles[@]+"${split_profiles[@]}"}; do
+for prof_spec in ${split_profiles[@]+"${split_profiles[@]}"}; do
+    prof_path=$prof_spec
+    case "$prof_spec" in
+        first-frame=*|interactive=*) prof_path=${prof_spec#*=} ;;
+        *=*)
+            prof_prefix=${prof_spec%%=*}
+            if [[ $prof_prefix != */* && $prof_prefix != *\\* && $prof_prefix != *.* ]]; then
+                echo "unknown --profile tier: $prof_prefix (expected first-frame or interactive)" >&2
+                exit 2
+            fi
+            ;;
+    esac
     if [[ -z $prof_path || ! -f $prof_path ]]; then
         echo "split profile not found: $prof_path" >&2
         exit 2
@@ -3589,6 +3600,8 @@ if isinstance(manifest.get("shared"), dict):
     entries.append((manifest["shared"].get("name", "shared"), manifest["shared"]))
 for chunk in manifest.get("chunks") or []:
     entries.append((chunk.get("name", chunk.get("file", "chunk")), chunk))
+interactive_stats = []
+cold_stats = []
 for label, entry in entries:
     fname = entry.get("file")
     if not fname:
@@ -3599,6 +3612,20 @@ for label, entry in entries:
     br = entry.get("brotli_bytes")
     br_s = f", {br:,} bytes brotli" if isinstance(br, int) else ""
     print(f"{label:<12} {p}: {len(b):,} bytes raw, {gz:,} bytes gzip{br_s}")
+    if entry.get("tier") == "interactive":
+        interactive_stats.append((len(b), gz, br))
+    elif label.startswith("cold-"):
+        cold_stats.append((len(b), gz, br))
+if interactive_stats:
+    def fmt_tier(name, stats):
+        raw = sum(x[0] for x in stats)
+        gz = sum(x[1] for x in stats)
+        br_s = f", {sum(x[2] for x in stats):,} bytes brotli" if all(isinstance(x[2], int) for x in stats) else ""
+        noun = "chunk" if len(stats) == 1 else "chunks"
+        print(f"tier:{name:<7} ({len(stats)} {noun}): {raw:,} bytes raw, {gz:,} bytes gzip{br_s}")
+    fmt_tier("interactive", interactive_stats)
+    if cold_stats:
+        fmt_tier("cold", cold_stats)
 PY
     else
         py_lf -c 'import gzip,pathlib,sys; p=pathlib.Path(sys.argv[1]); b=p.read_bytes(); print(f"{p}: {len(b):,} bytes raw, {len(gzip.compress(b,mtime=0)):,} bytes gzip")' "$out/app_bg.wasm"

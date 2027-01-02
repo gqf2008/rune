@@ -285,6 +285,25 @@ test('--split --profile forwards repeatable profile/keep/no-default-keep/max-chu
         const slotsIdx = firstCall.indexOf('--slots-out');
         assert.ok(slotsIdx !== -1 && firstCall[slotsIdx + 1] === slotsOut);
 
+        // Tiered --profile first-frame=... and interactive=... validate the inner path and forward verbatim.
+        runBuild(ws, [
+            '--split',
+            '--opt-level', 'none',
+            '--profile', `first-frame=${p1}`,
+            `--profile=interactive=${p2}`,
+        ]);
+        const calls = readFileSync(join(ws.dir, 'rune-args'), 'utf8').split('---\n').filter(Boolean);
+        const tieredCall = calls.find((c) => c.includes(`interactive=${p2}`));
+        assert.ok(tieredCall && tieredCall.includes(`first-frame=${p1}`), 'tiered --profile args must be forwarded');
+        assert.throws(
+            () => runBuild(ws, ['--split', '--opt-level', 'none', '--profile', `warm=${p1}`]),
+            /unknown --profile tier: warm/,
+        );
+        assert.throws(
+            () => runBuild(ws, ['--split', '--opt-level', 'none', '--profile', `interactive=${join(ws.dir, 'nope.prof')}`]),
+            /split profile not found/,
+        );
+
         const bad = join(ws.dir, 'stale.prof');
         writeFileSync(bad, 'BAD_HASH\n');
         assert.throws(

@@ -881,6 +881,7 @@ fn parse_split_cli_flags_for_instrument_and_profile() {
                 chunk_tag: None,
                 profile: ProfileOptions {
                     profiles: vec![PathBuf::from("a.prof"), PathBuf::from("b.prof")],
+                    interactive_profiles: Vec::new(),
                     keep: vec!["*warm_*".into()],
                     default_keep: false,
                     max_chunk_bytes: 4096,

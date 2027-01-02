@@ -619,6 +619,7 @@ function measureChunkEntry(entry, manifestDir, brotliQuality = 11) {
         name: String(entry.name ?? file),
         file,
         hash: typeof entry.hash === 'string' ? entry.hash : null,
+        ...(typeof entry.tier === 'string' && entry.tier ? { tier: entry.tier } : {}),
         imports: Array.isArray(entry.imports) ? entry.imports.map(String) : [],
         split_points: Array.isArray(entry.split_points) ? entry.split_points.map(String) : [],
         sizes: { raw, gzip, brotli },
@@ -1030,6 +1031,15 @@ export function formatTextReport(report, options = {}) {
         for (const r of rows) {
             const brStr = r.sizes.brotli !== null ? fmtInt(r.sizes.brotli) : 'n/a';
             lines.push(`  ${r.name.padEnd(nameWidth)} ${r.file.padEnd(fileWidth)} ${fmtInt(r.sizes.raw).padStart(12)} ${brStr.padStart(12)}`);
+        }
+        const interactiveRows = report.split.chunks.filter((r) => r.tier === 'interactive');
+        if (interactiveRows.length > 0) {
+            const intRaw = interactiveRows.reduce((acc, r) => acc + r.sizes.raw, 0);
+            const intBr = interactiveRows.every((r) => r.sizes.brotli !== null)
+                ? fmtInt(interactiveRows.reduce((acc, r) => acc + r.sizes.brotli, 0))
+                : 'n/a';
+            const intLabel = `tier:interactive (${interactiveRows.length})`;
+            lines.push(`  ${intLabel.padEnd(nameWidth)} ${''.padEnd(fileWidth)} ${fmtInt(intRaw).padStart(12)} ${intBr.padStart(12)}`);
         }
         const totalLabel = `total (${report.split.totals.module_count} modules)`;
         const totalBr = report.split.totals.brotli !== null ? fmtInt(report.split.totals.brotli) : 'n/a';

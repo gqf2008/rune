@@ -14,6 +14,7 @@ export const BUILD_ID_GLOBAL = '__runeBuildId';
 export const MAIN_IMPORT_MODULE = 'm';
 export const SHARED_IMPORT_MODULE = 'h';
 export const BUILD_ID_SECTION = 'rune_build_id';
+export const INTERACTIVE_TIER = 'interactive';
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 // Minimal 48-byte MVP Wasm module importing `e.l(i32, i32) -> ()` and exporting
@@ -965,13 +966,18 @@ function createDeadline(timeoutMs, label) {
     };
 }
 
-async function fetchWithDeadline(fetchImpl, url, deadline, signalOverride) {
+async function fetchWithDeadline(fetchImpl, url, deadline, signalOverride, fetchOptions) {
     if (deadline.isTimedOut()) {
         throw deadline.error();
     }
     try {
         const signal = signalOverride ?? deadline.signal;
-        const init = signal ? { signal } : undefined;
+        let init;
+        if (signal || fetchOptions?.priority) {
+            init = {};
+            if (signal) init.signal = signal;
+            if (fetchOptions?.priority) init.priority = fetchOptions.priority;
+        }
         return await deadline.race(Promise.resolve().then(() => fetchImpl(url, init)));
     } catch (error) {
         if (deadline.isTimedOut()) {
@@ -1190,6 +1196,7 @@ export function createSplitLoader(options = {}) {
         ? (hasBufferKey(options) ? cloneOptionsWithoutMainBuffers(options) : options)
         : null;
     const initialPrefetchChunks = Array.isArray(options.prefetchChunks) ? options.prefetchChunks : null;
+    const prefetchInteractive = options.prefetchInteractive !== false;
     const target = resolveGlobal(options);
     const loaded = new Map();
     const inflight = new Map();
@@ -1216,6 +1223,8 @@ export function createSplitLoader(options = {}) {
     let boundBridgeTable = null;
     let boundBridgeSlot = -1;
     let boundBridgeFunc = null;
+    let interactiveStartedFor = null;
+    let interactiveReadyPromise = null;
     let destroyed = false;
     let resolveMainReady;
     const mainReady = new Promise((resolve) => {
@@ -1343,8 +1352,110 @@ export function createSplitLoader(options = {}) {
             }
         }
         maybePublishVerifiedBuildId();
+        if (manifestValue) {
+            startInteractivePrefetch(manifestValue);
+            instantiateCompiledInteractive(manifestValue);
+        }
         resolveMainReady(mainImportObj);
         return mainImportObj;
+    }
+
+    function interactiveChunkNames(manifest) {
+        const list = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
+        const names = [];
+        const seen = new Set();
+        for (const entry of list) {
+            if (
+                entry?.tier === INTERACTIVE_TIER
+                && typeof entry.name === 'string'
+                && entry.name
+                && !seen.has(entry.name)
+            ) {
+                seen.add(entry.name);
+                names.push(entry.name);
+            }
+        }
+        return names;
+    }
+
+    function startInteractivePrefetch(manifest) {
+        if (!prefetchInteractive || destroyed || !manifest || interactiveStartedFor === manifest) {
+            return;
+        }
+        interactiveStartedFor = manifest;
+        const names = interactiveChunkNames(manifest);
+        if (names.length === 0) {
+            interactiveReadyPromise = null;
+            return;
+        }
+        const tasks = names.map((name) => prefetch(name, { priority: 'low' }));
+        interactiveReadyPromise = Promise.all(tasks).then(() => undefined);
+    }
+
+    function instantiateCompiledInteractive(manifest) {
+        if (
+            !prefetchInteractive
+            || destroyed
+            || !mainImportObj
+            || !mainBuildIdVerified
+            || mainBuildIdKnown !== manifest?.build_id
+        ) {
+            return;
+        }
+        const names = interactiveChunkNames(manifest);
+        for (const name of names) {
+            if (loaded.has(name)) continue;
+            const wasmModule = compiled.get(name);
+            if (!wasmModule) continue;
+            const entry = lookupChunkEntry(manifest, name);
+            if (!entry) continue;
+            const declaredShared = Array.isArray(entry.imports) && entry.imports.includes('shared');
+            const needsShared = declaredShared || (
+                typeof WebAssembly.Module?.imports === 'function'
+                && WebAssembly.Module.imports(wasmModule).some((imp) => imp.module === SHARED_IMPORT_MODULE)
+            );
+            let sharedLoaded = null;
+            if (needsShared) {
+                sharedLoaded = loaded.get('shared') ?? null;
+                if (!sharedLoaded) {
+                    const sharedMod = compiled.get('shared');
+                    if (!sharedMod || !manifest.shared) continue;
+                    const sharedImports = Object.create(null);
+                    if (defaultExtraImports && typeof defaultExtraImports === 'object') {
+                        for (const key of Object.keys(defaultExtraImports)) {
+                            sharedImports[key] = defaultExtraImports[key];
+                        }
+                    }
+                    sharedImports[MAIN_IMPORT_MODULE] = mainImportObj;
+                    try {
+                        const sharedInst = new WebAssembly.Instance(sharedMod, sharedImports);
+                        sharedLoaded = { exports: sharedInst.exports, buildId: manifest.build_id };
+                        loaded.set('shared', sharedLoaded);
+                        compiled.delete('shared');
+                    } catch {
+                        // Let the in-flight async load() handle and report instantiation errors.
+                        continue;
+                    }
+                }
+            }
+            const importObject = Object.create(null);
+            if (defaultExtraImports && typeof defaultExtraImports === 'object') {
+                for (const key of Object.keys(defaultExtraImports)) {
+                    importObject[key] = defaultExtraImports[key];
+                }
+            }
+            importObject[MAIN_IMPORT_MODULE] = mainImportObj;
+            if (needsShared) {
+                importObject[SHARED_IMPORT_MODULE] = sharedLoaded.exports;
+            }
+            try {
+                const instance = new WebAssembly.Instance(wasmModule, importObject);
+                loaded.set(name, { exports: instance.exports, buildId: manifest.build_id });
+                compiled.delete(name);
+            } catch {
+                // Let the in-flight async load() handle and report instantiation errors.
+            }
+        }
     }
 
     /**
@@ -1422,6 +1533,7 @@ export function createSplitLoader(options = {}) {
         prefetchSlotMap();
         if (manifestValue) {
             maybePublishVerifiedBuildId();
+            startInteractivePrefetch(manifestValue);
             return manifestValue;
         }
         const isExternal = !deadlineOrOptions || typeof deadlineOrOptions.race !== 'function';
@@ -1447,6 +1559,7 @@ export function createSplitLoader(options = {}) {
                     manifestValue = parsed;
                     invalidateManifestIndex();
                     maybePublishVerifiedBuildId();
+                    startInteractivePrefetch(parsed);
                     return parsed;
                 })().catch((err) => {
                     manifestPromise = null;
@@ -1571,7 +1684,7 @@ export function createSplitLoader(options = {}) {
         }
     }
 
-    function compileChunk(manifest, entry, canonicalName, deadline, loadEpoch) {
+    function compileChunk(manifest, entry, canonicalName, deadline, loadEpoch, priority) {
         if (destroyed) {
             return Promise.reject(new SplitLoadError('FETCH', `Split loader was destroyed while loading chunk ${canonicalName}`));
         }
@@ -1627,7 +1740,7 @@ export function createSplitLoader(options = {}) {
             let capturedBytes = null;
             try {
                 const url = resolveAssetUrl(entry.file, assetOptions);
-                const response = await raceFetch(fetchWithDeadline(fetchImpl, url, deadline, fetchController?.signal));
+                const response = await raceFetch(fetchWithDeadline(fetchImpl, url, deadline, fetchController?.signal, priority ? { priority } : undefined));
                 if (response && (response.status === 404 || response.status === 410)) {
                     throw new SplitLoadError(
                         'STALE',
@@ -1766,13 +1879,23 @@ export function createSplitLoader(options = {}) {
                     if (!manifest.shared) {
                         throw new SplitLoadError('COMPILE', `Split chunk ${canonicalName} requires shared chunk, but manifest.shared is null`);
                     }
-                    sharedTask = load('shared', { timeoutMs });
+                    sharedTask = load(
+                        'shared',
+                        loadOptions.priority ? { timeoutMs, priority: loadOptions.priority } : { timeoutMs },
+                    );
                     sharedTask.catch(() => {});
                 }
 
                 let wasmModule;
                 try {
-                    wasmModule = await compileChunk(manifest, entry, canonicalName, deadline, loadEpoch);
+                    wasmModule = await compileChunk(
+                        manifest,
+                        entry,
+                        canonicalName,
+                        deadline,
+                        loadEpoch,
+                        loadOptions.priority,
+                    );
                 } catch (error) {
                     // If loadSync aborted our in-flight fetch and instantiated the chunk
                     // synchronously, resolve waiting async callers to that loaded instance.
@@ -2316,6 +2439,8 @@ export function createSplitLoader(options = {}) {
         chunkDataRanges.clear();
         syncLoadRecords.length = 0;
         invalidateManifestIndex();
+        interactiveStartedFor = null;
+        interactiveReadyPromise = null;
         mainBuildIdVerified = false;
     }
 
@@ -2412,12 +2537,20 @@ export function createSplitLoader(options = {}) {
             prefetch(name);
         }
     }
+    if (manifestValue) {
+        startInteractivePrefetch(manifestValue);
+    }
+
+    function interactiveReady() {
+        return interactiveReadyPromise ?? Promise.resolve();
+    }
 
     return {
         load,
         loadSync,
         syncLoads,
         prefetch,
+        interactiveReady,
         chunks,
         resolveChunkName,
         bindMain,

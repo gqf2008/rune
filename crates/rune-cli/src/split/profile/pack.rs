@@ -237,14 +237,99 @@ fn parse_v0_crate(rest: &str) -> &str {
     ""
 }
 
-fn alloc_cold_name(used: &mut BTreeSet<String>, next_num: &mut usize) -> String {
+fn alloc_prefixed_name(
+    prefix: &str,
+    used: &mut BTreeSet<String>,
+    next_num: &mut usize,
+) -> String {
     loop {
-        let candidate = format!("cold-{}", *next_num);
+        let candidate = format!("{prefix}-{}", *next_num);
         *next_num += 1;
         if used.insert(candidate.clone()) {
             return candidate;
         }
     }
+}
+
+fn size_funcs_by_crate<'a>(
+    module: &'a ParsedModule,
+    funcs: &[u32],
+    claimed_data: &mut DenseBitSet,
+) -> BTreeMap<&'a str, Vec<(u32, u64)>> {
+    let mut grouped_funcs: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for &f in funcs {
+        let group = symbol_crate_group(module.func_names.get(f));
+        grouped_funcs.entry(group).or_default().push(f);
+    }
+
+    let mut queue = VecDeque::new();
+    let mut sized_groups: BTreeMap<&str, Vec<(u32, u64)>> = BTreeMap::new();
+    for (group, group_funcs) in grouped_funcs {
+        let mut sized = Vec::with_capacity(group_funcs.len());
+        for f in group_funcs {
+            let Some(off) = module.defined_func_offset(f) else { continue };
+            let body = &module.bodies[off];
+            let fn_bytes = (body.body_range.len() as u64).saturating_add(16);
+
+            queue.clear();
+            let mut new_data_bytes = 0u64;
+            for &d in module.edges.used_data(&body.used_data) {
+                if (d as usize) < module.data_segments.len() && claimed_data.insert(d) {
+                    queue.push_back(d);
+                }
+            }
+            for reloc in &body.relocs {
+                if let Some(d) = reloc_data_segment(module, reloc.entry.ty, reloc.entry.index)
+                    && claimed_data.insert(d)
+                {
+                    queue.push_back(d);
+                }
+            }
+            while let Some(d) = queue.pop_front() {
+                let seg = &module.data_segments[d as usize];
+                new_data_bytes =
+                    new_data_bytes.saturating_add(seg.data.len() as u64).saturating_add(16);
+                for reloc in &seg.relocs {
+                    if let Some(next) = reloc_data_segment(module, reloc.entry.ty, reloc.entry.index)
+                        && claimed_data.insert(next)
+                    {
+                        queue.push_back(next);
+                    }
+                }
+            }
+            sized.push((f, fn_bytes.saturating_add(new_data_bytes)));
+        }
+        sized_groups.insert(group, sized);
+    }
+    sized_groups
+}
+
+/// Packs canonically sorted `interactive_funcs` (plus their newly claimed data segments) into a
+/// single `interactive` chunk when they fit under `max_chunk_bytes` (and the name is unused), or
+/// size-bounded `interactive-N` chunks grouped by crate prefix.
+pub(super) fn pack_interactive_chunks(
+    module: &ParsedModule,
+    interactive_funcs: &[u32],
+    claimed_data: &mut DenseBitSet,
+    max_chunk_bytes: u64,
+    used_names: &mut BTreeSet<String>,
+) -> Vec<(String, Vec<u32>)> {
+    if interactive_funcs.is_empty() {
+        return Vec::new();
+    }
+    let sized_groups = size_funcs_by_crate(module, interactive_funcs, claimed_data);
+    let buckets = pack_groups(&sized_groups, max_chunk_bytes);
+    if buckets.len() == 1 && used_names.insert(super::INTERACTIVE_TIER.to_string()) {
+        return buckets
+            .into_iter()
+            .map(|b| (super::INTERACTIVE_TIER.to_string(), b))
+            .collect();
+    }
+    let mut next_num = 0usize;
+    buckets
+        .into_iter()
+        .map(|b| (alloc_prefixed_name(super::INTERACTIVE_TIER, used_names, &mut next_num), b))
+        .collect()
 }
 
 fn pack_groups(
@@ -313,52 +398,8 @@ pub(super) fn pack_cold_chunks(
         return Vec::new();
     }
 
-    let mut grouped_funcs: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
-    for &f in cold_funcs {
-        let group = symbol_crate_group(module.func_names.get(f));
-        grouped_funcs.entry(group).or_default().push(f);
-    }
-
     let mut claimed_data = main_data.clone();
-    let mut queue = VecDeque::new();
-    let mut sized_groups: BTreeMap<&str, Vec<(u32, u64)>> = BTreeMap::new();
-    for (group, funcs) in grouped_funcs {
-        let mut sized = Vec::with_capacity(funcs.len());
-        for f in funcs {
-            let Some(off) = module.defined_func_offset(f) else { continue };
-            let body = &module.bodies[off];
-            let fn_bytes = (body.body_range.len() as u64).saturating_add(16);
-
-            queue.clear();
-            let mut new_data_bytes = 0u64;
-            for &d in module.edges.used_data(&body.used_data) {
-                if (d as usize) < module.data_segments.len() && claimed_data.insert(d) {
-                    queue.push_back(d);
-                }
-            }
-            for reloc in &body.relocs {
-                if let Some(d) = reloc_data_segment(module, reloc.entry.ty, reloc.entry.index)
-                    && claimed_data.insert(d)
-                {
-                    queue.push_back(d);
-                }
-            }
-            while let Some(d) = queue.pop_front() {
-                let seg = &module.data_segments[d as usize];
-                new_data_bytes =
-                    new_data_bytes.saturating_add(seg.data.len() as u64).saturating_add(16);
-                for reloc in &seg.relocs {
-                    if let Some(next) = reloc_data_segment(module, reloc.entry.ty, reloc.entry.index)
-                        && claimed_data.insert(next)
-                    {
-                        queue.push_back(next);
-                    }
-                }
-            }
-            sized.push((f, fn_bytes.saturating_add(new_data_bytes)));
-        }
-        sized_groups.insert(group, sized);
-    }
+    let sized_groups = size_funcs_by_crate(module, cold_funcs, &mut claimed_data);
 
     let mut used_names = explicit_names.clone();
     let mut out: Vec<(String, Vec<u32>)> = Vec::new();
@@ -397,7 +438,7 @@ pub(super) fn pack_cold_chunks(
 
     let mut next_num = 0usize;
     for bucket in pack_groups(&unplaced, max_chunk_bytes) {
-        let name = alloc_cold_name(&mut used_names, &mut next_num);
+        let name = alloc_prefixed_name("cold", &mut used_names, &mut next_num);
         out.push((name, bucket));
     }
     out
