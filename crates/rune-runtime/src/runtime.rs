@@ -277,7 +277,7 @@ use virtual_list::{fill as virtual_fill, row_reorder};
 
 #[doc(hidden)] pub use web::{export as web_export, page as web_page};
 pub use web::export::{
-    DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+    DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
 };
 
 #[doc(hidden)] pub use anchor::anchor_position;

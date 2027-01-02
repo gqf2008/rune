@@ -406,6 +406,7 @@ impl WebRuntimeCoreExt for RuntimeCore {
         if flag("native_view") {
             return self.queue_hosted_native_view_key(event_key, code, base, repeat, flag("editable"));
         }
+        let queue_start = self.frame.queue.len();
         let activate = event_key.key == crate::Key::Tab || !self.web_has_text_proxy_focus();
         if let Some(key) = code {
             // Only Space or stray non-editing keys reach here as text (ordinary field typing
@@ -417,6 +418,9 @@ impl WebRuntimeCoreExt for RuntimeCore {
             self.repeat_key(event_key);
         } else {
             self.key(event_key);
+        }
+        if flag("replay") {
+            self.frame.queue.mark_static_replay_from(queue_start);
         }
         activate
     }

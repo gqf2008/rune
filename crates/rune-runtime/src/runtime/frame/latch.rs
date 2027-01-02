@@ -658,6 +658,7 @@ impl RuntimeCore {
         if let Some((x, y)) = crate::app_drag::is_globally_active().then(|| hooks::paint::app_drag_window_pointer(self)).flatten() {
             tx.cold_mut().app_drag_pointer = Some([x, y]);
         }
+        if crate::runtime::input::action::queue::in_static_replay() { tx.cold_mut().static_replay = true; }
         if self.tracing() { tx.cold_mut().trace = Some(crate::el::TraceCalls::default()); }
         tx
     }

@@ -718,9 +718,9 @@ impl Running {
                 activate = self.app.web_key(event);
                 if is_nv_key && !activate { return false; }
             }
-            Some("a11y_press" | "a11y_link" | "a11y_custom" | "a11y_value") => {
+            Some("a11y_press" | "a11y_link" | "a11y_custom" | "a11y_value" | "a11y_focus") => {
                 let _ = self.app.rt_mut().web_a11y_action(event);
-                a11y_press = matches!(event["kind"].as_str(), Some("a11y_press" | "a11y_custom" | "a11y_value"));
+                a11y_press = matches!(event["kind"].as_str(), Some("a11y_press" | "a11y_custom" | "a11y_value" | "a11y_focus"));
                 flush_a11y = true;
             }
             // The page's menu (`showMenu`) was picked from or dismissed.

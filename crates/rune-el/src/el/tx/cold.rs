@@ -486,6 +486,8 @@ tx_cold_fields! {
             /// Tag attached to subsequent `Tx::point_in`, `Tx::press_in`, and `Tx::drag_in`
             /// calls on this `Tx` (`Tx::set_input_tag`).
             outgoing_input_tag: Option<Rc<str>>,
+            /// Whether this handler is running for replayed static first-frame input (`Tx::from_static_replay`).
+            static_replay: bool,
         }
     }
 

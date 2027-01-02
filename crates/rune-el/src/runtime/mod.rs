@@ -69,7 +69,7 @@ pub use virtual_selection_host::{
     VirtualSelectionEndpoint, VirtualSelectionHit, VirtualSelectionQuery, VirtualSelectionRange,
     VirtualSelectionRect,
 };
-pub use web_export::{DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot};
+pub use web_export::{DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot};
 pub use wheel::WheelCurve;
 
 #[doc(hidden)]

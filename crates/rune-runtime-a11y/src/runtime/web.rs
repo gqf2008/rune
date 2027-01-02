@@ -33,7 +33,7 @@ pub mod export {
         pub use crate::runtime::web::hooks::dispatch_static_html_snapshot;
     }
     pub use super::hooks::{
-        DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+        DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
     };
     #[doc(hidden)]
     pub use super::hooks::ExportNode;

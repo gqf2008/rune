@@ -89,6 +89,7 @@ fn push_entries_front(
             at: entry.at,
             input: entry.input,
             space_suppressed: entry.space_suppressed,
+            static_replay: false,
             press_activation: None,
             a11y_fence: None,
             mods_snapshot: entry.mods_snapshot,
@@ -149,6 +150,7 @@ impl RuntimeCore {
                 .map_or(default_ext, |s| s.key_modifier_state);
             q.a11y_fence.is_none()
                 && q.press_activation.is_none()
+                && !q.static_replay
                 && !self
                     .edit
                     .paste_queue
@@ -326,6 +328,7 @@ impl RuntimeCore {
                         at: entry.at,
                         input: entry.input,
                         space_suppressed: entry.space_suppressed,
+                        static_replay: false,
                         press_activation: None,
                         a11y_fence: None,
                         mods_snapshot: entry.mods_snapshot,

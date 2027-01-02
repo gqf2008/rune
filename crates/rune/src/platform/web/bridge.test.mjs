@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 class FakeNode {
@@ -186,6 +187,7 @@ class FakeNode {
                     if (sel === 'a[target="_blank"]') return child.tagName === 'A' && child.target === '_blank';
                     if (sel === 'a[href]') return child.tagName === 'A' && typeof child.href === 'string' && child.href.length > 0;
                     if (sel === '[data-rune-static]') return child.hasAttribute('data-rune-static');
+                    if (sel === '[data-rune-key]') return child.hasAttribute('data-rune-key');
                     if (sel === '[id]') return child.hasAttribute('id');
                     if (sel.startsWith('#')) return child.id === unescapeCssId(sel.slice(1));
                     return child.tagName === sel.toUpperCase();
@@ -11428,6 +11430,187 @@ test('holdStaticForA11y keeps [data-rune-static] until first syncA11y flush or e
     }
 });
 
+test('static_queue.js captures pre-boot input and presented() hands off text, selection, presses, keys, and focus by data-rune-key', () => {
+    const queueSrc = readFileSync(new URL('../../../../rune-el/src/runtime/static_queue.js', import.meta.url), 'utf8');
+    const markEl = el => { el.nodeType = 1; return el; };
+
+    // 1. Full queue hand-over: typed text + backward selection -> Enter -> button click (no double-fire) -> focus by key.
+    {
+        const { doc, body, win, events, h } = setup({ page: true });
+        const rafQueue = [];
+        const savedRaf = globalThis.requestAnimationFrame;
+        const savedCustomEvent = globalThis.CustomEvent;
+        Object.defineProperty(globalThis, 'requestAnimationFrame', {
+            value: fn => { rafQueue.push(fn); return rafQueue.length; },
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(globalThis, 'CustomEvent', {
+            value: class CustomEvent { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
+            configurable: true,
+            writable: true,
+        });
+        try {
+            h.lastScrollAt = -1000;
+            doc.append(body);
+            markEl(body);
+            win.document = doc;
+            doc.body = body;
+
+            const staticStyle = markEl(doc.createElement('style'));
+            staticStyle.setAttribute('data-rune-static', '');
+            const staticScript = markEl(doc.createElement('script'));
+            staticScript.setAttribute('data-rune-static', '');
+            staticScript.setAttribute('data-rune-static-queue', '');
+            const staticRoot = markEl(doc.createElement('main'));
+            staticRoot.setAttribute('data-rune-static', '');
+
+            const search = markEl(doc.createElement('input'));
+            search.setAttribute('data-rune-key', 'root/search');
+            search.defaultValue = '';
+            const bio = markEl(doc.createElement('textarea'));
+            bio.setAttribute('data-rune-key', 'root/bio');
+            bio.defaultValue = '';
+            const submit = markEl(doc.createElement('button'));
+            submit.setAttribute('data-rune-key', 'root/submit');
+            const submitSpan = markEl(doc.createElement('span'));
+            submit.append(submitSpan);
+            const disBtn = markEl(doc.createElement('button'));
+            disBtn.setAttribute('data-rune-key', 'root/disabled');
+            disBtn.disabled = true;
+
+            staticRoot.append(search, bio, submit, disBtn);
+            body.append(staticStyle, staticScript, staticRoot);
+
+            new Function('window', queueSrc)(win);
+            assert.ok(win.__runeStaticQueue, 'static queue must attach to window');
+            // Idempotent re-run.
+            const firstQueue = win.__runeStaticQueue;
+            new Function('window', queueSrc)(win);
+            assert.equal(win.__runeStaticQueue, firstQueue);
+
+            // Type in single-line input with backward selection, then press Enter.
+            search.value = 'rune';
+            search.selectionStart = 1;
+            search.selectionEnd = 4;
+            search.selectionDirection = 'backward';
+            doc.dispatchEvent({ type: 'keydown', target: search, key: 'e', code: 'KeyE' });
+            doc.dispatchEvent({ type: 'input', target: search });
+            doc.dispatchEvent({ type: 'keydown', target: search, key: 'Enter', code: 'Enter' });
+
+            // Plain Enter in textarea is NOT queued as a key; Ctrl+Enter IS queued.
+            bio.value = 'hi\n';
+            bio.selectionStart = 3;
+            bio.selectionEnd = 3;
+            doc.dispatchEvent({ type: 'input', target: bio });
+            doc.dispatchEvent({ type: 'keydown', target: bio, key: 'Enter', code: 'Enter' });
+            doc.dispatchEvent({ type: 'keydown', target: bio, key: 'Enter', code: 'Enter', ctrlKey: true });
+
+            // Tab and disabled button clicks are ignored; Enter + click on button fires once (via click).
+            doc.dispatchEvent({ type: 'keydown', target: submit, key: 'Tab', code: 'Tab' });
+            doc.dispatchEvent({ type: 'click', target: disBtn, button: 0 });
+            doc.dispatchEvent({ type: 'keydown', target: submit, key: 'Enter', code: 'Enter' });
+            doc.dispatchEvent({ type: 'click', target: submitSpan, button: 0 });
+            // Text node target inside button also resolves to the button.
+            doc.dispatchEvent({ type: 'click', target: { nodeType: 3, parentElement: submitSpan }, button: 0 });
+            submit.focus();
+
+            bridge.syncA11y(h, JSON.stringify([
+                { k: 'button', p: 'root/submit', r: [0, 0, 80, 32], t: 'Go' },
+            ]));
+            const liveSubmit = h.a11yByPath.get('root/submit');
+            assert.ok(liveSubmit);
+
+            events.length = 0;
+            bridge.presented(h);
+            while (rafQueue.length) rafQueue.shift()();
+
+            assert.equal(win.__runeStaticQueue, undefined, 'queue must be removed on hand-over');
+            assert.equal(staticStyle.parentElement, null);
+            assert.equal(staticScript.parentElement, null);
+            assert.equal(search.hasAttribute('data-rune-key'), false);
+            assert.equal(submit.hasAttribute('data-rune-key'), false);
+            assert.equal(doc.activeElement, liveSubmit, 'DOM focus must move to live mirror button by key without id');
+
+            assert.deepEqual(events, [
+                { kind: 'a11y_value', path: 'root/search', text: 'rune', replay: true, anchor: 4, focus: 1 },
+                { kind: 'key', key: 'Enter', code: 'Enter', shift: false, ctrl: false, alt: false, meta: false, repeat: false, replay: true },
+                { kind: 'a11y_value', path: 'root/bio', text: 'hi\n', replay: true, anchor: 3, focus: 3 },
+                { kind: 'key', key: 'Enter', code: 'Enter', shift: false, ctrl: true, alt: false, meta: false, repeat: false, replay: true },
+                { kind: 'a11y_press', path: 'root/submit', replay: true },
+                { kind: 'a11y_press', path: 'root/submit', replay: true },
+                { kind: 'a11y_focus', path: 'root/submit', replay: true },
+            ]);
+
+            // Listeners are detached after hand-over.
+            doc.dispatchEvent({ type: 'click', target: submit, button: 0 });
+            assert.equal(firstQueue.events.length, 0);
+        } finally {
+            Object.defineProperty(globalThis, 'requestAnimationFrame', { value: savedRaf, configurable: true, writable: true });
+            Object.defineProperty(globalThis, 'CustomEvent', { value: savedCustomEvent, configurable: true, writable: true });
+            bridge.destroy(h);
+        }
+    }
+
+    // 2. Fallback without static_queue.js: changed field transfers value + selection, unchanged field is skipped,
+    // and DOM focus stays on the active text proxy when the runtime activates it synchronously (h.key === focusedKey).
+    {
+        const { doc, body, events, h } = setup({ page: false });
+        const rafQueue = [];
+        const savedRaf = globalThis.requestAnimationFrame;
+        const savedCustomEvent = globalThis.CustomEvent;
+        Object.defineProperty(globalThis, 'requestAnimationFrame', {
+            value: fn => { rafQueue.push(fn); return rafQueue.length; },
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(globalThis, 'CustomEvent', {
+            value: class CustomEvent { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
+            configurable: true,
+            writable: true,
+        });
+        try {
+            doc.append(body);
+            const staticRoot = markEl(doc.createElement('div'));
+            staticRoot.setAttribute('data-rune-static', '');
+            const search = markEl(doc.createElement('input'));
+            search.setAttribute('data-rune-key', 'root/search');
+            search.defaultValue = 'old';
+            search.value = 'new query';
+            search.selectionStart = 4;
+            search.selectionEnd = 9;
+            const untouched = markEl(doc.createElement('input'));
+            untouched.setAttribute('data-rune-key', 'root/untouched');
+            untouched.defaultValue = 'same';
+            untouched.value = 'same';
+            staticRoot.append(search, untouched);
+            body.append(staticRoot);
+            search.focus();
+
+            const origSend = h.send;
+            h.send = msg => {
+                origSend(msg);
+                if (msg.kind === 'a11y_value' && msg.path === 'root/search') {
+                    bridge.sync(h, 'root/search', 'new query', 0, 4, 9, false);
+                    bridge.activate(h);
+                }
+            };
+
+            events.length = 0;
+            bridge.presented(h);
+            while (rafQueue.length) rafQueue.shift()();
+
+            assert.deepEqual(events, [
+                { kind: 'a11y_value', path: 'root/search', text: 'new query', replay: true, anchor: 4, focus: 9 },
+            ]);
+            assert.equal(doc.activeElement, h.field, 'active text proxy keeps DOM focus');
+        } finally {
+            Object.defineProperty(globalThis, 'requestAnimationFrame', { value: savedRaf, configurable: true, writable: true });
+            Object.defineProperty(globalThis, 'CustomEvent', { value: savedCustomEvent, configurable: true, writable: true });
+            bridge.destroy(h);
+        }
+    }
+});
 test('takeWheelMeta queues DOM_DELTA_PIXEL metadata in FIFO order, delta-matches safely, evicts capture-stopped entries, and preserves forwarded wheelDelta', async () => {
     const { win, canvas, h } = setup();
     const out = new Float64Array(5);

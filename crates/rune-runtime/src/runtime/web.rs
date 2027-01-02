@@ -95,7 +95,7 @@ pub mod page {
 #[doc(hidden)]
 pub mod export {
     pub use super::hooks::{
-        DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+        DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
     };
     #[doc(hidden)]
     #[allow(unused_imports)]

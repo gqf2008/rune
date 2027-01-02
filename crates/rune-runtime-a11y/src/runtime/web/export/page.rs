@@ -15,10 +15,15 @@ use super::ExportNode;
 /// `display:block` keeps `(0,1,0)` specificity and yields to generated `.a0{display:none}` rules.
 #[doc(hidden)] pub const BASE_CSS: &str = "[data-rune-static],[data-rune-static] *{box-sizing:border-box;display:flex;position:relative;margin:0;padding:0;min-width:0;border:0 solid transparent}[data-rune-static] a{color:inherit;text-decoration:none}[data-rune-static] .t *{display:inline;position:static}[data-rune-static] :where(img){display:block}:where([data-rune-static]) img{height:auto}[data-rune-static] svg{display:block;position:absolute;inset:0}";
 
+/// Low-specificity UA reset emitted right after [`BASE_CSS`] only when a page exports at least one
+/// interactive `<button>`, `<input>`, or `<textarea>` (`El::static_interactive`), keeping pages
+/// without interactive controls byte-for-byte unchanged.
+#[doc(hidden)] pub const CONTROL_CSS: &str = "[data-rune-static] :where(button,input,textarea){appearance:none;-webkit-appearance:none;background:none;color:inherit;font:inherit;text-align:inherit;letter-spacing:inherit}[data-rune-static] :where(button){cursor:pointer}[data-rune-static] :where(button:disabled){cursor:default}[data-rune-static] :where(input,textarea){display:block;resize:none}";
+
 /// The value a property takes where a width sets nothing, matching `BASE_CSS`.
 fn initial(tag: &'static str, prop: &str) -> &'static str {
     match prop {
-        "display" if tag == "img" => "block",
+        "display" if matches!(tag, "img" | "input" | "textarea") => "block",
         "display" => "flex",
         "position" => "relative",
         "min-width" => "0",
@@ -185,7 +190,7 @@ fn parse_forest(nodes: &[ExportNode]) -> Vec<SourceNode<'_>> {
             push_source(&mut roots, &mut stack, done);
         }
         let item = SourceNode { node, children: Vec::new() };
-        if node.tag == "img" {
+        if super::controls::is_void_tag(node.tag) {
             push_source(&mut roots, &mut stack, item);
         } else {
             stack.push(item);
@@ -537,6 +542,13 @@ fn write_node_decls<'a>(
     }
     let flat = flatten_merged(roots);
     let count = flat.len();
+    let has_controls = flat.iter().any(|n| matches!(n.rep.tag, "button" | "input" | "textarea"));
+    if has_controls {
+        min_css_bytes = min_css_bytes.saturating_add(CONTROL_CSS.len());
+        if let Some(limit) = max_bytes && min_css_bytes > limit {
+            return Err(min_css_bytes);
+        }
+    }
 
     // Per range: declaration text to interned class ID in `class_names`.
     let mut classes: Vec<HashMap<String, u32>> = vec![HashMap::new(); width_count];
@@ -605,6 +617,9 @@ fn write_node_decls<'a>(
     let mut writer = BoundedWriter::new(base_bytes, max_bytes);
     let mut css = String::new();
     writer.push_str(&mut css, BASE_CSS)?;
+    if has_controls {
+        writer.push_str(&mut css, CONTROL_CSS)?;
+    }
     let mut sorted: Vec<(&str, u32)> = Vec::new();
     for (k, rules) in classes.iter().enumerate() {
         if rules.is_empty() {
@@ -678,7 +693,7 @@ fn write_node_decls<'a>(
             write_sizes(&mut writer, &mut body, &mut decl_buf, &node.found, widths)?;
         }
         writer.push(&mut body, '>')?;
-        if node.rep.tag == "img" {
+        if super::controls::is_void_tag(node.rep.tag) {
             continue;
         }
         writer.push_str(&mut body, &node.rep.inner)?;

@@ -155,6 +155,33 @@ impl RuntimeCore {
     #[doc(hidden)] pub key_modifier_state: crate::KeyModifierState,
 }
 
+rune_core::tls::thread_local! {
+    static STATIC_REPLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard marking the calling thread as dispatching a replayed static first-frame action.
+#[doc(hidden)] pub struct StaticReplayScope(bool);
+
+impl Drop for StaticReplayScope {
+    #[inline]
+    fn drop(&mut self) {
+        STATIC_REPLAY.with(|c| c.set(self.0));
+    }
+}
+
+/// Enters a static first-frame replay scope while one replayed [`Queued`] action runs.
+#[inline]
+#[doc(hidden)] pub fn static_replay_scope(on: bool) -> StaticReplayScope {
+    let prev = STATIC_REPLAY.with(|c| c.replace(on));
+    StaticReplayScope(prev)
+}
+
+/// Whether the calling thread is currently running a replayed static first-frame action.
+#[inline]
+#[doc(hidden)] pub fn in_static_replay() -> bool {
+    STATIC_REPLAY.with(std::cell::Cell::get)
+}
+
 /// A queued action and when the input that queued it arrived (`Tx::input_time`): the arrival
 /// time its host dispatched the input under (`input_time::scope`), none for what layout,
 /// timers, updates and polls queue.
@@ -163,6 +190,7 @@ impl RuntimeCore {
     #[doc(hidden)] pub at: Option<Instant>,
     #[doc(hidden)] pub input: bool,
     #[doc(hidden)] pub space_suppressed: bool,
+    #[doc(hidden)] pub static_replay: bool,
     #[doc(hidden)] pub press_activation: Option<crate::PressActivation>,
     #[doc(hidden)] pub a11y_fence: Option<crate::runtime::semantic::QueuedActionFence>,
     #[doc(hidden)] pub mods_snapshot: Option<ModifiersSnapshot>,
@@ -178,6 +206,7 @@ impl Queued {
             at,
             input,
             space_suppressed: false,
+            static_replay: false,
             press_activation: None,
             a11y_fence: None,
             mods_snapshot: None,
@@ -315,6 +344,7 @@ impl ActionQueue {
             at,
             input,
             space_suppressed: false,
+            static_replay: false,
             press_activation,
             a11y_fence: None,
             mods_snapshot: None,
@@ -333,10 +363,17 @@ impl ActionQueue {
             at,
             input,
             space_suppressed: false,
+            static_replay: false,
             press_activation: None,
             a11y_fence: Some(fence),
             mods_snapshot: None,
         });
+    }
+    /// Marks actions appended at or after index `from` as replayed from a static first frame.
+    #[doc(hidden)] pub fn mark_static_replay_from(&mut self, from: usize) {
+        if let Some(slice) = self.items.get_mut(from..) {
+            for q in slice { q.static_replay = true; }
+        }
     }
     /// Attaches a same-frame primary release position to the most recent pending
     /// [`Action::PrimaryRepost`] that has not yet seen its release.
@@ -598,6 +635,7 @@ impl IntoIterator for ActionQueue {
         at: None,
         input: true,
         space_suppressed: false,
+        static_replay: false,
         press_activation: None,
         a11y_fence: None,
         mods_snapshot: None,

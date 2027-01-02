@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 #[allow(unused_imports)]
 pub use rune_el::runtime::web_export::StaticHtmlReadFn;
 pub use rune_el::runtime::web_export::{
-    DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
+    DEFAULT_STATIC_HTML_MAX_BYTES, STATIC_INPUT_QUEUE_JS, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
 };
 
 #[cfg(any(any(test, feature = "test-helpers"), target_arch = "wasm32"))]

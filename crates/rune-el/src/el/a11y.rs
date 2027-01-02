@@ -200,6 +200,7 @@ impl A11yMoreFlags {
     #[doc(hidden)] pub const BUSY: u8 = 1 << 4;
     pub const READ_ONLY: u8 = 1 << 5;
     #[doc(hidden)] pub const HIT_BOX: u8 = 1 << 6;
+    #[doc(hidden)] pub const STATIC_INTERACTIVE: u8 = 1 << 7;
 
     #[inline]
     #[doc(hidden)] pub const fn has(self, bit: u8) -> bool {
@@ -342,6 +343,16 @@ impl A11yMore {
     #[inline]
     #[doc(hidden)] pub fn set_hit_box(&mut self, on: bool) {
         self.flags.set(A11yMoreFlags::HIT_BOX, on);
+    }
+
+    #[inline]
+    #[doc(hidden)] pub const fn static_interactive(&self) -> bool {
+        self.flags.has(A11yMoreFlags::STATIC_INTERACTIVE)
+    }
+
+    #[inline]
+    #[doc(hidden)] pub fn set_static_interactive(&mut self, on: bool) {
+        self.flags.set(A11yMoreFlags::STATIC_INTERACTIVE, on);
     }
 }
 
@@ -502,6 +513,11 @@ impl A11y {
     #[inline]
     #[doc(hidden)] pub fn is_hit_box(&self) -> bool {
         self.more.as_deref().is_some_and(A11yMore::is_hit_box)
+    }
+
+    #[inline]
+    #[doc(hidden)] pub fn static_interactive(&self) -> bool {
+        self.more.as_deref().is_some_and(A11yMore::static_interactive)
     }
 }
 

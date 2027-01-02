@@ -926,6 +926,21 @@ HTML), and records positive document scroll offsets as `data-rune-scroll-y`. On 
 self-contained `StaticHtmlSnapshot::to_fragment` string in `localStorage`. An image is exported as `<img>` when its
 pixels came from `ImageCache::url` or `ImageCache::file`; shapes become inline SVG.
 
+To let users click controls and type before the wasm arrives, opt individual elements in with
+`El::static_interactive()`. Opted-in buttons and pressable controls export as native
+`<button type="button">`, and non-secure text fields export as `<input>` or `<textarea>` with
+their placeholder, value, and accessible label, each carrying `data-rune-key` set to its element
+path (controls without `El::static_interactive()` stay inert, and `El::secure` subtrees stay
+unconditionally excluded). `--html` and `StaticHtmlSnapshot::into_template` automatically include
+the small, wasm-free `STATIC_INPUT_QUEUE_JS` capture script (at `<!-- rune:static-queue -->` or
+after the static stylesheet) when a snapshot has interactive controls; under a strict CSP or when
+injecting `StaticHtmlSnapshot::to_fragment` via `innerHTML`, serve `STATIC_INPUT_QUEUE_JS` as an
+external `<script src="…" data-rune-static-queue>` to suppress the inline tag. At hand-over, the
+web bridge replays queued presses, key presses, typed text, and selection in order, and moves
+focus to the matching live control (ignoring targets that are no longer `static_interactive` or
+are secure). Handlers can call `Tx::from_static_replay()` to drop or defer replayed input they
+cannot honour yet.
+
 For grid layout, the exporter emits `display: grid`, `grid-template-columns` (single tracks and
 `repeat()` with a fixed count, `auto-fill`, or `auto-fit`, using `px`, `%`, `fr`, `auto`,
 `min-content`, `max-content`, `fit-content`, or `minmax()`), child `grid-column` and `grid-row`
