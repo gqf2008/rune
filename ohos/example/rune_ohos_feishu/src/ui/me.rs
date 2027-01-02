@@ -195,7 +195,7 @@ pub fn connections_page(s: &State, p: &Palette) -> El {
 
     let mut section = col().w_full().fill(p.cell_bg);
     let ws_text = match s.ws_state {
-        1 => "已连接（长连接）".to_string(),
+        1 => format!("已连接（长连接）· 收到 {} 帧 / {} 消息事件", s.ws_frames, s.ws_events),
         2 => format!("连接失败：{}", s.ws_detail),
         _ => if s.demo { "演示模式未连接".to_string() } else { "未连接".to_string() },
     };

@@ -41,6 +41,8 @@ pub enum Evt {
     },
     /// Long-connection status (connected or last failure).
     Realtime { connected: bool, error: Option<String> },
+    /// Counters for the current long-connection session: binary frames / message events received.
+    WsStats { frames: u64, events: u64 },
     Failed { context: String, error: String },
 }
 
@@ -320,6 +322,13 @@ fn fetch_chats(s: &mut Session) -> Result<Vec<Chat>, String> {
         let more = data["has_more"].as_bool().unwrap_or(false);
         if !more || page.is_empty() {
             break;
+        }
+    }
+    // Add p2p bot chats discovered through long-connection events and saved locally;
+    // GET /im/v1/chats does not list them.
+    for saved in load_event_chats() {
+        if !chats.iter().any(|c| c.id == saved.id) {
+            chats.push(saved);
         }
     }
     // Fill the preview with each chat's latest message (bounded to keep startup quick).
@@ -703,50 +712,49 @@ pub(crate) fn decode_frame(buf: &[u8]) -> Option<Frame> {
     let mut f = Frame::default();
     let mut pos = 0usize;
     while pos < buf.len() {
-        let tag = buf[pos];
-        pos += 1;
-        match tag {
-            0x08 => f.seq = read_varint(buf, &mut pos)?,
-            0x10 => f.log_id = read_varint(buf, &mut pos)?,
-            0x18 => f.service = read_varint(buf, &mut pos)? as i32,
-            0x20 => f.method = read_varint(buf, &mut pos)? as i32,
-            0x2a => {
+        // Protobuf tags are varints: higher field numbers (frontier metadata, fields >= 16)
+        // take more than one byte.
+        let tag = read_varint(buf, &mut pos)?;
+        let field = tag >> 3;
+        let wire = (tag & 0x07) as u8;
+        match field {
+            1 if wire == 0 => f.seq = read_varint(buf, &mut pos)?,
+            2 if wire == 0 => f.log_id = read_varint(buf, &mut pos)?,
+            3 if wire == 0 => f.service = read_varint(buf, &mut pos)? as i32,
+            4 if wire == 0 => f.method = read_varint(buf, &mut pos)? as i32,
+            5 if wire == 2 => {
                 let sub = read_ld(buf, &mut pos)?;
                 let mut key = String::new();
                 let mut val = String::new();
                 let mut p = 0usize;
                 while p < sub.len() {
-                    match sub[p] {
-                        0x0a => {
-                            p += 1;
+                    let htag = read_varint(sub, &mut p)?;
+                    match htag >> 3 {
+                        1 if htag & 0x07 == 2 => {
                             let b = read_ld(sub, &mut p)?;
                             key = std::str::from_utf8(b).ok()?.to_string();
                         }
-                        0x12 => {
-                            p += 1;
+                        2 if htag & 0x07 == 2 => {
                             let b = read_ld(sub, &mut p)?;
                             val = std::str::from_utf8(b).ok()?.to_string();
                         }
-                        t => {
-                            p += 1;
-                            skip_field(sub, t, &mut p)?;
-                        }
+                        _ => skip_field(sub, (htag & 0x07) as u8, &mut p)?,
                     }
                 }
                 f.headers.push((key, val));
             }
-            0x32 | 0x3a | 0x4a => {
+            6 | 7 | 9 if wire == 2 => {
                 let _ = read_ld(buf, &mut pos)?;
             }
-            0x42 => f.payload = read_ld(buf, &mut pos)?.to_vec(),
-            t => skip_field(buf, t, &mut pos)?,
+            8 if wire == 2 => f.payload = read_ld(buf, &mut pos)?.to_vec(),
+            _ => skip_field(buf, wire, &mut pos)?,
         }
     }
     Some(f)
 }
 
-fn skip_field(buf: &[u8], tag: u8, pos: &mut usize) -> Option<()> {
-    match tag & 0x07 {
+fn skip_field(buf: &[u8], wire: u8, pos: &mut usize) -> Option<()> {
+    match wire {
         0 => {
             read_varint(buf, pos)?;
         }
@@ -798,7 +806,7 @@ fn set_tcp_timeouts(stream: &mut tungstenite::stream::MaybeTlsStream<std::net::T
 }
 
 fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, tx: Sender<Evt>, stop: Arc<AtomicBool>) {
-    let mut chat_names: HashMap<String, String> = HashMap::new();
+    let mut chat_names: HashMap<String, (Option<String>, HashMap<String, String>)> = HashMap::new();
     while !stop.load(Ordering::Acquire) {
         if let Err(e) = ws_session(&agent, &app_id, &app_secret, &tx, &stop, &mut chat_names) {
             eprintln!("[feishu-ws] error: {e}");
@@ -813,16 +821,46 @@ fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, tx: Sender<Ev
     }
 }
 
-/// Best-effort display name for a chat discovered through an event (p2p chats are not
-/// returned by `GET /im/v1/chats` for a bot).
-fn lookup_chat_name(agent: &ureq::Agent, app_id: &str, app_secret: &str, chat_id: &str) -> Option<String> {
-    let v = call(agent, "POST", "/auth/v3/tenant_access_token/internal", "", Some(json!({"app_id": app_id, "app_secret": app_secret}))).ok()?;
+/// Best-effort chat title and member display names (open_id -> name) for a chat discovered
+/// through an event. Group chat info carries a title; p2p chats with a bot take the peer's
+/// member name instead of the raw open_id.
+fn lookup_chat_meta(agent: &ureq::Agent, app_id: &str, app_secret: &str, chat_id: &str) -> (Option<String>, HashMap<String, String>) {
+    let mut members = HashMap::new();
+    let Ok(v) = call(agent, "POST", "/auth/v3/tenant_access_token/internal", "", Some(json!({"app_id": app_id, "app_secret": app_secret}))) else {
+        return (None, members);
+    };
     let token = str_of(&v["tenant_access_token"]);
     if token.is_empty() {
-        return None;
+        return (None, members);
     }
-    let c = call(agent, "GET", &format!("/im/v1/chats/{chat_id}"), &token, None).ok()?;
-    nonempty(str_of(&c["data"]["name"]))
+    let members_path = format!("/im/v1/chats/{chat_id}/members?page_size=100&member_id_type=open_id");
+    if let Ok(m) = call(agent, "GET", &members_path, &token, None) {
+        if let Some(items) = m["data"]["items"].as_array() {
+            for it in items {
+                let id = str_of(&it["member_id"]);
+                let name = str_of(&it["name"]);
+                if !id.is_empty() && !name.is_empty() {
+                    members.insert(id, name);
+                }
+            }
+        }
+    }
+    let title = call(agent, "GET", &format!("/im/v1/chats/{chat_id}"), &token, None)
+        .ok()
+        .and_then(|c| nonempty(str_of(&c["data"]["name"])));
+    (title, members)
+}
+
+fn event_meta_sender(payload: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(payload).ok()?;
+    nonempty(str_of(&v["event"]["sender"]["sender_id"]["open_id"]))
+}
+
+fn event_meta_chat_type(payload: &[u8]) -> String {
+    serde_json::from_slice::<Value>(payload)
+        .ok()
+        .map(|v| str_of(&v["event"]["message"]["chat_type"]))
+        .unwrap_or_default()
 }
 
 /// Parses an `im.message.receive_v1` event payload into an [`Evt::Incoming`].
@@ -869,7 +907,7 @@ fn ws_session(
     app_secret: &str,
     tx: &Sender<Evt>,
     stop: &AtomicBool,
-    chat_names: &mut HashMap<String, String>,
+    chat_names: &mut HashMap<String, (Option<String>, HashMap<String, String>)>,
 ) -> Result<(), String> {
     let v = call(
         agent,
@@ -905,6 +943,8 @@ fn ws_session(
     let _ = tx.send(Evt::Realtime { connected: true, error: None });
     let mut next_ping = std::time::Instant::now() + ping_gap;
     let mut fragments: HashMap<String, Vec<Option<Vec<u8>>>> = HashMap::new();
+    let mut frames_seen: u64 = 0;
+    let mut events_seen: u64 = 0;
 
     loop {
         if stop.load(Ordering::Acquire) {
@@ -913,7 +953,18 @@ fn ws_session(
         }
         match socket.read() {
             Ok(tungstenite::Message::Binary(buf)) => {
-                let Some(frame) = decode_frame(&buf) else { continue };
+                frames_seen += 1;
+                if let Some(frame) = decode_frame(&buf) {
+                    if frame.method == 1 && frame.header("type") == Some("event") {
+                        events_seen += 1;
+                    }
+                }
+                let _ = tx.send(Evt::WsStats { frames: frames_seen, events: events_seen });
+                let Some(frame) = decode_frame(&buf) else {
+                    eprintln!("[feishu-ws] undecodable binary len={}", buf.len());
+                    continue;
+                };
+                eprintln!("[feishu-ws] binary len={} method={} type={:?}", buf.len(), frame.method, frame.header("type"));
                 if frame.method == 0 {
                     // Control: pong may carry a new ClientConfig (not needed beyond ping).
                     if frame.header("type") == Some("pong") {
@@ -962,20 +1013,52 @@ fn ws_session(
                 if let Some(payload) = payload {
                     let ack = encode_frame(&ack_frame(&frame, received_at.elapsed().as_millis() as u64));
                     let _ = socket.send(tungstenite::Message::Binary(ack));
-                    // Look up a display name once per newly seen chat before emitting.
-                    let event_chat_id = serde_json::from_slice::<Value>(&payload).ok().and_then(|v| {
-                        nonempty(str_of(&v["event"]["message"]["chat_id"]))
+                    // Look up chat title and member names once per newly seen chat.
+                    let event_meta = serde_json::from_slice::<Value>(&payload).ok().map(|v| {
+                        (
+                            str_of(&v["event"]["message"]["chat_id"]),
+                            str_of(&v["event"]["sender"]["sender_id"]["open_id"]),
+                            str_of(&v["event"]["message"]["chat_type"]),
+                        )
                     });
-                    let name = event_chat_id.and_then(|cid| {
-                        if let Some(n) = chat_names.get(&cid) {
-                            return Some(n.clone());
+                    let (chat_name, members) = match event_meta.and_then(|(cid, _, _)| {
+                        if cid.is_empty() { return None; }
+                        if let Some(meta) = chat_names.get(&cid) {
+                            return Some((cid, meta.clone()));
                         }
-                        let n = lookup_chat_name(agent, app_id, app_secret, &cid).unwrap_or_default();
-                        chat_names.insert(cid, n.clone());
-                        Some(n)
-                    });
-                    match parse_event_payload(&payload, name) {
-                        Some(evt) => {
+                        let meta = lookup_chat_meta(agent, app_id, app_secret, &cid);
+                        eprintln!("[feishu-ws] chat meta members={} title={:?}", meta.1.len(), meta.0);
+                        chat_names.insert(cid.clone(), meta.clone());
+                        Some((cid, meta))
+                    }) {
+                        Some((cid, (title, members))) => {
+                            let sender_name = event_meta_sender(&payload).and_then(|sid| members.get(&sid).cloned());
+                            let chat_type = event_meta_chat_type(&payload);
+                            let name = title.or_else(|| if chat_type == "p2p" { sender_name.clone() } else { None });
+                            let _ = cid;
+                            (name, members)
+                        }
+                        None => (None, HashMap::new()),
+                    };
+                    match parse_event_payload(&payload, chat_name) {
+                        Some(mut evt) => {
+                            if let Evt::Incoming { chat_id, chat_type, sender_id, message, chat_name } = &mut evt {
+                                if message.sender_name.is_none() {
+                                    message.sender_name = members.get(sender_id.as_str()).cloned();
+                                }
+                                if chat_name.as_deref().unwrap_or("").is_empty() && chat_type == "p2p" {
+                                    *chat_name = members.get(sender_id.as_str()).cloned();
+                                }
+                                let kind = if chat_type == "p2p" { "p2p" } else { "group" };
+                                save_event_chat(
+                                    chat_id,
+                                    chat_name.as_deref().unwrap_or(""),
+                                    kind,
+                                    &preview_for(message.kind, &message.body),
+                                    &message.time,
+                                    if message.create_ms > 0 { message.create_ms } else { crate::model::now_ms() },
+                                );
+                            }
                             eprintln!("[feishu-ws] incoming event parsed len={}", payload.len());
                             let _ = tx.send(evt);
                         }
@@ -987,12 +1070,19 @@ fn ws_session(
                 }
             }
             Ok(tungstenite::Message::Ping(p)) => {
+                eprintln!("[feishu-ws] ws ping len={}", p.len());
                 let _ = socket.send(tungstenite::Message::Pong(p));
             }
-            Ok(_) => {}
+            Ok(tungstenite::Message::Pong(_)) => {
+                eprintln!("[feishu-ws] ws pong");
+            }
+            Ok(other) => {
+                eprintln!("[feishu-ws] ws other {:?}", std::mem::discriminant(&other));
+            }
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
             {
+                eprintln!("[feishu-ws] read timeout kind={:?}", e.kind());
                 let now = std::time::Instant::now();
                 if now >= next_ping {
                     socket
@@ -1003,5 +1093,71 @@ fn ws_session(
             }
             Err(e) => return Err(format!("长连接读取失败：{e}")),
         }
+    }
+}
+
+
+// ---- Local persistence for event-only chats (p2p bot conversations) ----
+
+fn event_chats_path() -> Option<std::path::PathBuf> {
+    let dirs = rune::dirs::AppDirs::new("dev.rune.feishu")?;
+    Some(dirs.data().join("event_chats.json"))
+}
+
+fn load_event_chats() -> Vec<Chat> {
+    let Some(path) = event_chats_path() else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<Vec<Value>>(&text) else { return Vec::new() };
+    list.into_iter()
+        .filter_map(|v| {
+            let id = str_of(&v["id"]);
+            if id.is_empty() {
+                return None;
+            }
+            Some(Chat {
+                id,
+                kind: nonempty(str_of(&v["kind"])).unwrap_or_else(|| "p2p".to_string()),
+                name: nonempty(str_of(&v["name"])).unwrap_or_else(|| "飞书用户".to_string()),
+                description: String::new(),
+                preview: str_of(&v["preview"]),
+                time: str_of(&v["time"]),
+                time_ms: v["time_ms"].as_i64().unwrap_or(0),
+                unread: 0,
+                pinned: false,
+                muted: false,
+                bot: false,
+                members: 0,
+                from_event: true,
+            })
+        })
+        .collect()
+}
+
+fn save_event_chat(id: &str, name: &str, kind: &str, preview: &str, time: &str, time_ms: i64) {
+    let Some(path) = event_chats_path() else { return };
+    let mut list: Vec<Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let existing_name = list
+        .iter()
+        .find(|v| str_of(&v["id"]) == id)
+        .map(|v| str_of(&v["name"]))
+        .unwrap_or_default();
+    let keep_name = if name.trim().is_empty() { existing_name } else { name.to_string() };
+    list.retain(|v| str_of(&v["id"]) != id);
+    list.push(json!({
+        "id": id,
+        "name": keep_name,
+        "kind": kind,
+        "preview": preview,
+        "time": time,
+        "time_ms": time_ms,
+    }));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(&list) {
+        let _ = std::fs::write(&path, text);
     }
 }

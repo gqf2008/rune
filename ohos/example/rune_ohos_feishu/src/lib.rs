@@ -203,6 +203,8 @@ pub struct State {
     /// Long-connection state: 0 idle/unavailable, 1 connected, 2 failed.
     pub ws_state: u8,
     pub ws_detail: String,
+    pub ws_frames: u64,
+    pub ws_events: u64,
 }
 
 impl Default for State {
@@ -278,6 +280,8 @@ impl Default for State {
             ws_error_shown: false,
             ws_state: 0,
             ws_detail: String::new(),
+            ws_frames: 0,
+            ws_events: 0,
         };
         // Built-in credentials optionally baked in at compile time (`FEISHU_APP_ID`,
         // `FEISHU_APP_SECRET`, `FEISHU_USER_TOKEN` env vars at build time; never committed).
@@ -462,6 +466,8 @@ impl State {
         self.ws_error_shown = false;
         self.ws_state = 0;
         self.ws_detail.clear();
+        self.ws_frames = 0;
+        self.ws_events = 0;
         self.toast = None;
         self.api.send(Cmd::RefreshChats);
         self.api.send(Cmd::RefreshContacts);
@@ -988,11 +994,19 @@ impl State {
                 if connected {
                     self.ws_state = 1;
                     self.ws_detail.clear();
+                    self.ws_frames = 0;
+                    self.ws_events = 0;
                 } else {
                     self.ws_state = 2;
                     self.ws_detail = error.unwrap_or_default();
                 }
                 true
+            }
+            Evt::WsStats { frames, events } => {
+                let changed = self.ws_frames != frames || self.ws_events != events;
+                self.ws_frames = frames;
+                self.ws_events = events;
+                changed
             }
             Evt::Failed { context, error } => {
                 if context == "ws" {

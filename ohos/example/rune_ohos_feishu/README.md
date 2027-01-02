@@ -68,6 +68,9 @@
   含 ping、分片合并与 200 回执），收到 `im.message.receive_v1` 事件后把消息写入对应会话（机器人私聊不在
   `im/v1/chats` 列表中，会在本地生成会话并保留），并弹出未读提示；需要在开放平台「事件与回调」里选择
   **长连接** 方式并订阅 `im.message.receive_v1`、开通 `im:message.p2p_msg:readonly` 等权限。
+- 机器人私聊的会话标题与发言人姓名：事件只带发送者 `open_id`，收到后通过 `GET /im/v1/chats/{chat_id}/members`
+  （`im:chat.members:read`）把成员 `open_id` 解析为真实姓名，并用成员姓名作为私聊会话标题；事件会话会写到应用数据目录
+  `event_chats.json`，重启后保留。
 - 真实模式暂只支持发送文本消息；图片 / 语音 / 视频等媒体消息在演示模式（以及示例通话）中可用。
 
 ## 演示模式（无需登录）
