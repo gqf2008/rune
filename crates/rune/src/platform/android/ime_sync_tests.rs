@@ -126,7 +126,7 @@ fn coalesce(
     let mut pending = PendingImeSync::new();
     for effect in effects {
         if let Effect::SetIme { editor, restart } = *effect {
-            pending.record_set_ime(editor, Some([0, 0, 280, 44]), restart);
+            pending.record_set_ime(editor, Some([0, 0, 280, 44]), restart, false);
         }
     }
     let _queued = pending.record_selection(ime_active, sync.update_selection);
@@ -254,6 +254,7 @@ fn pending_ime_sync_coalesces_restarts_disables_and_preserves_composing_span() {
         editor: Some(cfg_a),
         bounds_px: Some(bounds),
         restart: false,
+        field_tap: false,
     };
 
     // Active UTF-16 composing span survives alongside a non-restarting SetIme.
@@ -267,14 +268,14 @@ fn pending_ime_sync_coalesces_restarts_disables_and_preserves_composing_span() {
     let sync = w.sync_after_frame(true, None, Some(("é👋", Some((6, 6)))), false);
     assert_eq!(sync.update_selection, Some(comp));
     let mut p = PendingImeSync::new();
-    p.record_set_ime(Some(cfg_a), Some(bounds), false);
+    p.record_set_ime(Some(cfg_a), Some(bounds), false, false);
     assert!(p.record_selection(true, sync.update_selection));
     assert_eq!(p.take(), (Some(st_a), Some(comp)));
 
     // Restarting SetIme suppresses selection and cannot be downgraded by a later restart: false.
     let mut p = PendingImeSync::new();
-    p.record_set_ime(Some(cfg_a), Some(bounds), true);
-    p.record_set_ime(Some(cfg_a), None, false);
+    p.record_set_ime(Some(cfg_a), Some(bounds), true, false);
+    p.record_set_ime(Some(cfg_a), None, false, false);
     assert!(p.suppresses_selection());
     assert!(!p.record_selection(true, Some(comp)));
     assert_eq!(
@@ -290,32 +291,34 @@ fn pending_ime_sync_coalesces_restarts_disables_and_preserves_composing_span() {
 
     // Switching editors or disabling clears any earlier queued selection and stale bounds.
     let mut p = PendingImeSync::new();
-    p.record_set_ime(Some(cfg_a), Some(bounds), false);
+    p.record_set_ime(Some(cfg_a), Some(bounds), false, false);
     assert!(p.record_selection(true, Some(comp)));
-    p.record_set_ime(Some(cfg_b), None, true);
+    p.record_set_ime(Some(cfg_b), None, true, false);
     assert_eq!(
         p.take(),
         (
             Some(PendingImeState {
                 editor: Some(cfg_b),
                 bounds_px: None,
-                restart: true
+                restart: true,
+                field_tap: false,
             }),
             None
         ),
     );
 
     let mut p = PendingImeSync::new();
-    p.record_set_ime(Some(cfg_a), Some(bounds), false);
+    p.record_set_ime(Some(cfg_a), Some(bounds), false, true);
     assert!(p.record_selection(true, Some(comp)));
-    p.record_set_ime(None, None, false);
+    p.record_set_ime(None, None, false, true);
     assert_eq!(
         p.take(),
         (
             Some(PendingImeState {
                 editor: None,
                 bounds_px: None,
-                restart: false
+                restart: false,
+                field_tap: false,
             }),
             None
         ),
@@ -436,4 +439,49 @@ fn encode_ime_dismiss_command_maps_phases_and_suppresses_redundant_dismiss_now()
     let view_src = include_str!("../../../android/src/main/java/dev/rune/RuneView.kt");
     assert!(view_src.contains("fun controlImeDismiss(phase: Int, value: Int)"));
     assert!(view_src.contains("if (Build.VERSION.SDK_INT < 30) return"));
+}
+
+#[test]
+fn pending_ime_sync_preserves_field_tap_across_restart_and_clears_on_disable() {
+    let cfg = EditorConfig::default_multiline();
+    let bounds = [0, 0, 200, 40];
+
+    // Plain restart without a tap stays field_tap: false so a dismissed keyboard stays closed.
+    let mut p = PendingImeSync::new();
+    p.record_set_ime(Some(cfg), Some(bounds), true, false);
+    assert_eq!(p.take().0.map(|s| (s.restart, s.field_tap)), Some((true, false)));
+
+    // Tap followed by restart (or restart followed by tap) preserves field_tap: true.
+    let mut p = PendingImeSync::new();
+    p.record_set_ime(Some(cfg), Some(bounds), false, true);
+    p.record_set_ime(Some(cfg), Some(bounds), true, false);
+    assert_eq!(p.take().0.map(|s| (s.restart, s.field_tap)), Some((true, true)));
+
+    let mut p = PendingImeSync::new();
+    p.record_set_ime(Some(cfg), Some(bounds), true, false);
+    p.record_set_ime(Some(cfg), Some(bounds), false, true);
+    assert_eq!(p.take().0.map(|s| (s.restart, s.field_tap)), Some((true, true)));
+
+    // Disabling then re-enabling without a tap does not leak a stale field_tap.
+    let mut p = PendingImeSync::new();
+    p.record_set_ime(Some(cfg), Some(bounds), false, true);
+    p.record_set_ime(None, None, true, false);
+    p.record_set_ime(Some(cfg), Some(bounds), true, false);
+    assert_eq!(p.take().0.map(|s| (s.restart, s.field_tap)), Some((true, false)));
+}
+
+#[test]
+fn rune_view_keeps_user_dismissed_ime_closed_across_restart_and_matches_jni_signature() {
+    let view_src = include_str!("../../../android/src/main/java/dev/rune/RuneView.kt");
+    let host_mod_src = include_str!("host/mod.rs");
+    let emit_src = include_str!("host/emit.rs");
+
+    assert!(host_mod_src.contains("get_method(c\"setImeState\", c\"(ZZIILjava/lang/String;ZIIIIZZ)V\")"));
+    assert!(emit_src.contains("let (field_bounds_px, field_tap) = (editor.bounds_px, editor.field_tap);"));
+    assert!(view_src.contains("fieldTap: Boolean = false,"));
+    assert!(view_src.contains("val show = enabled && (!wasEnabled || !restart || fieldTap || !imeDismissedByUser)"));
+    assert!(view_src.contains("if (show && !imm.showSoftInput(this, 0))"));
+    assert!(view_src.contains("if (!detached && imeEnabled && !imeDismissedByUser && windowToken != null)"));
+    assert!(view_src.contains("val visible = insets.isVisible(WindowInsets.Type.ime())"));
+    assert!(view_src.contains("if (imeVisible && !visible && imeEnabled && hasWindowFocus())"));
 }

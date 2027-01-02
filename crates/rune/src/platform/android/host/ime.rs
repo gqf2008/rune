@@ -15,6 +15,7 @@ pub(crate) struct PendingImeState {
     pub(crate) editor: Option<EditorConfig>,
     pub(crate) bounds_px: Option<[i32; 4]>,
     pub(crate) restart: bool,
+    pub(crate) field_tap: bool,
 }
 
 /// Coalesces `Effect::SetIme` and `WindowSync::update_selection` within one dispatch before
@@ -47,15 +48,19 @@ impl PendingImeSync {
     }
 
     /// Records an `Effect::SetIme` for this dispatch, never downgrading an earlier `restart: true`
-    /// in the same batch and clearing any queued selection update when disabling or restarting.
+    /// or `field_tap: true` (while IME stays enabled) in the same batch and clearing any queued
+    /// selection update when disabling or restarting.
     pub(crate) fn record_set_ime(
         &mut self,
         editor: Option<EditorConfig>,
         bounds_px: Option<[i32; 4]>,
         restart: bool,
+        field_tap: bool,
     ) {
         let prev = self.ime;
         let restart = prev.is_some_and(|p| p.restart) || restart;
+        let field_tap = editor.is_some()
+            && (prev.is_some_and(|p| p.editor.is_some() && p.field_tap) || field_tap);
         let bounds_px = editor.and_then(|next| {
             bounds_px.or_else(|| {
                 prev.filter(|p| p.editor == Some(next))
@@ -66,6 +71,7 @@ impl PendingImeSync {
             editor,
             bounds_px,
             restart,
+            field_tap,
         });
         if editor.is_none() || restart {
             self.selection = None;
@@ -235,8 +241,9 @@ mod jni_bridge {
             editor: Option<EditorConfig>,
             bounds_px: Option<[i32; 4]>,
             restart: bool,
+            field_tap: bool,
         ) {
-            self.sync.record_set_ime(editor, bounds_px, restart);
+            self.sync.record_set_ime(editor, bounds_px, restart, field_tap);
             // SAFETY: forwarded from caller.
             unsafe { self.ensure_target(env, bridge) };
         }
@@ -325,6 +332,9 @@ mod jni_bridge {
                         jvalue { i: bottom },
                         jvalue {
                             z: if accepts_content { JNI_TRUE } else { JNI_FALSE },
+                        },
+                        jvalue {
+                            z: if ime.field_tap { JNI_TRUE } else { JNI_FALSE },
                         },
                     ];
                     if let Some(call) = (**env).CallVoidMethodA {

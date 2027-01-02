@@ -118,7 +118,7 @@ impl ViewBridge {
             let schedule_wake_after = get_method(c"scheduleWakeAfter", c"(J)V");
             let post_wake = get_method(c"postWake", c"()V");
             let perform_haptic = get_method(c"performHaptic", c"(I)V");
-            let set_ime_state = get_method(c"setImeState", c"(ZZIILjava/lang/String;ZIIIIZ)V");
+            let set_ime_state = get_method(c"setImeState", c"(ZZIILjava/lang/String;ZIIIIZZ)V");
             let update_ime_selection = get_method(c"updateImeSelection", c"(IIII)V");
             let schedule_a11y_wake_after = get_method(c"scheduleA11yWakeAfter", c"(JJ)V");
             let cancel_a11y_wake = get_method(c"cancelA11yWake", c"()V");
