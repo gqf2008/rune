@@ -956,12 +956,13 @@ function createDeadline(timeoutMs, label) {
     };
 }
 
-async function fetchWithDeadline(fetchImpl, url, deadline) {
+async function fetchWithDeadline(fetchImpl, url, deadline, signalOverride) {
     if (deadline.isTimedOut()) {
         throw deadline.error();
     }
     try {
-        const init = deadline.signal ? { signal: deadline.signal } : undefined;
+        const signal = signalOverride ?? deadline.signal;
+        const init = signal ? { signal } : undefined;
         return await deadline.race(Promise.resolve().then(() => fetchImpl(url, init)));
     } catch (error) {
         if (deadline.isTimedOut()) {
@@ -1185,6 +1186,8 @@ export function createSplitLoader(options = {}) {
     const inflight = new Map();
     const compiled = new Map();
     const compiling = new Map();
+    const pendingBytes = new Map();
+    const inflightFetches = new Map();
     const chunkDataRanges = new Map();
     const activeDeadlines = new Set();
     const syncLoadRecords = [];
@@ -1559,62 +1562,124 @@ export function createSplitLoader(options = {}) {
         if (typeof fetchImpl !== 'function') {
             return Promise.reject(new SplitLoadError('FETCH', `No fetch implementation available to load chunk ${canonicalName}`));
         }
-        const compileTask = (async () => {
-            const url = resolveAssetUrl(entry.file, assetOptions);
-            const response = await fetchWithDeadline(fetchImpl, url, deadline);
-            if (response && (response.status === 404 || response.status === 410)) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `HTTP ${response.status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
-                    {
-                        status: response.status,
-                        expected: manifest.build_id ?? '',
-                        found: `http-${response.status}`,
-                    },
-                );
+        const fetchController = typeof AbortController === 'function' ? new AbortController() : null;
+        let rejectSuperseded = null;
+        const supersededPromise = new Promise((_, reject) => {
+            rejectSuperseded = reject;
+        });
+        supersededPromise.catch(() => {});
+        const onDeadlineAbort = () => {
+            try {
+                fetchController?.abort(deadline.error());
+            } catch {
+                // Ignore abort errors on custom fetch mocks.
             }
-            const needsChunkBytes = (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0)
-                || (typeof entry.sha256 === 'string' && entry.sha256.length > 0)
-                || typeof verifyChunkOpt === 'function';
-            let wasmModule;
-            if (!needsChunkBytes && canStreamCompile(response)) {
-                ensureActive(loadEpoch, canonicalName);
-                ({ mod: wasmModule } = await compileWasmResponse(response, url, deadline, {
-                    allowStreaming: true,
-                    wrapCompileError: true,
-                    onBeforeCompile: () => ensureActive(loadEpoch, canonicalName),
-                }));
-            } else {
-                const bytes = await readResponseBytes(response, url, deadline);
-                await verifyChunkBytes(entry, bytes, deadline);
-                ensureActive(loadEpoch, canonicalName);
+        };
+        if (fetchController && deadline.signal) {
+            if (deadline.signal.aborted) {
+                onDeadlineAbort();
+            } else if (typeof deadline.signal.addEventListener === 'function') {
+                deadline.signal.addEventListener('abort', onDeadlineAbort, { once: true });
+            }
+        }
+        const fetchHandle = {
+            abort() {
+                const err = new SplitLoadError(
+                    'FETCH',
+                    `Split chunk ${canonicalName} fetch superseded by synchronous load`,
+                );
                 try {
-                    wasmModule = await deadline.race(WebAssembly.compile(bytes));
-                } catch (error) {
-                    if (deadline.isTimedOut()) throw deadline.error();
-                    if (error instanceof SplitLoadError) throw error;
-                    throw new SplitLoadError('COMPILE', `Failed compiling split chunk ${url}: ${error?.message ?? error}`, {
-                        cause: error,
-                    });
+                    fetchController?.abort(err);
+                } catch {
+                    // Ignore abort errors on custom fetch mocks.
                 }
-                chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(bytes));
-            }
+                rejectSuperseded(err);
+            },
+        };
+        const raceFetch = (work) => Promise.race([work, supersededPromise]);
+        inflightFetches.set(canonicalName, fetchHandle);
+        const compileTask = (async () => {
+            let capturedBytes = null;
+            try {
+                const url = resolveAssetUrl(entry.file, assetOptions);
+                const response = await raceFetch(fetchWithDeadline(fetchImpl, url, deadline, fetchController?.signal));
+                if (response && (response.status === 404 || response.status === 410)) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `HTTP ${response.status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
+                        {
+                            status: response.status,
+                            expected: manifest.build_id ?? '',
+                            found: `http-${response.status}`,
+                        },
+                    );
+                }
+                const needsChunkBytes = (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0)
+                    || (typeof entry.sha256 === 'string' && entry.sha256.length > 0)
+                    || typeof verifyChunkOpt === 'function';
+                let wasmModule;
+                if (!needsChunkBytes && canStreamCompile(response)) {
+                    ensureActive(loadEpoch, canonicalName);
+                    ({ mod: wasmModule } = await raceFetch(compileWasmResponse(response, url, deadline, {
+                        allowStreaming: true,
+                        wrapCompileError: true,
+                        onBeforeCompile: () => ensureActive(loadEpoch, canonicalName),
+                    })));
+                    if (inflightFetches.get(canonicalName) === fetchHandle) {
+                        inflightFetches.delete(canonicalName);
+                    }
+                } else {
+                    const bytes = await raceFetch(readResponseBytes(response, url, deadline));
+                    if (inflightFetches.get(canonicalName) === fetchHandle) {
+                        inflightFetches.delete(canonicalName);
+                    }
+                    ensureActive(loadEpoch, canonicalName);
+                    // Expose downloaded bytes while verification/compilation runs so a concurrent
+                    // synchronous early call (loadSync) can reuse them without fetching twice.
+                    capturedBytes = bytes;
+                    pendingBytes.set(canonicalName, bytes);
+                    await verifyChunkBytes(entry, bytes, deadline);
+                    ensureActive(loadEpoch, canonicalName);
+                    try {
+                        wasmModule = await deadline.race(WebAssembly.compile(bytes));
+                    } catch (error) {
+                        if (deadline.isTimedOut()) throw deadline.error();
+                        if (error instanceof SplitLoadError) throw error;
+                        throw new SplitLoadError('COMPILE', `Failed compiling split chunk ${url}: ${error?.message ?? error}`, {
+                            cause: error,
+                        });
+                    }
+                    chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(bytes));
+                }
 
-            // Untouched chunks stay byte-identical across unrelated edits (no global build_id
-            // stamped inside them), so absence is valid; if a chunk explicitly embeds a
-            // conflicting rune_build_id section, fail closed with STALE.
-            const chunkBuildId = readBuildIdFromModule(wasmModule);
-            if (chunkBuildId && manifest.build_id && chunkBuildId !== manifest.build_id) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `Split chunk ${canonicalName} build_id mismatch: expected ${manifest.build_id}, found ${chunkBuildId}`,
-                    { expected: manifest.build_id, found: chunkBuildId },
-                );
-            }
+                // Untouched chunks stay byte-identical across unrelated edits (no global build_id
+                // stamped inside them), so absence is valid; if a chunk explicitly embeds a
+                // conflicting rune_build_id section, fail closed with STALE.
+                const chunkBuildId = readBuildIdFromModule(wasmModule);
+                if (chunkBuildId && manifest.build_id && chunkBuildId !== manifest.build_id) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `Split chunk ${canonicalName} build_id mismatch: expected ${manifest.build_id}, found ${chunkBuildId}`,
+                        { expected: manifest.build_id, found: chunkBuildId },
+                    );
+                }
 
-            ensureActive(loadEpoch, canonicalName);
-            compiled.set(canonicalName, wasmModule);
-            return wasmModule;
+                ensureActive(loadEpoch, canonicalName);
+                if (!loaded.has(canonicalName)) {
+                    compiled.set(canonicalName, wasmModule);
+                }
+                return wasmModule;
+            } finally {
+                if (fetchController && deadline.signal && typeof deadline.signal.removeEventListener === 'function') {
+                    deadline.signal.removeEventListener('abort', onDeadlineAbort);
+                }
+                if (inflightFetches.get(canonicalName) === fetchHandle) {
+                    inflightFetches.delete(canonicalName);
+                }
+                if (capturedBytes !== null && pendingBytes.get(canonicalName) === capturedBytes) {
+                    pendingBytes.delete(canonicalName);
+                }
+            }
         })();
         compileTask.catch(() => {});
         compiling.set(canonicalName, compileTask);
@@ -1663,6 +1728,11 @@ export function createSplitLoader(options = {}) {
                     verifiedMain = true;
                 }
 
+                if (loaded.has(canonicalName)) {
+                    compiled.delete(canonicalName);
+                    return loaded.get(canonicalName);
+                }
+
                 const declaredShared = canonicalName !== 'shared'
                     && Array.isArray(entry.imports)
                     && entry.imports.includes('shared');
@@ -1675,7 +1745,18 @@ export function createSplitLoader(options = {}) {
                     sharedTask.catch(() => {});
                 }
 
-                const wasmModule = await compileChunk(manifest, entry, canonicalName, deadline, loadEpoch);
+                let wasmModule;
+                try {
+                    wasmModule = await compileChunk(manifest, entry, canonicalName, deadline, loadEpoch);
+                } catch (error) {
+                    // If loadSync aborted our in-flight fetch and instantiated the chunk
+                    // synchronously, resolve waiting async callers to that loaded instance.
+                    if (!destroyed && epoch === loadEpoch && loaded.has(canonicalName)) {
+                        compiled.delete(canonicalName);
+                        return loaded.get(canonicalName);
+                    }
+                    throw error;
+                }
 
                 const needsShared = declaredShared || (
                     canonicalName !== 'shared'
@@ -1841,23 +1922,34 @@ export function createSplitLoader(options = {}) {
         let wasmModule = compiled.get(canonicalName) ?? null;
         if (!wasmModule) {
             const url = resolveAssetUrl(entry.file, assetOptions);
-            const fetchStart = nowMs();
-            const res = syncFetchImpl(url);
-            fetchMs = Math.max(0, nowMs() - fetchStart);
-            const status = typeof res?.status === 'number' ? res.status : 0;
-            if (status === 404 || status === 410) {
-                throw new SplitLoadError(
-                    'STALE',
-                    `HTTP ${status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
-                    { status, expected, found: `http-${status}` },
-                );
+            let bytes = pendingBytes.get(canonicalName) ?? null;
+            if (bytes) {
+                pendingBytes.delete(canonicalName);
+                rawChunkBytes = bytes;
+            } else {
+                const activeFetch = inflightFetches.get(canonicalName);
+                if (activeFetch) {
+                    inflightFetches.delete(canonicalName);
+                    activeFetch.abort();
+                }
+                const fetchStart = nowMs();
+                const res = syncFetchImpl(url);
+                fetchMs = Math.max(0, nowMs() - fetchStart);
+                const status = typeof res?.status === 'number' ? res.status : 0;
+                if (status === 404 || status === 410) {
+                    throw new SplitLoadError(
+                        'STALE',
+                        `HTTP ${status} fetching content-addressed split chunk ${canonicalName} (${entry.file})`,
+                        { status, expected, found: `http-${status}` },
+                    );
+                }
+                if (!res || !res.ok || !res.bytes) {
+                    throw new SplitLoadError('FETCH', `HTTP ${status} fetching split chunk ${url}`, { status });
+                }
+                bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
+                rawChunkBytes = bytes;
+                fetchedBytes = bytes.byteLength;
             }
-            if (!res || !res.ok || !res.bytes) {
-                throw new SplitLoadError('FETCH', `HTTP ${status} fetching split chunk ${url}`, { status });
-            }
-            const bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
-            rawChunkBytes = bytes;
-            fetchedBytes = bytes.byteLength;
             if (typeof entry.raw_bytes === 'number' && entry.raw_bytes > 0 && bytes.byteLength !== entry.raw_bytes) {
                 throw new SplitLoadError(
                     'STALE',
@@ -1941,6 +2033,7 @@ export function createSplitLoader(options = {}) {
             chunkDataRanges.set(canonicalName, readActiveDataRangesFromBytes(rawChunkBytes));
         }
         compiled.delete(canonicalName);
+        pendingBytes.delete(canonicalName);
         if (checkSlot) {
             const slotAfter = triggerSlot < liveTable.length ? liveTable.get(triggerSlot) : undefined;
             if (slotAfter === slotBefore || slotAfter == null) {
@@ -2193,6 +2286,8 @@ export function createSplitLoader(options = {}) {
         inflight.clear();
         compiled.clear();
         compiling.clear();
+        pendingBytes.clear();
+        inflightFetches.clear();
         chunkDataRanges.clear();
         syncLoadRecords.length = 0;
         invalidateManifestIndex();

@@ -1,9 +1,10 @@
 use std::sync::Mutex;
 
+use super::error::SplitError;
 use super::loader::{ChunkState, SplitEffect, SplitLoader};
 use super::prefetch::{
-    IdlePrefetchPolicy, IdlePrefetchQueue, idle_prefetch_policy, set_idle_prefetch_policy,
-    should_skip_idle_prefetch,
+    IdlePrefetchPolicy, IdlePrefetchQueue, idle_prefetch_paused, idle_prefetch_policy,
+    set_idle_prefetch_paused, set_idle_prefetch_policy, should_skip_idle_prefetch,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use super::prefetch::{
@@ -20,6 +21,7 @@ struct PolicyResetGuard;
 impl Drop for PolicyResetGuard {
     fn drop(&mut self) {
         set_idle_prefetch_policy(IdlePrefetchPolicy::RespectSaveData);
+        set_idle_prefetch_paused(false);
     }
 }
 
@@ -249,4 +251,69 @@ fn mark_loaded_sync_updates_state_resolves_waiters_and_preserves_async_provenanc
     assert!(!loader.is_loaded_sync("settings"));
     assert!(loader.mark_loaded_sync("settings").is_empty());
     assert!(!loader.is_loaded_sync("settings"));
+}
+
+#[test]
+fn idle_prefetch_can_drain_serializes_loads_and_respects_pause_and_foreground() {
+    let _guard = POLICY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = PolicyResetGuard;
+
+    assert!(!idle_prefetch_paused());
+    set_idle_prefetch_paused(true);
+    assert!(idle_prefetch_paused());
+
+    let mut loader = SplitLoader::new(MAIN_BUILD);
+    let mut queue = IdlePrefetchQueue::new();
+    assert!(!queue.can_drain(&loader, false));
+
+    assert_eq!(queue.enqueue_all(["cold-0", "cold-1", "cold-2"], &loader), 3);
+    // Held while paused without dropping queued chunks.
+    assert!(!queue.can_drain(&loader, idle_prefetch_paused()));
+    assert_eq!(queue.len(), 3);
+
+    set_idle_prefetch_paused(false);
+    assert!(queue.can_drain(&loader, idle_prefetch_paused()));
+
+    // Dispatching cold-0 blocks cold-1 until cold-0 settles.
+    let first = queue.pop_next_eligible(&loader, false, None).expect("cold-0");
+    assert_eq!(first.as_ref(), "cold-0");
+    let a0 = loader
+        .prefetch(&first, 0.0)
+        .into_iter()
+        .find_map(|e| match e {
+            SplitEffect::StartFetch { attempt, .. } => Some(attempt),
+            _ => None,
+        })
+        .expect("cold-0 attempt");
+    assert!(!queue.can_drain(&loader, false));
+
+    // Completing cold-0 unlocks cold-1.
+    let _ = loader.complete("cold-0", a0, MAIN_BUILD);
+    assert!(queue.can_drain(&loader, false));
+
+    // A foreground request pauses idle draining until it settles.
+    let caller = loader.next_caller();
+    let fg = loader
+        .request(caller, "settings", 1.0)
+        .into_iter()
+        .find_map(|e| match e {
+            SplitEffect::StartFetch { attempt, .. } => Some(attempt),
+            _ => None,
+        })
+        .expect("foreground attempt");
+    assert!(!queue.can_drain(&loader, false));
+    let _ = loader.fail("settings", fg, SplitError::Fetch(503));
+    assert!(queue.can_drain(&loader, false));
+
+    // An in-flight prefetch overtaken by a synchronous load also unlocks the next chunk.
+    let second = queue.pop_next_eligible(&loader, false, None).expect("cold-1");
+    assert_eq!(second.as_ref(), "cold-1");
+    let _ = loader.prefetch(&second, 2.0);
+    assert!(!queue.can_drain(&loader, false));
+    let _ = loader.mark_loaded_sync("cold-1");
+    assert!(queue.can_drain(&loader, false));
+
+    // Draining the last chunk leaves the queue unable to drain further.
+    assert_eq!(queue.pop_next_eligible(&loader, false, None).as_deref(), Some("cold-2"));
+    assert!(!queue.can_drain(&loader, false));
 }

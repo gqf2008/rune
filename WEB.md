@@ -401,8 +401,12 @@ fn poll(s: &mut AppState, _now: f64, tx: &mut rune::Tx) -> bool {
   If the user opens the feature while prefetch is in flight, the foreground call coalesces onto the
   same fetch; once loaded, first open serves from cache.
 - `rune::split::prefetch_idle()` reads `window.__runeSplitChunks()` and drains manifest chunks one
-  per browser idle slice (`requestIdleCallback`, falling back to `setTimeout(..., 50)`), skipping
-  any chunk already loading or loaded.
+  at a time across browser idle slices (`requestIdleCallback`, falling back to
+  `setTimeout(..., 50)`), waiting for each fetch and compile to settle before arming the next slice,
+  pausing automatically while any foreground chunk load is in flight, and skipping any chunk already
+  loading or loaded. Call `rune::split::set_idle_prefetch_paused(true)` / `(false)` (queried via
+  `rune::split::idle_prefetch_paused()`) to hold queued prefetches until the app is interactive or
+  while user-initiated requests are in flight.
 - `rune::split::manifest_chunks()`, `rune::split::chunk_state(name)`, and
   `rune::split::is_chunk_loaded(name)` expose current chunk readiness; on native targets, prefetch
   calls are safe no-ops and non-empty chunks report loaded immediately.

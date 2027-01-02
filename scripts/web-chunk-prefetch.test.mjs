@@ -325,6 +325,180 @@ test('prefetch swallows transient network errors without poisoning cache so late
     loader.destroy();
 });
 
+test('loadSync aborts an in-flight prefetch before syncing, reuses already-received bytes, and settles awaiting async callers (#14097)', async () => {
+    const nameSub = [1, 0, ...encodeStr('web_split::cold_prefetch_fn')];
+    const coldWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...encodeSec(1, [1, 0x60, 0, 1, 0x7f]),
+        ...encodeSec(2, [
+            1,
+            ...encodeStr(MAIN_IMPORT_MODULE), ...encodeStr('__indirect_function_table'), 0x01, 0x70, 0x00, 3,
+        ]),
+        ...encodeSec(3, [1, 0]),
+        ...encodeSec(9, [1, 0x00, 0x41, 2, 0x0b, 1, 0]),
+        ...encodeSec(10, [1, 4, 0, 0x41, 42, 0x0b]),
+        ...encodeSec(0, [...encodeStr('name'), 0x01, ...encodeU32(nameSub.length), ...nameSub]),
+    ]);
+    const manifest = {
+        build_id: MAIN_BUILD_ID,
+        main: { file: 'app_bg.wasm', hash: '0'.repeat(64), raw_bytes: 8, brotli_bytes: null },
+        shared: null,
+        chunks: [{
+            name: 'cold-0',
+            file: 'cold-0.dddddddddddd.wasm',
+            hash: 'd'.repeat(64),
+            sha256: sha256Hex(coldWasm),
+            raw_bytes: coldWasm.length,
+            brotli_bytes: null,
+            imports: ['main'],
+            split_points: [],
+        }],
+    };
+
+    // 1. In-flight async fetch still downloading: loadSync aborts its AbortSignal BEFORE calling
+    //    syncFetch, and both prefetch() and a coalesced load() resolve to the sync-loaded instance
+    //    (even when the fetch mock ignores abort and never settles on its own).
+    {
+        const events = [];
+        let seenSignal = null;
+        let markFetchStarted;
+        const fetchStarted = new Promise((r) => { markFetchStarted = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: (_url, init) => {
+                seenSignal = init?.signal ?? null;
+                seenSignal?.addEventListener('abort', () => events.push('async-aborted'), { once: true });
+                events.push('async-start');
+                markFetchStarted();
+                return new Promise(() => {});
+            },
+            syncFetch: () => {
+                events.push('sync-fetch');
+                assert.equal(seenSignal?.aborted, true, 'in-flight async fetch must be aborted before syncFetch starts');
+                return { ok: true, status: 200, bytes: coldWasm };
+            },
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            const pLoad = loader.load('cold-0');
+            await fetchStarted;
+
+            const syncRes = loader.loadSync('cold-0', { slot: 2 });
+            assert.equal(table.get(2)(), 42);
+            assert.deepEqual(events, ['async-start', 'async-aborted', 'sync-fetch']);
+
+            const [prefetchRes, loadRes] = await Promise.all([pPrefetch, pLoad]);
+            assert.strictEqual(prefetchRes, syncRes);
+            assert.strictEqual(loadRes, syncRes);
+        } finally {
+            loader.destroy();
+        }
+    }
+
+    // 2. In-flight async prefetch already received full bytes (suspended in verifyChunk before
+    //    WebAssembly.compile): loadSync reuses those bytes with zero syncFetch calls.
+    {
+        let syncFetchCalls = 0;
+        let markInVerify;
+        const inVerify = new Promise((r) => { markInVerify = r; });
+        let releaseVerify;
+        const verifyGate = new Promise((r) => { releaseVerify = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: async () => ({
+                ok: true,
+                status: 200,
+                arrayBuffer: async () => coldWasm.slice().buffer,
+            }),
+            verifyChunk: async () => {
+                markInVerify();
+                await verifyGate;
+            },
+            syncFetch: () => {
+                syncFetchCalls += 1;
+                return { ok: true, status: 200, bytes: coldWasm };
+            },
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            await inVerify;
+
+            const syncRes = loader.loadSync('cold-0', { slot: 2 });
+            assert.equal(syncFetchCalls, 0, 'loadSync must reuse already-downloaded prefetch bytes');
+            assert.equal(table.get(2)(), 42);
+            const records = loader.syncLoads();
+            assert.equal(records.length, 1);
+            assert.equal(records[0].bytes, 0);
+            assert.equal(records[0].fetchMs, 0);
+            assert.equal(records[0].function, 'web_split::cold_prefetch_fn');
+
+            releaseVerify();
+            assert.strictEqual(await pPrefetch, syncRes);
+        } finally {
+            releaseVerify();
+            loader.destroy();
+        }
+    }
+
+    // 3. If loadSync aborts an in-flight prefetch and then fails, prefetch() resolves to null
+    //    without poisoning the cache so a later load() succeeds.
+    {
+        let fetchCount = 0;
+        let markFirstFetch;
+        const firstFetch = new Promise((r) => { markFirstFetch = r; });
+        const table = new WebAssembly.Table({ initial: 4, element: 'anyfunc' });
+        const loader = createSplitLoader({
+            global: {},
+            manifest,
+            mainBuildId: MAIN_BUILD_ID,
+            baseUrl: 'https://example.test/app',
+            fetch: (_url, init) => {
+                fetchCount += 1;
+                if (fetchCount === 1) {
+                    markFirstFetch();
+                    return new Promise((_, reject) => {
+                        init?.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+                    });
+                }
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    arrayBuffer: async () => coldWasm.slice().buffer,
+                });
+            },
+            syncFetch: () => ({ ok: false, status: 503, bytes: null }),
+        });
+        try {
+            loader.bindMain({ __indirect_function_table: table });
+            const pPrefetch = loader.prefetch('cold-0');
+            await firstFetch;
+
+            assert.throws(
+                () => loader.loadSync('cold-0'),
+                (err) => err instanceof SplitLoadError && err.code === 'FETCH' && err.status === 503,
+            );
+            assert.equal(await pPrefetch, null);
+
+            const retry = await loader.load('cold-0');
+            assert.equal(retry.buildId, MAIN_BUILD_ID);
+            assert.equal(table.get(2)(), 42);
+            assert.equal(fetchCount, 2);
+        } finally {
+            loader.destroy();
+        }
+    }
+});
+
 test('load() classifies HTTP 404/410 on content-addressed chunks as STALE while keeping 503, compileMain, and getManifest as FETCH (#8009)', async () => {
     const mainWasm = makeMainWasm(MAIN_BUILD_ID);
     const manifest = {
