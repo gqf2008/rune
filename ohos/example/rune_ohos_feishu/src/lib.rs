@@ -158,6 +158,7 @@ pub struct State {
     pub login_user_token: TextEdit,
     pub login_error: Option<String>,
     pub login_busy: bool,
+    auto_connect: bool,
     // Main
     pub demo: bool,
     pub chats: Vec<Chat>,
@@ -232,6 +233,7 @@ impl Default for State {
             login_user_token: TextEdit::default(),
             login_error: None,
             login_busy: false,
+            auto_connect: std::env::var_os("FEISHU_AUTOCONNECT").is_some(),
             demo,
             chats,
             chats_loaded,
@@ -270,6 +272,16 @@ impl Default for State {
             scan_requested: false,
             scan_auto_pending: false,
         };
+        // Desktop-host convenience: credentials and auto-connect can come from the environment.
+        if let Ok(id) = std::env::var("FEISHU_APP_ID") {
+            st.login_app_id.insert(id.trim());
+        }
+        if let Ok(secret) = std::env::var("FEISHU_APP_SECRET") {
+            st.login_app_secret.insert(secret.trim());
+        }
+        if let Ok(token) = std::env::var("FEISHU_USER_TOKEN") {
+            st.login_user_token.insert(token.trim());
+        }
         if start_in_demo {
             if let Ok(view) = std::env::var("FEISHU_DEMO_VIEW") {
                 match view.as_str() {
@@ -925,6 +937,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     match &s.screen {
         Screen::Login => {
+            if s.auto_connect && !s.login_busy && s.login_error.is_none() {
+                s.auto_connect = false;
+                s.connect(tx);
+            }
             if s.login_busy {
                 tx.wake_after(Duration::from_millis(200));
             }

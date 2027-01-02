@@ -60,10 +60,15 @@ struct Session {
 }
 
 fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
-    let agent = ureq::AgentBuilder::new()
+    // ureq's `native-tls` feature only provides an adapter; install the OS TLS connector
+    // explicitly (SChannel on Windows, Security.framework on macOS, OpenSSL on Linux/OHOS).
+    let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
-        .build();
+        .timeout(Duration::from_secs(20));
+    if let Ok(connector) = ureq::native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(std::sync::Arc::new(connector));
+    }
+    let agent = builder.build();
     let mut session: Option<Session> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {

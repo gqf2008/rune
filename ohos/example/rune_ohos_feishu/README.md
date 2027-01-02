@@ -72,6 +72,9 @@
 FEISHU_DEMO=1 cargo run --bin feishu-host
 ```
 
+桌面宿主也可以用环境变量预填登录信息：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_USER_TOKEN`，
+加上 `FEISHU_AUTOCONNECT=1` 启动后自动连接飞书开放平台（仅从进程环境读取，不写入代码或日志）。
+
 `FEISHU_DEMO_VIEW` 可指定起始界面：`chat`、`p2p`、`contacts`、`workspace`、`me`、`scan`、`settings`、`about`、
 `approval`、`calendar`、`doc`、`search`、`chatinfo`、`plus`、`emoji`、`login`、`dark`。
 
