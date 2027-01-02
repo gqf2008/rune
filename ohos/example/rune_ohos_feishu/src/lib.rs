@@ -806,9 +806,10 @@ impl State {
     pub fn push_outgoing_to(&mut self, thread: &str, kind: MsgKind, body: String, tx: &mut Tx) -> String {
         let thread = thread.to_string();
         self.pending_seq += 1;
-        let tmp = format!("pending-{}", self.pending_seq);
-        let viewing = self.selected.as_deref() == Some(thread.as_str());
         let now_ms = model::now_ms();
+        // Also used as Feishu's idempotency `uuid`: must be unique across app restarts.
+        let tmp = format!("pending-{now_ms}-{}", self.pending_seq);
+        let viewing = self.selected.as_deref() == Some(thread.as_str());
         if viewing {
             self.messages.push(Message {
                 id: tmp.clone(),
@@ -955,9 +956,11 @@ impl State {
                 }
                 if self.selected.as_deref() == Some(chat_id.as_str()) {
                     let mut merged = items;
-                    // Keep local pending/failed bubbles that the server has not echoed yet.
+                    // Keep only local bubbles that are still in flight or failed; a sent local
+                    // bubble is replaced by its server-history copy (same reload) so it never
+                    // shows twice.
                     for local in self.messages.drain(..) {
-                        if local.id.starts_with("pending-") && !merged.iter().any(|m| m.id == local.id) {
+                        if (local.pending || local.failed) && !merged.iter().any(|m| m.id == local.id) {
                             merged.push(local);
                         }
                     }

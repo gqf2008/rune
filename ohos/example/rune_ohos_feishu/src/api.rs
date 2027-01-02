@@ -72,6 +72,46 @@ struct Session {
     own_open_id: String,
     members: HashMap<String, HashMap<String, String>>,
     stop: Arc<AtomicBool>,
+    app_id: String,
+    app_secret: String,
+}
+
+impl Session {
+    /// Exchanges the app credentials for a fresh tenant token (when the 2 hour token expires).
+    fn refresh_token(&mut self) -> Result<(), String> {
+        if self.app_id.is_empty() || self.app_secret.is_empty() {
+            return Err("访问令牌已失效，请重新登录".to_string());
+        }
+        let v = call(
+            &self.agent,
+            "POST",
+            "/auth/v3/tenant_access_token/internal",
+            "",
+            Some(json!({ "app_id": self.app_id, "app_secret": self.app_secret })),
+        )?;
+        let token = nonempty(str_of(&v["tenant_access_token"])).ok_or_else(|| "刷新访问令牌失败".to_string())?;
+        self.token = token;
+        Ok(())
+    }
+}
+
+fn token_error(e: &str) -> bool {
+    ["99991663", "99991664", "99991668", "99991661", "99991665", "code 20005", "invalid access token"]
+        .iter()
+        .any(|needle| e.contains(needle))
+}
+
+/// Authenticated Open Platform request with one transparent token refresh on expiry.
+fn authed_call(s: &mut Session, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let retry_body = body.clone();
+    match call(&s.agent, method, path, &s.token, body) {
+        Ok(v) => Ok(v),
+        Err(e) if token_error(&e) => {
+            s.refresh_token()?;
+            call(&s.agent, method, path, &s.token, retry_body)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
@@ -102,12 +142,22 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Evt>) {
                             let ws_tx = tx.clone();
                             let ws_agent = agent.clone();
                             let ws_stop = stop.clone();
+                            let ws_aid = aid.clone();
+                            let ws_asec = asec.clone();
                             let _ = std::thread::Builder::new()
                                 .name("feishu-ws".into())
-                                .spawn(move || ws_loop(ws_agent, aid, asec, ws_tx, ws_stop));
+                                .spawn(move || ws_loop(ws_agent, ws_aid, ws_asec, ws_tx, ws_stop));
                         }
                         let own = user.open_id.clone();
-                        session = Some(Session { agent: agent.clone(), token, own_open_id: own, members: HashMap::new(), stop });
+                        session = Some(Session {
+                            agent: agent.clone(),
+                            token,
+                            own_open_id: own,
+                            members: HashMap::new(),
+                            stop,
+                            app_id: aid,
+                            app_secret: asec,
+                        });
                         let _ = tx.send(Evt::Connected { user, mode });
                     }
                     Err(e) => {
@@ -284,7 +334,7 @@ fn fetch_chats(s: &mut Session) -> Result<Vec<Chat>, String> {
         } else {
             format!("/im/v1/chats?page_size=50&sort_type=ByCreateTimeAsc&user_id_type=open_id&page_token={page}")
         };
-        let v = call(&s.agent, "GET", &path, &s.token, None)?;
+        let v = authed_call(s, "GET", &path, None)?;
         let data = v.get("data").cloned().unwrap_or(Value::Null);
         if let Some(items) = data["items"].as_array() {
             for it in items {
@@ -338,7 +388,7 @@ fn fetch_chats(s: &mut Session) -> Result<Vec<Chat>, String> {
             "/im/v1/messages?container_id_type=chat&container_id={}&page_size=1&sort_type=ByCreateTimeDesc",
             chat.id
         );
-        let Ok(v) = call(&s.agent, "GET", &path, &s.token, None) else { continue };
+        let Ok(v) = authed_call(s, "GET", &path, None) else { continue };
         let Some(first) = v["data"]["items"].as_array().and_then(|a| a.first()) else { continue };
         let m = parse_message(first, &chat.id, &s.own_open_id, &names);
         chat.preview = preview_for(m.kind, &m.body);
@@ -356,7 +406,7 @@ fn chat_members(s: &mut Session, chat_id: &str) -> HashMap<String, String> {
     }
     let path = format!("/im/v1/chats/{chat_id}/members?page_size=100&member_id_type=open_id");
     let mut map = HashMap::new();
-    if let Ok(v) = call(&s.agent, "GET", &path, &s.token, None) {
+    if let Ok(v) = authed_call(s, "GET", &path, None) {
         if let Some(items) = v["data"]["items"].as_array() {
             for it in items {
                 let id = str_of(&it["member_id"]);
@@ -376,7 +426,7 @@ fn fetch_messages(s: &mut Session, chat_id: &str) -> Result<Vec<Message>, String
     let path = format!(
         "/im/v1/messages?container_id_type=chat&container_id={chat_id}&page_size=30&sort_type=ByCreateTimeDesc"
     );
-    let v = call(&s.agent, "GET", &path, &s.token, None)?;
+    let v = authed_call(s, "GET", &path, None)?;
     let mut items: Vec<Message> = v["data"]["items"]
         .as_array()
         .map(|arr| arr.iter().map(|it| parse_message(it, chat_id, &s.own_open_id, &names)).collect())
@@ -392,17 +442,16 @@ fn send_text(s: &mut Session, chat_id: &str, text: &str, uuid: &str) -> Result<S
         "content": json!({ "text": text }).to_string(),
         "uuid": uuid,
     });
-    let v = call(&s.agent, "POST", "/im/v1/messages?receive_id_type=chat_id", &s.token, Some(body))?;
+    let v = authed_call(s, "POST", "/im/v1/messages?receive_id_type=chat_id", Some(body))?;
     Ok(str_of(&v["data"]["message_id"]))
 }
 
 fn fetch_contacts(s: &mut Session) -> Result<(Vec<Contact>, Vec<Department>), String> {
     let mut departments: Vec<Department> = Vec::new();
-    if let Ok(v) = call(
-        &s.agent,
+    if let Ok(v) = authed_call(
+        s,
         "GET",
         "/contact/v3/departments?parent_department_id=0&department_id_type=open_department_id&page_size=50&fetch_child=true",
-        &s.token,
         None,
     ) {
         if let Some(items) = v["data"]["items"].as_array() {
@@ -424,7 +473,7 @@ fn fetch_contacts(s: &mut Session) -> Result<(Vec<Contact>, Vec<Department>), St
         } else {
             format!("/contact/v3/users?department_id=0&department_id_type=open_department_id&page_size=50&user_id_type=open_id&page_token={page}")
         };
-        let v = call(&s.agent, "GET", &path, &s.token, None)?;
+        let v = authed_call(s, "GET", &path, None)?;
         let data = v.get("data").cloned().unwrap_or(Value::Null);
         if let Some(items) = data["items"].as_array() {
             for it in items {
