@@ -17,15 +17,22 @@ use crate::theme::{Palette, mix};
 use crate::ui::common::avatar;
 use crate::{Page, Screen, State, Tab};
 
+const TITLEBAR_H: f32 = 38.0;
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = s.palette(cx);
-    let (w, h) = cx.window_size();
+    let (w, window_h) = cx.window_size();
     let kb = if cx.keyboard_resizes_viewport() { 0.0 } else { cx.keyboard_inset() };
     let system_dark = cx.system_dark();
-    let mut root = col().w_full().h_full().fill(p.list_bg).key("feishu-root");
-    let desktop = w >= 720.0 && h >= 480.0;
+    // Desktop hosts draw their own titlebar (no native frame); OHOS keeps the system status bar.
+    let custom_titlebar = !cfg!(target_env = "ohos");
+    let show_titlebar = custom_titlebar && !cx.is_full_screen();
+    let tb = if show_titlebar { TITLEBAR_H } else { 0.0 };
+    let h = (window_h - tb).max(0.0);
+    let mut body = col().w_full().grow(1.0).min_h(0.0).fill(p.list_bg).key("feishu-body");
+    let desktop = w >= 700.0 && h >= 380.0;
     match &s.screen {
-        Screen::Login => root = root.child(if desktop {
+        Screen::Login => body = body.child(if desktop {
             row().w_full().h_full().fill(p.cell_bg)
                 .child(el().grow(1.0).h_full().fill(mix(51, 112, 255, 0.06)).center()
                     .child(col().items_center().gap(10.0)
@@ -37,16 +44,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             login::view(s, &p)
         }),
         Screen::Main if desktop => {
-            root = root.child(desktop_view(s, &p, w, h, system_dark));
+            body = body.child(desktop_view(s, &p, w, h, system_dark));
         }
         Screen::Main => {
             if let Some(page) = s.page {
                 if let Page::ChatInfo = page {
                     if let Some(chat) = &s.selected {
-                        root = root.child(chat::info_page(s, &p, chat));
+                        body = body.child(chat::info_page(s, &p, chat));
                     }
                 } else {
-                    root = root.child(match page {
+                    body = body.child(match page {
                         Page::Search => pages::search(s, &p),
                         Page::Scan => pages::scan(s, &p, w, h),
                         Page::ContactProfile => pages::contact_profile(s, &p),
@@ -66,7 +73,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     });
                 }
             } else if let Some(chat) = &s.selected {
-                root = root.child(chat::view(s, &p, kb, w, chat));
+                body = body.child(chat::view(s, &p, kb, w, chat));
             } else {
                 let content = match s.tab {
                     Tab::Chats => chats::view(s, &p, w, h),
@@ -74,7 +81,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     Tab::Workspace => workspace::view(s, &p, w, h),
                     Tab::Me => me::view(s, &p),
                 };
-                root = root.child(
+                body = body.child(
                     col().w_full().h_full().key("main-shell").child(content).child(tab_bar(s, &p)),
                 );
             }
@@ -82,15 +89,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.screen == Screen::Main {
         if s.mock.call.is_some() {
-            root = root.child(overlays::call_overlay(s, &p, w, h));
+            body = body.child(overlays::call_overlay(s, &p, w, h));
         }
         if let Some(id) = s.mock.view_image.clone() {
-            root = root.child(overlays::image_viewer(s, w, h, &id));
+            body = body.child(overlays::image_viewer(s, w, h, &id));
         }
     }
     if let Some((msg, _)) = &s.toast {
         let tw = (w - 64.0).min(320.0);
-        root = root.child(
+        body = body.child(
             col().absolute(((w - tw) * 0.5).max(12.0), 96.0).w(tw).items_center()
                 .child(
                     el().px(14.0).py(10.0).radius(8.0).fill(mix(0, 0, 0, 0.82)).center().shadow(4.0, 12.0, mix(0, 0, 0, 0.25))
@@ -98,7 +105,55 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
-    root
+    let mut root = col().w_full().h_full().fill(p.list_bg).key("feishu-root");
+    if show_titlebar {
+        root = root.child(desktop_titlebar(s, &p, cx));
+    }
+    root.child(body)
+}
+
+/// The app-drawn desktop titlebar band: drag region, brand, account and connection mode.
+/// Rune draws the window's own caption controls over its trailing edge (insets.trailing).
+fn desktop_titlebar(s: &State, p: &Palette, cx: &mut Cx<State>) -> El {
+    cx.caption_color(if p.dark { Color::WHITE } else { Color::BLACK });
+    cx.titlebar_height(TITLEBAR_H);
+    let insets = cx.chrome_insets();
+    let acc = s.account.clone().unwrap_or_default();
+    let name = if acc.name.is_empty() { "未登录".to_string() } else { acc.name.clone() };
+    let mode = match s.auth_mode.as_str() {
+        "user_access_token" => "个人身份",
+        "tenant_access_token" => "应用身份",
+        "demo" => "演示模式",
+        _ => "",
+    };
+    let mut bar = row().w_full().h(TITLEBAR_H).fill(p.bar_bg).center_y().window_drag()
+        .key("desktop-titlebar")
+        .pl(insets.leading + 12.0).pr(insets.trailing + 8.0).gap(8.0)
+        .border_sides([0.0, 0.0, 0.5, 0.0], p.border)
+        .child(el().size(20.0, 20.0).radius(5.0).fill(p.accent).center().child(icon(&icons::LOGO, 13.0).color(Color::WHITE)))
+        .child(text("飞书".to_string()).font(TextStyle::new(13.0, 600.0)).color(p.text));
+    if s.screen == Screen::Main {
+        bar = bar
+            .child(el().w(0.5).h(14.0).fill(p.border))
+            .child(text(name).font(TextStyle::new(12.5, 400.0)).color(p.text_dim).max_lines(1))
+            .child(el().grow(1.0));
+        if !mode.is_empty() {
+            bar = bar.child(
+                el().px(6.0).py(2.0).radius(4.0).fill(mix(51, 112, 255, 0.10))
+                    .child(text(mode.to_string()).font(TextStyle::new(10.5, 500.0)).color(p.accent)),
+            );
+        }
+        if s.demo {
+            bar = bar.child(
+                el().px(6.0).py(2.0).radius(4.0).fill(mix(0, 0, 0, 0.04))
+                    .child(text("离线示例数据".to_string()).font(TextStyle::new(10.5, 400.0)).color(p.text_muted)),
+            );
+        }
+    } else {
+        bar = bar.child(el().grow(1.0));
+    }
+    // Leave a small gap before the Rune-drawn caption buttons on Windows.
+    bar.child(el().size(4.0, 1.0))
 }
 
 fn tab_bar(s: &State, p: &Palette) -> El {

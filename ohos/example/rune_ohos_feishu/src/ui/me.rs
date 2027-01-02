@@ -194,8 +194,14 @@ pub fn connections_page(s: &State, p: &Palette) -> El {
     );
 
     let mut section = col().w_full().fill(p.cell_bg);
-    let rows: [(&str, String); 7] = [
+    let ws_text = match s.ws_state {
+        1 => "已连接（长连接）".to_string(),
+        2 => format!("连接失败：{}", s.ws_detail),
+        _ => if s.demo { "演示模式未连接".to_string() } else { "未连接".to_string() },
+    };
+    let rows: [(&str, String); 8] = [
         ("连接方式", auth_summary(s)),
+        ("实时消息", ws_text),
         ("名称", nonempty_or(&acc.name, "—")),
         ("邮箱", acc.email.clone().unwrap_or_else(|| "—".to_string())),
         ("手机", acc.mobile.clone().unwrap_or_else(|| "—".to_string())),

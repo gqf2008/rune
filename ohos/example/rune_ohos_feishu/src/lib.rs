@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{App, AppSpec, AudioClipPlayer, Camera, Cx, El, Image, ImageCache, Recorder, TextEdit, Tx, Waker};
+use rune::{App, AppSpec, AudioClipPlayer, Camera, Cx, El, Image, ImageCache, Recorder, TextEdit, Titlebar, Tx, Waker};
 
 use api::{Api, Cmd, Evt};
 use model::{Chat, Contact, Department, Message, MsgKind, UserProfile};
@@ -200,6 +200,9 @@ pub struct State {
     pub scan_requested: bool,
     pub scan_auto_pending: bool,
     ws_error_shown: bool,
+    /// Long-connection state: 0 idle/unavailable, 1 connected, 2 failed.
+    pub ws_state: u8,
+    pub ws_detail: String,
 }
 
 impl Default for State {
@@ -273,6 +276,8 @@ impl Default for State {
             scan_requested: false,
             scan_auto_pending: false,
             ws_error_shown: false,
+            ws_state: 0,
+            ws_detail: String::new(),
         };
         // Built-in credentials optionally baked in at compile time (`FEISHU_APP_ID`,
         // `FEISHU_APP_SECRET`, `FEISHU_USER_TOKEN` env vars at build time; never committed).
@@ -455,6 +460,8 @@ impl State {
         self.mock = Mock::default();
         self.selected_contact = None;
         self.ws_error_shown = false;
+        self.ws_state = 0;
+        self.ws_detail.clear();
         self.toast = None;
         self.api.send(Cmd::RefreshChats);
         self.api.send(Cmd::RefreshContacts);
@@ -977,6 +984,16 @@ impl State {
                 self.contacts_loaded = true;
                 true
             }
+            Evt::Realtime { connected, error } => {
+                if connected {
+                    self.ws_state = 1;
+                    self.ws_detail.clear();
+                } else {
+                    self.ws_state = 2;
+                    self.ws_detail = error.unwrap_or_default();
+                }
+                true
+            }
             Evt::Failed { context, error } => {
                 if context == "ws" {
                     if !self.ws_error_shown {
@@ -1192,13 +1209,18 @@ pub fn build_app() -> App<State> {
     #[cfg(target_env = "ohos")]
     let size = (412.0, 892.0);
     #[cfg(not(target_env = "ohos"))]
-    let size = (1180.0, 760.0);
-    App::new(AppSpec {
+    let size = (1040.0, 700.0);
+    let app = App::new(AppSpec {
         poll: Some(poll),
         setup: Some(setup),
         ..AppSpec::new("飞书", size, State::default, view)
     })
-    .on_back_gesture(on_back)
+    .on_back_gesture(on_back);
+    #[cfg(target_env = "ohos")]
+    let app = app;
+    #[cfg(not(target_env = "ohos"))]
+    let app = app.titlebar(Titlebar::new(38.0));
+    app
 }
 
 pub fn start() {

@@ -42,7 +42,12 @@ pub fn view(s: &State, p: &Palette, _w: f32, _h: f32) -> El {
                         .child(text("飞书开放平台".to_string()).font(TextStyle::new(17.0, 700.0)).color(Color::WHITE))
                         .child(el().grow(1.0))
                         .child(text(mode_label.to_string()).font(TextStyle::new(11.0, 500.0)).color(mix(255, 255, 255, 0.86))))
-                    .child(text(format!("open.feishu.cn/open-apis · {who}")).font(TextStyle::new(11.5, 400.0)).color(mix(255, 255, 255, 0.86)).max_lines(1)),
+                    .child(text(format!("open.feishu.cn/open-apis · {who}")).font(TextStyle::new(11.5, 400.0)).color(mix(255, 255, 255, 0.86)).max_lines(1))
+                    .child(text(match s.ws_state {
+                        1 => "实时消息：已连接".to_string(),
+                        2 => format!("实时消息：连接失败 · {}", s.ws_detail),
+                        _ => if s.demo { "实时消息：演示模式".to_string() } else { "实时消息：未连接".to_string() },
+                    }).font(TextStyle::new(10.5, 400.0)).color(mix(255, 255, 255, 0.78)).max_lines(1)),
             ),
     );
 

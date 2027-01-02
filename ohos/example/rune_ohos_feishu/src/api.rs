@@ -39,6 +39,8 @@ pub enum Evt {
         message: Message,
         chat_name: Option<String>,
     },
+    /// Long-connection status (connected or last failure).
+    Realtime { connected: bool, error: Option<String> },
     Failed { context: String, error: String },
 }
 
@@ -177,7 +179,11 @@ fn nonempty(s: String) -> Option<String> {
 
 /// Performs one Open Platform request and unwraps the common `{code, msg, data}` envelope.
 fn call(agent: &ureq::Agent, method: &str, path: &str, token: &str, body: Option<Value>) -> Result<Value, String> {
-    let url = format!("{BASE}{path}");
+    let url = if path.starts_with("https://") || path.starts_with("http://") {
+        path.to_string()
+    } else {
+        format!("{BASE}{path}")
+    };
     let mut req = agent.request(method, &url).set("Content-Type", "application/json; charset=utf-8");
     if !token.is_empty() {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -795,8 +801,9 @@ fn ws_loop(agent: ureq::Agent, app_id: String, app_secret: String, tx: Sender<Ev
     let mut chat_names: HashMap<String, String> = HashMap::new();
     while !stop.load(Ordering::Acquire) {
         if let Err(e) = ws_session(&agent, &app_id, &app_secret, &tx, &stop, &mut chat_names) {
+            eprintln!("[feishu-ws] error: {e}");
             if !stop.load(Ordering::Acquire) {
-                let _ = tx.send(Evt::Failed { context: "ws".into(), error: e });
+                let _ = tx.send(Evt::Realtime { connected: false, error: Some(e) });
             }
         }
         if stop.load(Ordering::Acquire) {
@@ -867,7 +874,7 @@ fn ws_session(
     let v = call(
         agent,
         "POST",
-        "/callback/ws/endpoint",
+        "https://open.feishu.cn/callback/ws/endpoint",
         "",
         Some(json!({ "AppID": app_id, "AppSecret": app_secret })),
     )?;
@@ -893,6 +900,9 @@ fn ws_session(
     socket
         .send(tungstenite::Message::Binary(encode_frame(&Frame::ping(service_id))))
         .map_err(|e| format!("发送 ping 失败：{e}"))?;
+    let host = url.split("://").nth(1).and_then(|r| r.split(&['/', '?'][..]).next()).unwrap_or("");
+    eprintln!("[feishu-ws] connected host={host} service={service_id} ping={ping_interval}s");
+    let _ = tx.send(Evt::Realtime { connected: true, error: None });
     let mut next_ping = std::time::Instant::now() + ping_gap;
     let mut fragments: HashMap<String, Vec<Option<Vec<u8>>>> = HashMap::new();
 
@@ -906,11 +916,20 @@ fn ws_session(
                 let Some(frame) = decode_frame(&buf) else { continue };
                 if frame.method == 0 {
                     // Control: pong may carry a new ClientConfig (not needed beyond ping).
+                    if frame.header("type") == Some("pong") {
+                        eprintln!("[feishu-ws] pong");
+                    }
                     continue;
                 }
-                if frame.method != 1 || frame.header("type") != Some("event") {
+                if frame.method != 1 {
                     continue;
                 }
+                let ftype = frame.header("type").unwrap_or("").to_string();
+                if ftype != "event" {
+                    eprintln!("[feishu-ws] data frame type={ftype} ignored");
+                    continue;
+                }
+                eprintln!("[feishu-ws] event frame seq={} len={}", frame.seq, frame.payload.len());
                 let received_at = std::time::Instant::now();
                 let sum: usize = frame.header("sum").and_then(|s| s.parse().ok()).unwrap_or(1);
                 let seq: usize = frame.header("seq").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -955,8 +974,15 @@ fn ws_session(
                         chat_names.insert(cid, n.clone());
                         Some(n)
                     });
-                    if let Some(evt) = parse_event_payload(&payload, name) {
-                        let _ = tx.send(evt);
+                    match parse_event_payload(&payload, name) {
+                        Some(evt) => {
+                            eprintln!("[feishu-ws] incoming event parsed len={}", payload.len());
+                            let _ = tx.send(evt);
+                        }
+                        None => {
+                            let preview = String::from_utf8_lossy(&payload[..payload.len().min(200)]).to_string();
+                            eprintln!("[feishu-ws] event ignored: {preview}");
+                        }
                     }
                 }
             }
