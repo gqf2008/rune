@@ -924,7 +924,8 @@ pub use rune_media_surface::{
 pub use rune_media_av::{
     AudioBackend, AudioClip, AudioClipError, AudioClipPlayer, AudioDeviceEvent, AudioDeviceWatcher,
     AudioEvent, AudioInputCallback, AudioInputConfig, AudioInputDevice, AudioInputError,
-    AudioInputFeeder, AudioInputState, AudioInputStream, AudioLoopBounds, AudioMixerOutput,
+    AudioInputFeeder, AudioInputInfo, AudioInputInfoCallback, AudioInputState, AudioInputStream,
+    AudioLoopBounds, AudioMixerOutput,
     AudioOutput, AudioOutputDevice, AudioOutputError, AudioOutputSpec, AudioOutputState,
     AudioPosition, AudioPushError, AudioRenderCallback,
     AudioRenderInfo, AudioStreamInfo, AudioTrackInfo, AudioTrim, BarrierFailure, BarrierStatus, BeatMarker, ByteStream,
